@@ -12,6 +12,7 @@
  */
 
 const { MediaConvertClient, CreateJobCommand, GetJobCommand } = require('@aws-sdk/client-mediaconvert');
+const { cropRect, sourceDimensions } = require('./crop');
 
 const MEDIACONVERT_REGION = process.env.MEDIACONVERT_REGION || 'us-west-2';
 const MEDIACONVERT_ROLE_ARN = process.env.MEDIACONVERT_ROLE_ARN;
@@ -45,45 +46,30 @@ function msToTimecode(ms) {
 }
 
 /**
- * Convert EI normalized coordinates (0–10000 scale) to pixel values
- * in the SOURCE video dimensions (1920x1080).
- * EI was run on 1280x720 CMAF, so we scale back up to source dimensions.
+ * Crop rectangle and input video selector for one scene, sized to the real
+ * source frame (sourceWidth/sourceHeight from the CMAF step's ffprobe).
+ * sourceWidth/sourceHeight are the displayed size. When the file carries
+ * rotation metadata, Rotate AUTO makes MediaConvert crop that same frame.
+ * shortcut: Rotate AUTO for rotated files is not yet checked on a live job;
+ * check it on a phone clip with rotation metadata before relying on it.
  */
-const EI_FRAME_WIDTH = 1280;   // CMAF encode width
-const EI_FRAME_HEIGHT = 720;   // CMAF encode height
-const SRC_WIDTH = 1920;        // source video width
-const SRC_HEIGHT = 1080;       // source video height
-const EI_SCALE = 10000;
-
-// Scale factor from CMAF to source
-const SCALE_X = SRC_WIDTH / EI_FRAME_WIDTH;   // 1.5
-const SCALE_Y = SRC_HEIGHT / EI_FRAME_HEIGHT; // 1.5
-
-function eiToSourcePixel(normalizedX, normalizedY) {
-  // Convert EI 0-10000 → CMAF pixels → source pixels
-  const cmafX = (normalizedX / EI_SCALE) * EI_FRAME_WIDTH;
-  const cmafY = (normalizedY / EI_SCALE) * EI_FRAME_HEIGHT;
+function sceneCrop(event) {
+  const { width, height } = sourceDimensions(event);
+  const rect = cropRect(width, height, event.representativeX, event.representativeY);
+  const rotation = Number(event.sourceRotation) || 0;
   return {
-    px: Math.round(cmafX * SCALE_X),
-    py: Math.round(cmafY * SCALE_Y),
+    crop: { X: rect.x, Y: rect.y, Width: rect.width, Height: rect.height },
+    videoSelector: rotation % 360 !== 0 ? { Rotate: 'AUTO' } : {},
   };
 }
-
-// 9:16 crop window at source resolution: 607x1080 (1080 * 9/16 = 607.5)
-const CROP_W = 608;   // 9:16 width at 1080p height
-const CROP_H = 1080;  // full height
 
 /**
  * Build a CROP MediaConvert job using EI XY coordinates.
  */
 function buildCropJob(event, outputStem) {
-  const { sourceVideoUri, startMs, endMs, representativeX, representativeY } = event;
-
-  // Convert EI normalized coords to source video pixels (1920x1080)
-  const { px } = eiToSourcePixel(representativeX, representativeY);
-  // Center a 608x1080 (9:16) crop window on the subject — full height, horizontal pan only
-  // cropX must be even (MediaConvert requirement)
-  const cropX = Math.max(0, Math.min(SRC_WIDTH - CROP_W, Math.round((px - CROP_W / 2) / 2) * 2));
+  const { sourceVideoUri, startMs, endMs } = event;
+  // 9:16 window centred on the EI subject, fitted to the real source frame
+  const { crop, videoSelector } = sceneCrop(event);
 
   return {
     Role: MEDIACONVERT_ROLE_ARN,
@@ -94,7 +80,7 @@ function buildCropJob(event, outputStem) {
         TimecodeSource: 'ZEROBASED',
         InputClippings: [{ StartTimecode: msToTimecode(startMs), EndTimecode: msToTimecode(endMs) }],
         AudioSelectors: { 'Audio Selector 1': { DefaultSelection: 'DEFAULT' } },
-        VideoSelector: {},
+        VideoSelector: videoSelector,
       }],
       OutputGroups: [{
         Name: 'File Group',
@@ -107,9 +93,9 @@ function buildCropJob(event, outputStem) {
           VideoDescription: {
             Width: 1080,
             Height: 1920,
-            // Crop the 1920x1080 source to 608x1080 (9:16) centered on subject,
-            // then scale up to 1080x1920
-            Crop: { X: cropX, Y: 0, Width: CROP_W, Height: CROP_H },
+            // Crop a 9:16 window of the source centred on the subject,
+            // then scale it to 1080x1920
+            Crop: crop,
             CodecSettings: {
               Codec: 'H_264',
               H264Settings: {
@@ -137,13 +123,9 @@ function buildCropJob(event, outputStem) {
  * - Bottom 40% (1080x768): original video scaled to fit via VideoOverlay
  */
 function buildTileJob(event, outputStem) {
-  const { sourceVideoUri, startMs, endMs, representativeX, representativeY } = event;
-
-  // Convert EI normalized coords to source video pixels (1920x1080)
-  const { px } = eiToSourcePixel(representativeX, representativeY);
+  const { sourceVideoUri, startMs, endMs } = event;
   // For TILE: same 9:16 crop as CROP but output includes full-width context in bottom 40%
-  // cropX must be even (MediaConvert requirement)
-  const cropX = Math.max(0, Math.min(SRC_WIDTH - CROP_W, Math.round((px - CROP_W / 2) / 2) * 2));
+  const { crop, videoSelector } = sceneCrop(event);
   const clippings = [{ StartTimecode: msToTimecode(startMs), EndTimecode: msToTimecode(endMs) }];
 
   return {
@@ -155,7 +137,7 @@ function buildTileJob(event, outputStem) {
         TimecodeSource: 'ZEROBASED',
         InputClippings: clippings,
         AudioSelectors: { 'Audio Selector 1': { DefaultSelection: 'DEFAULT' } },
-        VideoSelector: {},
+        VideoSelector: videoSelector,
       }],
       OutputGroups: [{
         Name: 'File Group',
@@ -169,7 +151,7 @@ function buildTileJob(event, outputStem) {
             Width: 1080,
             Height: 1920,
             // Crop to 9:16 portrait window centered on subject
-            Crop: { X: cropX, Y: 0, Width: CROP_W, Height: CROP_H },
+            Crop: crop,
             CodecSettings: {
               Codec: 'H_264',
               H264Settings: {
@@ -199,12 +181,15 @@ exports.handler = async (event) => {
     const { jobId, expectedOutputUri } = event;
     const mc = await getMcClient();
     const resp = await mc.send(new GetJobCommand({ Id: jobId }));
+    const status = resp.Job.Status;
+    const failed = status === 'ERROR' || status === 'CANCELED';
     return {
       jobId,
-      status: resp.Job.Status,
+      status,
       sceneIndex,
       outputUri: expectedOutputUri,
-      errorMessage: resp.Job.ErrorMessage || null,
+      // The state machine's RCSceneEncodeFailed puts this in the run's failure cause
+      errorMessage: resp.Job.ErrorMessage || (failed ? `MediaConvert job ended ${status} with no error message` : null),
     };
   }
 
@@ -224,6 +209,8 @@ exports.handler = async (event) => {
     endMs: event.endMs,
     representativeX: event.representativeX,
     representativeY: event.representativeY,
+    sourceWidth: event.sourceWidth,
+    sourceHeight: event.sourceHeight,
     timestamp: new Date().toISOString(),
   }));
 
@@ -238,6 +225,7 @@ exports.handler = async (event) => {
     sceneIndex,
     decision,
     input0VideoSelector: jobSettings.Settings.Inputs[0].VideoSelector,
+    crop: jobSettings.Settings.OutputGroups[0].Outputs[0].VideoDescription.Crop,
     inputCount: jobSettings.Settings.Inputs.length,
   }));
 
