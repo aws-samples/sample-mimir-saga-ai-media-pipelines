@@ -8,8 +8,8 @@ RUN dnf install -y \
     wget \
     tar \
     xz \
-    nodejs \
-    npm \
+    nodejs22 \
+    nodejs22-npm \
     atk \
     cups-libs \
     gtk3 \
