@@ -16,24 +16,34 @@ concurrency:
 
 jobs:
   python-tests:
-    name: Python tests (rough-cut-agent)
+    name: Python tests (${{ matrix.dir }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each Python version matches that directory's container image
+        # (FROM line in its Dockerfile). The two requirements files pin
+        # conflicting boto3 versions, so each directory gets its own job.
+        include:
+          - dir: agents/rough-cut-agent
+            python: '3.13'
+          - dir: lambda/graphics-overlay-handler
+            python: '3.12'
     defaults:
       run:
-        working-directory: agents/rough-cut-agent
+        working-directory: ${{ matrix.dir }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Python 3.13 matches the agent's container image (agents/rough-cut-agent/Dockerfile).
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: agents/rough-cut-agent/requirements.txt
+          cache-dependency-path: ${{ matrix.dir }}/requirements.txt
       - run: pip install -r requirements.txt pytest
-      # Runs from this directory only. agents/mimir-mcp-server/test_*.py are live
+      # Runs from each directory only. agents/mimir-mcp-server/test_*.py are live
       # Mimir API scripts (asyncio.run at import, no test functions), so they must
       # not be collected.
       - run: python -m pytest -q
@@ -45,7 +55,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Directories with their own package-lock.json. register-mimir-integrations
+        # and webhook-authorizer resolve their SDK from the root node_modules, so
+        # they run in cdk-synth, as does scripts/ (see there).
         dir:
+          - lambda/classify-category-handler
+          - lambda/embedding-trigger-handler
+          - lambda/invoke-rough-cut-agent
+          - lambda/mimir-handler
+          - lambda/saga-action-handler
           - lambda/story-context-handler
           - lambda/transcribe-handler
     defaults:
@@ -65,7 +83,7 @@ jobs:
       - run: node --test
 
   cdk-synth:
-    name: cdk synth
+    name: cdk synth and root tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -84,6 +102,7 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
+      - run: npx tsc --noEmit
       # lib/infrastructure-stack.ts refuses to synth unless layers/ffmpeg/bin/ffmpeg
       # and ffprobe exist (a guard against deploying an empty layer). CI never
       # deploys, so empty placeholders satisfy synth without downloading ~150 MB.
@@ -94,3 +113,8 @@ jobs:
           touch layers/ffmpeg/bin/ffmpeg layers/ffmpeg/bin/ffprobe
       # cdk-nag (AwsSolutionsChecks) runs as part of synth; unsuppressed errors fail the job.
       - run: npx cdk synth --quiet
+      # test/*.test.js read the templates synth just wrote to cdk.out. The two
+      # lambda directories have no package.json and use the root node_modules.
+      # scripts/ is listed by glob because a bare `node --test` there would also
+      # run scripts/test-vector-search.js, a live API script.
+      - run: node --test test/*.test.js scripts/*.test.js lambda/register-mimir-integrations/*.test.js lambda/webhook-authorizer/*.test.js
