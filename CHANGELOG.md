@@ -14,6 +14,12 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Added
+
+- A GitHub Actions workflow runs the unit tests, `tsc` and a credential-free
+  `cdk synth` on every pull request and on pushes to `main`.
+  ([#57](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/57))
+
 ### Security
 
 - Dependency update: `aws-cdk-lib` 2.273.0 for the patched `brace-expansion`
