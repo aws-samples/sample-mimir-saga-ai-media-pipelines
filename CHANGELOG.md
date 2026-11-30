@@ -14,7 +14,7 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
-## [1.1.0] - TBD
+## [1.1.0] - 2026-11-29
 
 Four Saga rough-cut actions (Generate VO, Generate VOSOT, Generate AI VO and
 Generate Package), producer-editable overlay fields on Reframe + Graphics, an
