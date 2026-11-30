@@ -14,6 +14,12 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Added
+
+- A GitHub Actions workflow runs the unit tests, `tsc` and a credential-free
+  `cdk synth` on every pull request and on pushes to `main`.
+  ([#57](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/57))
+
 ## [1.1.0] - 2026-11-29
 
 Four Saga rough-cut actions (Generate VO, Generate VOSOT, Generate AI VO and
