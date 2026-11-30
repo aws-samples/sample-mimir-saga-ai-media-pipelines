@@ -6,7 +6,7 @@ const {
 } = require('./filter.js');
 
 const STATION_UUID = 'edd3e918-f7e2-476c-b84f-1f8175919991';
-const filter = { field: 'station', fieldKey: null, values: ['WXYZ', 'KABC'] };
+const filter = { field: 'station', fieldKey: null, values: ['STND', 'STNA'] };
 
 /** Fake fetch serving MDF definitions; records requested paths and headers. */
 function fakeMimir({ defaultFields = [], collection = [], status = 200 } = {}) {
@@ -42,46 +42,46 @@ describe('readFilterFromEnv', () => {
 
   it('parses field and JSON values', () => {
     assert.deepEqual(
-      readFilterFromEnv({ EMBEDDINGS_FILTER_FIELD: 'station', EMBEDDINGS_FILTER_VALUES: '["WXYZ","KABC"]' }),
+      readFilterFromEnv({ EMBEDDINGS_FILTER_FIELD: 'station', EMBEDDINGS_FILTER_VALUES: '["STND","STNA"]' }),
       filter,
     );
   });
 
   it('reads the optional explicit formData key', () => {
     const f = readFilterFromEnv({
-      EMBEDDINGS_FILTER_FIELD: 'Station', EMBEDDINGS_FILTER_VALUES: '["WKEF"]', EMBEDDINGS_FILTER_FIELD_KEY: ` ${STATION_UUID} `,
+      EMBEDDINGS_FILTER_FIELD: 'Station', EMBEDDINGS_FILTER_VALUES: '["STNC"]', EMBEDDINGS_FILTER_FIELD_KEY: ` ${STATION_UUID} `,
     });
     assert.equal(f.fieldKey, STATION_UUID);
   });
 
   it('throws when field is set without values', () => {
     assert.throws(() => readFilterFromEnv({ EMBEDDINGS_FILTER_FIELD: 'station' }), /non-empty/);
-    assert.throws(() => readFilterFromEnv({ EMBEDDINGS_FILTER_FIELD: 'station', EMBEDDINGS_FILTER_VALUES: 'WXYZ' }), /JSON array/);
+    assert.throws(() => readFilterFromEnv({ EMBEDDINGS_FILTER_FIELD: 'station', EMBEDDINGS_FILTER_VALUES: 'STND' }), /JSON array/);
   });
 });
 
 describe('valueMatches (value shapes)', () => {
-  const values = ['WKEF'];
+  const values = ['STNC'];
   it('plain string', () => {
-    assert.equal(valueMatches('WKEF', values), true);
-    assert.equal(valueMatches('WBFF', values), false);
+    assert.equal(valueMatches('STNC', values), true);
+    assert.equal(valueMatches('STNB', values), false);
   });
   it('is case-sensitive and exact', () => {
-    assert.equal(valueMatches('wkef', values), false);
-    assert.equal(valueMatches('WKEF ', values), false);
+    assert.equal(valueMatches('stnc', values), false);
+    assert.equal(valueMatches('STNC ', values), false);
   });
   it('array (multiplechoice / treechoice): any element', () => {
-    assert.equal(valueMatches(['WBFF', 'WKEF'], values), true);
-    assert.equal(valueMatches(['WBFF'], values), false);
+    assert.equal(valueMatches(['STNB', 'STNC'], values), true);
+    assert.equal(valueMatches(['STNB'], values), false);
     assert.equal(valueMatches([], values), false);
   });
   it('{value,label} object, matched on value', () => {
-    assert.equal(valueMatches({ value: 'WKEF', label: 'WKEF' }, values), true);
-    assert.equal(valueMatches({ value: 'WBFF', label: 'WKEF' }, values), false);
-    assert.equal(valueMatches({ label: 'WKEF' }, values), false);
+    assert.equal(valueMatches({ value: 'STNC', label: 'STNC' }, values), true);
+    assert.equal(valueMatches({ value: 'STNB', label: 'STNC' }, values), false);
+    assert.equal(valueMatches({ label: 'STNC' }, values), false);
   });
   it('array of {value,label} objects', () => {
-    assert.equal(valueMatches([{ value: 'WBFF', label: 'WBFF' }, { value: 'WKEF', label: 'WKEF' }], values), true);
+    assert.equal(valueMatches([{ value: 'STNB', label: 'STNB' }, { value: 'STNC', label: 'STNC' }], values), true);
   });
   it('missing and null', () => {
     assert.equal(valueMatches(undefined, values), false);
@@ -99,8 +99,8 @@ describe('matchesFilter', () => {
     assert.equal(matchesFilter({}, null), true);
   });
   it('uses fieldKey when set, else field', () => {
-    assert.equal(matchesFilter({ station: 'WXYZ' }, filter), true);
-    assert.equal(matchesFilter({ k: 'WXYZ' }, { ...filter, fieldKey: 'k' }), true);
+    assert.equal(matchesFilter({ station: 'STND' }, filter), true);
+    assert.equal(matchesFilter({ k: 'STND' }, { ...filter, fieldKey: 'k' }), true);
     assert.equal(matchesFilter(undefined, filter), false);
   });
 });
@@ -109,12 +109,12 @@ describe('pickFormData', () => {
   it('prefers freshly fetched item metadata over the webhook payload', () => {
     const event = {
       metadata: { formData: { station: 'OLD' } },
-      mimirDetails: { metadata: { formData: { station: 'WXYZ' } } },
+      mimirDetails: { metadata: { formData: { station: 'STND' } } },
     };
-    assert.deepEqual(pickFormData(event), { station: 'WXYZ' });
+    assert.deepEqual(pickFormData(event), { station: 'STND' });
   });
   it('falls back to the webhook payload, then to an empty object', () => {
-    assert.deepEqual(pickFormData({ metadata: { formData: { station: 'WXYZ' } }, mimirDetails: {} }), { station: 'WXYZ' });
+    assert.deepEqual(pickFormData({ metadata: { formData: { station: 'STND' } }, mimirDetails: {} }), { station: 'STND' });
     assert.deepEqual(pickFormData({}), {});
   });
 });
@@ -160,7 +160,7 @@ describe('resolveFieldUuid caching', () => {
 
 describe('handleFilter', () => {
   beforeEach(() => clearCache());
-  const env = { EMBEDDINGS_FILTER_FIELD: 'Station', EMBEDDINGS_FILTER_VALUES: '["WKEF"]', MIMIR_API_BASE: 'https://x' };
+  const env = { EMBEDDINGS_FILTER_FIELD: 'Station', EMBEDDINGS_FILTER_VALUES: '["STNC"]', MIMIR_API_BASE: 'https://x' };
   const item = (formData) => ({ itemId: 'item-1', mimirDetails: { metadata: { formData } } });
   const depsFor = (m, e = env) => ({ env: e, fetchFn: m.fetchFn, getApiKey: async () => 'k' });
 
@@ -170,16 +170,16 @@ describe('handleFilter', () => {
     assert.equal(m.calls.length, 0);
   });
 
-  it('resolves a real Mimir item keyed by the field UUID (Station=WKEF)', async () => {
+  it('resolves a real Mimir item keyed by the field UUID (Station=STNC)', async () => {
     const m = fakeMimir({ defaultFields: stationDefaultFields });
-    const formData = { default_title: 'x', [STATION_UUID]: 'WKEF' };
+    const formData = { default_title: 'x', [STATION_UUID]: 'STNC' };
     assert.deepEqual(await handleFilter(item(formData), depsFor(m)), { match: true });
     assert.deepEqual(m.calls.map((c) => c.path), ['/api/v1/mdfs/default']);
   });
 
   it('skips an item whose UUID-keyed value is another station, logging the id only', async () => {
     const m = fakeMimir({ defaultFields: stationDefaultFields });
-    const { r, logs } = await captureLogs(() => handleFilter(item({ [STATION_UUID]: 'WBFF' }), depsFor(m)));
+    const { r, logs } = await captureLogs(() => handleFilter(item({ [STATION_UUID]: 'STNB' }), depsFor(m)));
     assert.deepEqual(r, { match: false });
     assert.deepEqual(logs, ['skipped: filter mismatch item=item-1']);
   });
@@ -191,35 +191,35 @@ describe('handleFilter', () => {
 
   it('uses formData[field] then formData[default_field] without a lookup', async () => {
     const m = fakeMimir();
-    assert.deepEqual(await handleFilter(item({ Station: 'WKEF' }), depsFor(m)), { match: true });
-    assert.deepEqual(await handleFilter(item({ default_Station: 'WKEF' }), depsFor(m)), { match: true });
-    assert.deepEqual(await handleFilter(item({ default_Station: 'WBFF' }), depsFor(m)), { match: false });
+    assert.deepEqual(await handleFilter(item({ Station: 'STNC' }), depsFor(m)), { match: true });
+    assert.deepEqual(await handleFilter(item({ default_Station: 'STNC' }), depsFor(m)), { match: true });
+    assert.deepEqual(await handleFilter(item({ default_Station: 'STNB' }), depsFor(m)), { match: false });
     assert.equal(m.calls.length, 0);
   });
 
   it('handles array and {value,label} shapes under the UUID key', async () => {
     const m = fakeMimir({ defaultFields: stationDefaultFields });
-    assert.deepEqual(await handleFilter(item({ [STATION_UUID]: ['WBFF', 'WKEF'] }), depsFor(m)), { match: true });
-    assert.deepEqual(await handleFilter(item({ [STATION_UUID]: { value: 'WKEF', label: 'WKEF' } }), depsFor(m)), { match: true });
-    assert.deepEqual(await handleFilter(item({ [STATION_UUID]: [{ value: 'WBFF', label: 'WBFF' }] }), depsFor(m)), { match: false });
+    assert.deepEqual(await handleFilter(item({ [STATION_UUID]: ['STNB', 'STNC'] }), depsFor(m)), { match: true });
+    assert.deepEqual(await handleFilter(item({ [STATION_UUID]: { value: 'STNC', label: 'STNC' } }), depsFor(m)), { match: true });
+    assert.deepEqual(await handleFilter(item({ [STATION_UUID]: [{ value: 'STNB', label: 'STNB' }] }), depsFor(m)), { match: false });
   });
 
   it('uses EMBEDDINGS_FILTER_FIELD_KEY when set and skips the lookup', async () => {
     const m = fakeMimir();
     const e = { ...env, EMBEDDINGS_FILTER_FIELD_KEY: STATION_UUID };
-    assert.deepEqual(await handleFilter(item({ [STATION_UUID]: 'WKEF' }), depsFor(m, e)), { match: true });
-    assert.deepEqual(await handleFilter(item({ [STATION_UUID]: 'WBFF', Station: 'WKEF' }), depsFor(m, e)), { match: false });
+    assert.deepEqual(await handleFilter(item({ [STATION_UUID]: 'STNC' }), depsFor(m, e)), { match: true });
+    assert.deepEqual(await handleFilter(item({ [STATION_UUID]: 'STNB', Station: 'STNC' }), depsFor(m, e)), { match: false });
     assert.equal(m.calls.length, 0);
   });
 
   it('fails open with one log line when the field is not in any MDF', async () => {
     const m = fakeMimir({ defaultFields: [{ fieldId: 'title', id: 'aaaa' }] });
-    const { r, logs } = await captureLogs(() => handleFilter(item({ x: 'WBFF' }), depsFor(m)));
+    const { r, logs } = await captureLogs(() => handleFilter(item({ x: 'STNB' }), depsFor(m)));
     assert.deepEqual(r, { match: true });
     assert.equal(logs.length, 1);
     assert.match(logs[0], /field=Station item=item-1/);
     assert.match(logs[0], /not found/);
-    assert.doesNotMatch(logs[0], /WBFF/);
+    assert.doesNotMatch(logs[0], /STNB/);
   });
 
   it('fails open when the MDF lookup errors (HTTP or API key)', async () => {

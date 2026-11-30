@@ -137,7 +137,7 @@ test('missing token secret: no webhook is written and the stack is not failed', 
 test('filtered embed webhooks (one per value) each carry the token header', async () => {
   mimirWebhooks = [];
   const ev = event('Create');
-  ev.ResourceProperties.EmbeddingsFilter = JSON.stringify({ field: 'Station', values: ['WKEF', 'WBFF'] });
+  ev.ResourceProperties.EmbeddingsFilter = JSON.stringify({ field: 'Station', values: ['STNC', 'STNB'] });
   await mod.handler(ev, {});
   const posts = webhookWrites().filter((c) => c.method === 'POST');
   assert.strictEqual(posts.length, 2);
