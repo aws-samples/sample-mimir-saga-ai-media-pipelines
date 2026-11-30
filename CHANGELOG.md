@@ -14,6 +14,12 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Security
+
+- Dependency update: `aws-cdk-lib` 2.273.0 for the patched `brace-expansion`
+  it bundles in the root lockfile (Dependabot alerts #2, #5, #12 and #13).
+  ([#58](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/58))
+
 ## [1.1.0] - 2026-11-29
 
 Four Saga rough-cut actions (Generate VO, Generate VOSOT, Generate AI VO and
