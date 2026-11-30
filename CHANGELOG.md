@@ -14,7 +14,7 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
-## [1.1.1] - TBD
+## [1.1.1] - 2026-11-30
 
 A patch release. Reframe Custom now works on sources that are not 1920x1080,
 and it fails with a clear error when a scene encode fails. The graphics
