@@ -29,6 +29,11 @@ upgrade to that version; a version without it needs only a redeploy. The
   error, instead of stitching a partial video or waiting until the run times
   out.
   ([#67](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/67))
+- The graphics overlay renderer launches `chrome-headless-shell` instead of
+  full Chrome. With Puppeteer 25, full Chrome 158 did not start within 60
+  seconds on a cold Lambda container, so Reframe + Graphics failed at
+  `RenderOverlay`. The image is also about 860 MB smaller, and the log line
+  for each render now includes the browser launch time.
 
 ### Security
 

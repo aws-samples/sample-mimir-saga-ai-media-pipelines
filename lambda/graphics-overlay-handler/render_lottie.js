@@ -16,7 +16,7 @@
  *   begin at a specific point in the animation timeline (e.g. frame 90
  *   to skip a one-shot slide-in and emit only the settled state).
  *
- * Stdout: JSON { frameCount, fps, width, height }
+ * Stdout: JSON { frameCount, fps, width, height, launchMs }
  * Stderr: progress logs
  */
 
@@ -123,6 +123,10 @@ async function main() {
 </body>
 </html>`;
 
+  // chrome-headless-shell (installed by the Dockerfile) instead of full
+  // Chrome: a smaller binary with no browser UI stack. Full Chrome 158
+  // (Puppeteer 25) did not start within 60 s on cold Lambda containers.
+  const launchStart = Date.now();
   const browser = await puppeteer.launch({
     args: [
       '--no-sandbox',
@@ -137,9 +141,12 @@ async function main() {
       '--disable-sync',
       '--no-first-run',
     ],
-    headless: true,
-    timeout: 60000,  // 60s launch timeout for Lambda cold starts
+    headless: 'shell',
+    // Backstop only: a healthy launch takes well under a second warm.
+    timeout: 180000,
   });
+  const launchMs = Date.now() - launchStart;
+  process.stderr.write(`Browser launched in ${launchMs} ms (${await browser.version()})\n`);
 
   try {
     const page = await browser.newPage();
@@ -306,7 +313,7 @@ async function main() {
     await ffmpegPromise;
 
     process.stderr.write(`Done. Output: ${outputMovPath}\n`);
-    console.log(JSON.stringify({ frameCount: framesToRender, fps: animFps, width: W, height: H }));
+    console.log(JSON.stringify({ frameCount: framesToRender, fps: animFps, width: W, height: H, launchMs }));
 
   } finally {
     await browser.close();

@@ -41,13 +41,16 @@ RUN wget -q https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-stati
 
 # Install Node.js dependencies for Lottie rendering
 COPY package.json ${LAMBDA_TASK_ROOT}/
-RUN cd ${LAMBDA_TASK_ROOT} && npm install
+# Skip the postinstall browser download: it goes to /root/.cache, which
+# nothing reads at runtime, and adds ~700 MB to the image.
+RUN cd ${LAMBDA_TASK_ROOT} && PUPPETEER_SKIP_DOWNLOAD=true npm install
 
-# Install Chromium for Puppeteer into a fixed path inside the image.
+# Install chrome-headless-shell for Puppeteer into a fixed path inside the
+# image (render_lottie.js launches it with headless: 'shell').
 # PUPPETEER_CACHE_DIR must be set at build time AND runtime so Puppeteer
-# always finds Chrome regardless of which user Lambda runs as.
+# always finds it regardless of which user Lambda runs as.
 ENV PUPPETEER_CACHE_DIR=/var/task/.cache/puppeteer
-RUN cd ${LAMBDA_TASK_ROOT} && npx puppeteer browsers install chrome
+RUN cd ${LAMBDA_TASK_ROOT} && npx puppeteer browsers install chrome-headless-shell
 
 # Install Python dependencies
 COPY requirements.txt .

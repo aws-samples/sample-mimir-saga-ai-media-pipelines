@@ -1295,7 +1295,8 @@ def render_lottie_to_mov(lottie_data: dict, output_path: str,
         try:
             info = json.loads(result.stdout.strip())
             logger.info(
-                f"Rendered {info['frameCount']} frames @ {info['fps']}fps ({w}x{h})"
+                f"Rendered {info['frameCount']} frames @ {info['fps']}fps ({w}x{h}), "
+                f"browser launch {info.get('launchMs')} ms"
             )
             return info
         except Exception as e:
