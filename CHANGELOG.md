@@ -14,8 +14,17 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Added
+
+- A GitHub Actions workflow runs the unit tests, `tsc` and a credential-free
+  `cdk synth` on every pull request and on pushes to `main`.
+  ([#57](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/57))
+
 ### Security
 
+- Dependency update: `aws-cdk-lib` 2.273.0 for the patched `brace-expansion`
+  it bundles in the root lockfile (Dependabot alerts #2, #5, #12 and #13).
+  ([#58](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/58))
 - Dependency update: `puppeteer` 25.18.1 in
   `lambda/graphics-overlay-handler`, which drops the vulnerable `extract-zip`,
   `js-yaml`, `basic-ftp`, `ip-address` and `zod` 3 (Dependabot alerts #8-#11,
