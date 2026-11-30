@@ -20,6 +20,15 @@ upgrade to that version; a version without it needs only a redeploy. The
   `cdk synth` on every pull request and on pushes to `main`.
   ([#57](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/57))
 
+### Fixed
+
+- Reframe Custom sizes its crops from the source video's real dimensions
+  (read with `ffprobe`), so sources other than 1920x1080 no longer fail in
+  MediaConvert. A failed or cancelled scene encode now fails the run with
+  `ReframeCustom.SceneEncodeFailed`, naming the scene and the MediaConvert
+  error, instead of stitching a partial video or waiting until the run times
+  out.
+
 ### Security
 
 - Dependency update: `aws-cdk-lib` 2.273.0 for the patched `brace-expansion`
