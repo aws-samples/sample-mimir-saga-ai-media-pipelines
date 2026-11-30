@@ -247,6 +247,12 @@ before you deploy.
   normalised and retried once, and the agent always calls back to Saga on
   failure.
   ([#50](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/50))
+- Docs: the README Saga Custom Actions section lists the current
+  `Generate*Endpoint` and `StoryResearchEndpoint` outputs and
+  `/actions/generate-*` paths instead of the removed `RoughCutEndpoint` and
+  `/actions/rough-cut`, and the Embeddings Filter example uses neutral
+  placeholder values.
+  ([#54](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/54))
 
 ### Security
 
