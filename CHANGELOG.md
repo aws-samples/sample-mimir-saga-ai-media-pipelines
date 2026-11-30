@@ -14,6 +14,25 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.1.1] - TBD
+
+A patch release. Reframe Custom now works on sources that are not 1920x1080,
+and it fails with a clear error when a scene encode fails. The graphics
+overlay renderer moves to Puppeteer 25 for security fixes and launches
+`chrome-headless-shell`, so Reframe + Graphics works on cold starts. Pull
+requests now run the unit tests and a credential-free `cdk synth` in CI.
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.0 and v1.1.1. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no).
+- **No new or changed parameters,** and nothing to do in Mimir or Saga. The
+  build rebuilds the graphics overlay container image (Node.js 22,
+  `chrome-headless-shell`). Right after the deploy, the first overlay render
+  in each new Lambda environment can take about 30 seconds longer while
+  Lambda loads the new image.
+
 ### Added
 
 - A GitHub Actions workflow runs the unit tests, `tsc` and a credential-free
@@ -322,6 +341,7 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/releases/tag/v1.0.0
