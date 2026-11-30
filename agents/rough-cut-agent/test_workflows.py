@@ -1,4 +1,4 @@
-"""Targeted tests for the Sinclair VO / VOSOT / AI-VO workflow split.
+"""Targeted tests for the broadcast newsroom VO / VOSOT / AI-VO workflow split.
 
 Covers the acceptance-criteria behaviors:
   1. Standard "Generate VO" does NOT invoke AI voice synthesis; "Generate AI VO"

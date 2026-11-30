@@ -19,14 +19,14 @@ describe('parseEmbeddingsFilter', () => {
 
   it('parses and de-duplicates values', () => {
     assert.deepEqual(
-      parseEmbeddingsFilter(JSON.stringify({ field: ' station ', values: ['WXYZ', 'WXYZ', 'KABC'] })),
-      { field: 'station', values: ['WXYZ', 'KABC'] },
+      parseEmbeddingsFilter(JSON.stringify({ field: ' station ', values: ['STND', 'STND', 'STNA'] })),
+      { field: 'station', values: ['STND', 'STNA'] },
     );
   });
 
   it('rejects a field without values and values without a field', () => {
     assert.throws(() => parseEmbeddingsFilter(JSON.stringify({ field: 'station', values: [] })));
-    assert.throws(() => parseEmbeddingsFilter(JSON.stringify({ field: '', values: ['WXYZ'] })));
+    assert.throws(() => parseEmbeddingsFilter(JSON.stringify({ field: '', values: ['STND'] })));
   });
 });
 
@@ -41,16 +41,16 @@ describe('buildEmbedWebhooks', () => {
   });
 
   it('builds one AND-conditioned webhook per filter value', () => {
-    const hooks = buildEmbedWebhooks(API, { field: 'station', values: ['WXYZ', 'KABC'] });
+    const hooks = buildEmbedWebhooks(API, { field: 'station', values: ['STND', 'STNA'] });
     assert.deepEqual(hooks.map((h) => h.label), [
-      'Embed Video Content [station=WXYZ]',
-      'Embed Video Content [station=KABC]',
+      'Embed Video Content [station=STND]',
+      'Embed Video Content [station=STNA]',
     ]);
     assert.deepEqual(hooks[0].condition, {
       criteria: 'and',
       conditions: [
         { criteria: 'itemTypeEquals', itemType: 'video' },
-        { criteria: 'metadataEquals', metadataField: 'station', value: 'WXYZ' },
+        { criteria: 'metadataEquals', metadataField: 'station', value: 'STND' },
       ],
     });
     for (const h of hooks) {
@@ -112,7 +112,7 @@ describe('registerWebhooks', () => {
 
   it('replaces the unfiltered webhook with filtered ones, leaving others alone', async () => {
     const { store, calls } = fakeMimir([unfiltered, other]);
-    await registerWebhooks('k', MIMIR, API, { field: 'station', values: ['WXYZ', 'KABC'] });
+    await registerWebhooks('k', MIMIR, API, { field: 'station', values: ['STND', 'STNA'] });
     assert.deepEqual(calls, [
       'GET /config/api/v1/config/webhooks',
       'POST /config/api/v1/config/webhooks',
@@ -120,15 +120,15 @@ describe('registerWebhooks', () => {
       'DELETE /config/api/v1/config/webhooks/1',
     ]);
     assert.deepEqual(store.map((w) => w.label).sort(), [
-      'Embed Video Content [station=KABC]',
-      'Embed Video Content [station=WXYZ]',
+      'Embed Video Content [station=STNA]',
+      'Embed Video Content [station=STND]',
       'Item Creation Webhook - Staging',
     ]);
   });
 
   it('a second deploy with the same filter only updates (no duplicates)', async () => {
     const { store } = fakeMimir([unfiltered, other]);
-    const f = { field: 'station', values: ['WXYZ'] };
+    const f = { field: 'station', values: ['STND'] };
     await registerWebhooks('k', MIMIR, API, f);
     const after1 = store.map((w) => w.id).sort();
     await registerWebhooks('k', MIMIR, API, f);
@@ -138,17 +138,17 @@ describe('registerWebhooks', () => {
 
   it('removes duplicate and dropped-value webhooks', async () => {
     const { store } = fakeMimir([
-      { id: '2', label: 'Embed Video Content [station=WXYZ]' },
-      { id: '3', label: 'Embed Video Content [station=WXYZ]' },
-      { id: '4', label: 'Embed Video Content [station=KABC]' },
+      { id: '2', label: 'Embed Video Content [station=STND]' },
+      { id: '3', label: 'Embed Video Content [station=STND]' },
+      { id: '4', label: 'Embed Video Content [station=STNA]' },
       other,
     ]);
-    await registerWebhooks('k', MIMIR, API, { field: 'station', values: ['WXYZ'] });
+    await registerWebhooks('k', MIMIR, API, { field: 'station', values: ['STND'] });
     assert.deepEqual(store.map((w) => w.id).sort(), ['2', '9']);
   });
 
   it('clearing the filter restores the single unfiltered webhook', async () => {
-    const { store } = fakeMimir([{ id: '2', label: 'Embed Video Content [station=WXYZ]' }, other]);
+    const { store } = fakeMimir([{ id: '2', label: 'Embed Video Content [station=STND]' }, other]);
     await registerWebhooks('k', MIMIR, API, null);
     const ours = store.filter((w) => isEmbedWebhookLabel(w.label));
     assert.equal(ours.length, 1);
@@ -157,14 +157,14 @@ describe('registerWebhooks', () => {
 
   it('keeps the existing webhook when creating the filtered one fails', async () => {
     const { store, calls } = fakeMimir([unfiltered, other], { failPost: true });
-    await registerWebhooks('k', MIMIR, API, { field: 'station', values: ['WXYZ'] });
+    await registerWebhooks('k', MIMIR, API, { field: 'station', values: ['STND'] });
     assert.equal(calls.some((c) => c.startsWith('DELETE')), false);
     assert.equal(store.some((w) => w.id === '1'), true);
   });
 
   it('EnableEmbeddingsWebhook=false removes our webhooks and creates none', async () => {
-    const { store, calls } = fakeMimir([unfiltered, { id: '2', label: 'Embed Video Content [station=WXYZ]' }, other]);
-    await registerWebhooks('k', MIMIR, API, { field: 'station', values: ['WXYZ'] }, false);
+    const { store, calls } = fakeMimir([unfiltered, { id: '2', label: 'Embed Video Content [station=STND]' }, other]);
+    await registerWebhooks('k', MIMIR, API, { field: 'station', values: ['STND'] }, false);
     assert.equal(calls.some((c) => c.startsWith('POST') || c.startsWith('PUT')), false);
     assert.deepEqual(store.map((w) => w.id), ['9']);
   });

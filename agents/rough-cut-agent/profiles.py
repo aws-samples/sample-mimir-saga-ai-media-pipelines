@@ -74,7 +74,7 @@ def _shot_config(script_s=None, video_s=None, target_shot_s=None,
 
 
 # Shared editorial guidance on shot composition. Applied to VO/VOSOT/AI-VO cuts
-# so clip selection follows Sinclair's expectations. Kept generic (no customer
+# so clip selection follows broadcast newsroom expectations. Kept generic (no customer
 # name) and parameterized by the shot config.
 def _composition_directive(shot: dict) -> str:
     return (
