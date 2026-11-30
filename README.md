@@ -277,22 +277,22 @@ By default every new video item in Mimir is embedded. Set `EnableEmbeddingsWebho
 | Parameter | Value | Notes |
 |---|---|---|
 | `EmbeddingsFilterField` | Mimir metadata **fieldId**, e.g. `Station` | The field id from the metadata form definition (`node scripts/get-mimir-metadata-fields.js` lists the default form's fields with their UUIDs), not the label shown in the UI. The Mimir webhook condition uses this id. |
-| `EmbeddingsFilterValues` | One value or a comma-separated list, e.g. `WKEF` or `WKEF,WBFF` | Exact, case-sensitive match on the stored value (for choice fields, the option value, not its label). |
+| `EmbeddingsFilterValues` | One value or a comma-separated list, e.g. `STATION1` or `STATION1,STATION2` | Exact, case-sensitive match on the stored value (for choice fields, the option value, not its label). |
 | `EmbeddingsFilterFieldKey` | Optional, usually blank | The explicit key in the item's `metadata.formData` for the pipeline check, e.g. the field UUID. Leave blank to have the pipeline look it up (see below). |
 
-Example, Sinclair, only WKEF. `Station` is the mandatory call-letters dropdown on the default form; its stored value equals its label:
+Example: embed only items whose `Station` field is `STATION1`. Here `Station` is a dropdown field on the default metadata form whose stored value equals its label:
 
 ```json
 { "ParameterKey": "EmbeddingsFilterField",  "ParameterValue": "Station" },
-{ "ParameterKey": "EmbeddingsFilterValues", "ParameterValue": "WKEF" }
+{ "ParameterKey": "EmbeddingsFilterValues", "ParameterValue": "STATION1" }
 ```
 
-With the CodeBuild deployment, pass them once with `MSAI_PARAM_OVERRIDES='{"EmbeddingsFilterField":"Station","EmbeddingsFilterValues":"WKEF"}'`; they are then kept in the SSM config.
+With the CodeBuild deployment, pass them once with `MSAI_PARAM_OVERRIDES='{"EmbeddingsFilterField":"Station","EmbeddingsFilterValues":"STATION1"}'`; they are then kept in the SSM config.
 
 How it works:
 
 - **In Mimir (the primary gate).** Instead of the single `Embed Video Content` webhook, the deploy registers one webhook per value, labelled `Embed Video Content [<field>=<value>]`, with the condition *item type equals video AND metadata field `<field>` equals `<value>`*. Mimir webhook conditions match one value per condition and combine conditions with AND only, hence one webhook per value. The previous unfiltered webhook is removed on the same deploy; clearing both parameters restores it.
-- **In the pipeline (defensive second check).** The EmbedVideoContent state machine re-checks the item's current metadata before staging the video (`CheckEmbeddingsFilter`). Items that do not match end as `Succeeded` at `EmbeddingSkippedFilterMismatch`. Mimir does not key `metadata.formData` by fieldId: default-form text and date fields use `default_<fieldId>`, choice fields use the field's UUID (for `Station`, `formData['<uuid>'] = 'WKEF'`). The check therefore tries `formData[<fieldId>]`, then `formData['default_<fieldId>']`, then `formData[<field UUID>]`, looking the UUID up once per Lambda container in the default metadata form, then in the form list (`GET /api/v1/mdfs/default`, `GET /api/v1/mdfs`). Set `EmbeddingsFilterFieldKey` to skip the lookup (needed for a field on a non-default form). Values can be plain, arrays (multiple choice, tree choice: any element matches) or `{value,label}` objects (the value is compared).
+- **In the pipeline (defensive second check).** The EmbedVideoContent state machine re-checks the item's current metadata before staging the video (`CheckEmbeddingsFilter`). Items that do not match end as `Succeeded` at `EmbeddingSkippedFilterMismatch`. Mimir does not key `metadata.formData` by fieldId: default-form text and date fields use `default_<fieldId>`, choice fields use the field's UUID (for `Station`, `formData['<uuid>'] = 'STATION1'`). The check therefore tries `formData[<fieldId>]`, then `formData['default_<fieldId>']`, then `formData[<field UUID>]`, looking the UUID up once per Lambda container in the default metadata form, then in the form list (`GET /api/v1/mdfs/default`, `GET /api/v1/mdfs`). Set `EmbeddingsFilterFieldKey` to skip the lookup (needed for a field on a non-default form). Values can be plain, arrays (multiple choice, tree choice: any element matches) or `{value,label}` objects (the value is compared).
 - **Fail open.** If the pipeline cannot resolve the field (unknown fieldId or the lookup fails), it logs one line `filter field unresolved, letting item through: field=<field> …` and embeds the item, so a configuration mistake never silently stops all embeddings. The Mimir webhook remains the gate.
 - Setting only one of `EmbeddingsFilterField` / `EmbeddingsFilterValues` fails `cdk synth` with an error.
 - The webhook fires on item creation, so the filter field must already be set when Mimir creates the item (for example by the upload form or the ingest that creates it). Items whose field is filled in later raise an item-change event instead and are not embedded. Items embedded on demand by the Rough Cut pipeline are not filtered.
@@ -307,13 +307,23 @@ To rotate the token, put a new value in the `MimirWebhookToken` secret and redep
 
 ### Saga Custom Actions (Manual One-Time Setup)
 
-The Saga custom actions (**Generate Rough Cut** and **Research Story**) must be configured manually via the Saga web UI:
+The Saga custom actions must be configured manually via the Saga web UI. The InfrastructureStack (deployed as `<prefix>-CoreStack`) outputs one endpoint per action, each a `POST` route on the `Mimir Custom Actions API` (stage `prod`) handled by `saga-action-handler`:
+
+| Stack output | Path | Action |
+|---|---|---|
+| `GenerateVoEndpoint` | `/actions/generate-vo` | Generate VO: script + B-roll for linear TV, read live by the anchor. No AI voice. |
+| `GenerateVosotEndpoint` | `/actions/generate-vosot` | Generate VOSOT: VO plus sound-on-tape interview clips and natural sound. No AI voice. |
+| `GenerateAiVoEndpoint` | `/actions/generate-ai-vo` | Generate AI VO: script + B-roll with narration synthesized by Amazon Polly, for digital and social. |
+| `GeneratePackageEndpoint` | `/actions/generate-package` | Generate Package: the full rough cut (script, B-roll, SOT and AI voice). |
+| `StoryResearchEndpoint` | `/actions/story-research` | Research Story: AI research notes for the story (StoryResearch state machine). |
+
+The four `generate-*` actions all start the RoughCutTimeline state machine; the action only selects the rough-cut type (`vo`, `vosot`, `ai-vo`, `package`) the agent works to. Configure only the ones you need.
 
 1. Go to **Settings → Integrations → Custom actions** in Saga
 2. Create a Custom Action per endpoint, with Types = `Story`
-3. Set the endpoint URL from the stack outputs (`RoughCutEndpoint` / `StoryResearchEndpoint`), appending the shared API key as a query parameter:
-   `https://<api-id>.execute-api.<region>.amazonaws.com/prod/actions/rough-cut?apiKey=<key>`
-4. The key value is generated at deploy time — read it from the `SagaActionsApiKey` secret in AWS Secrets Manager
+3. Set the endpoint URL from the stack output, appending the shared API key as a query parameter, for example:
+   `https://<api-id>.execute-api.<region>.amazonaws.com/prod/actions/generate-package?apiKey=<key>`
+4. The key value is generated at deploy time — read it from the `SagaActionsApiKey` secret in AWS Secrets Manager (ARN in the `SagaActionsApiKeyArn` output)
 
 This is required because Saga's integration config is only available via its GraphQL API (AppSync), which requires user-level Cognito authentication not available to the CDK deploy process.
 
