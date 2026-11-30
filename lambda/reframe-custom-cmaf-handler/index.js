@@ -117,6 +117,24 @@ function prepareScenes({ rekognitionSegments, sourceVideoUri }) {
   return { scenes: scenes.length > 0 ? scenes : [{ sceneIndex: 0, startMs: 0, endMs: 999999999, sourceVideoUri }] };
 }
 
+/**
+ * Displayed width and height of an ffprobe video stream. A 90 or 270 degree
+ * rotation (display matrix side data, or the older "rotate" tag) swaps them,
+ * as FFmpeg does when it decodes the file for EI.
+ */
+function displayedSize(videoStream) {
+  const width = Number(videoStream.width) || null;
+  const height = Number(videoStream.height) || null;
+  const sideRotation = (videoStream.side_data_list || []).find((d) => d.rotation !== undefined)?.rotation;
+  const sourceRotation = Number(sideRotation ?? videoStream.tags?.rotate ?? 0) || 0;
+  const swap = Math.abs(sourceRotation) % 180 === 90;
+  return {
+    sourceWidth: swap ? height : width,
+    sourceHeight: swap ? width : height,
+    sourceRotation,
+  };
+}
+
 async function convertToCmaf(event) {
   const { itemId, sourceVideoUri, executionTimestamp } = event;
   const ts = executionTimestamp || Date.now();
@@ -235,6 +253,11 @@ async function convertToCmaf(event) {
     let videoTimeBase = '1/12800'; // default for libx264 output
     let videoFrameRateNum = 30000;
     let videoFrameRateDen = 1001;  // 29.97 default
+    // Displayed source frame size. The MediaConvert and tile steps crop the
+    // same file, so they size their crop rectangles from this. null = unknown.
+    let sourceWidth = null;
+    let sourceHeight = null;
+    let sourceRotation = 0;
     try {
       // Get frame rate from SOURCE video (not the re-encoded output)
       const ffprobeSrc = spawnSync(FFMPEG_PATH.replace('ffmpeg', 'ffprobe'), [
@@ -250,6 +273,7 @@ async function convertToCmaf(event) {
           const [n, d] = rfr.split('/').map(Number);
           videoFrameRateNum = n || 30000;
           videoFrameRateDen = d || 1001;
+          ({ sourceWidth, sourceHeight, sourceRotation } = displayedSize(videoStream));
         }
       }
       // Get timescale from produced init segment (reflects actual output timescale)
@@ -364,6 +388,9 @@ async function convertToCmaf(event) {
       videoTimeBase,
       videoFrameRateNum,
       videoFrameRateDen,
+      sourceWidth,
+      sourceHeight,
+      sourceRotation,
     };
 
   } catch (err) {
@@ -385,3 +412,4 @@ async function convertToCmaf(event) {
     try { fs.rmSync(shortCmafDir, { recursive: true, force: true }); } catch (_) {}
   }
 }  // end convertToCmaf
+exports.displayedSize = displayedSize;

@@ -3430,6 +3430,9 @@ export class InfrastructureStack extends cdk.Stack {
         'representativeX.$': '$.representativeX',
         'representativeY.$': '$.representativeY',
         'sourceVideoUri.$': '$.sourceVideoUri',
+        'sourceWidth.$': '$.sourceWidth',
+        'sourceHeight.$': '$.sourceHeight',
+        'sourceRotation.$': '$.sourceRotation',
         'overlayS3Uri.$': '$.overlayS3Uri',
         'outputBucket': outputBucket.bucketName,
         'baseFilename.$': '$$.Execution.Input.baseFilename',
@@ -3450,6 +3453,8 @@ export class InfrastructureStack extends cdk.Stack {
         'representativeX.$': '$.representativeX',
         'representativeY.$': '$.representativeY',
         'sourceVideoUri.$': '$.sourceVideoUri',
+        'sourceWidth.$': '$.sourceWidth',
+        'sourceHeight.$': '$.sourceHeight',
         'executionTimestamp.$': '$$.Execution.Input.executionTimestamp',
       }),
       resultPath: '$.encodePoll',  // same path as poll result so downstream works
@@ -3471,17 +3476,27 @@ export class InfrastructureStack extends cdk.Stack {
       resultPath: '$.encodePoll',
     });
 
-    const rcSceneEncodeFailed = new stepfunctions.Pass(this, 'RCSceneEncodeFailed', {
-      parameters: {
-        'sceneIndex.$': '$.sceneIndex',
-        'outputUri.$': '$.encodeJob.Payload.expectedOutputUri',
-        'status': 'ERROR',
-      },
+    // A failed scene fails the whole run. The Map stops at the first failed
+    // iteration and the execution fails with this error and cause, which names
+    // the scene and its MediaConvert error. Stitching only the scenes that
+    // worked would upload a video with gaps as if it were complete.
+    const rcSceneEncodeFailed = new stepfunctions.Fail(this, 'RCSceneEncodeFailed', {
+      error: 'ReframeCustom.SceneEncodeFailed',
+      causePath: stepfunctions.JsonPath.format(
+        'Scene {} encode failed (MediaConvert job {}, status {}): {}',
+        stepfunctions.JsonPath.stringAt('$.sceneIndex'),
+        stepfunctions.JsonPath.stringAt('$.encodePoll.Payload.jobId'),
+        stepfunctions.JsonPath.stringAt('$.encodePoll.Payload.status'),
+        stepfunctions.JsonPath.stringAt('$.encodePoll.Payload.errorMessage'),
+      ),
     });
 
     const rcCheckSceneEncodeStatus = new stepfunctions.Choice(this, 'RCCheckSceneEncodeStatus')
       .when(stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'COMPLETE'), new stepfunctions.Pass(this, 'RCSceneEncodeComplete'))
-      .when(stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'ERROR'), rcSceneEncodeFailed)
+      .when(stepfunctions.Condition.or(
+        stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'ERROR'),
+        stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'CANCELED'),
+      ), rcSceneEncodeFailed)
       .otherwise(rcWaitForSceneEncode);
 
     rcWaitForSceneEncode.next(rcPollSceneEncode).next(rcCheckSceneEncodeStatus);
@@ -3510,6 +3525,10 @@ export class InfrastructureStack extends cdk.Stack {
         'representativeX.$': '$$.Map.Item.Value.representativeX',
         'representativeY.$': '$$.Map.Item.Value.representativeY',
         'sourceVideoUri.$': '$$.Map.Item.Value.sourceVideoUri',
+        // Real source frame size, probed by RCConvertToCmaf from the same file
+        'sourceWidth.$': '$.cmafResult.sourceWidth',
+        'sourceHeight.$': '$.cmafResult.sourceHeight',
+        'sourceRotation.$': '$.cmafResult.sourceRotation',
         'overlayS3Uri.$': '$.overlayResult.overlayS3Uri',
       },
     }).itemProcessor(rcEncodeSceneBranch);

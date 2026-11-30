@@ -1,0 +1,83 @@
+// Run with: npx cdk synth --quiet && node --test test/reframe-custom-scene-failure.test.js
+//
+// Synth assertions on the ReframeCustom state machine:
+//  - a scene whose MediaConvert job ends ERROR or CANCELED fails the run through
+//    a Fail state whose cause names the scene and the MediaConvert error, instead
+//    of a Pass that let the run go on to stitch an empty list;
+//  - every scene encode gets the real source size from RCConvertToCmaf.
+// Reads the synthesized template, so it needs no AWS credentials. Set CDK_OUT to
+// use another cloud assembly directory.
+const { describe, it, before } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const CDK_OUT = process.env.CDK_OUT || path.join(__dirname, '..', 'cdk.out');
+const TEMPLATE = path.join(CDK_OUT, 'MSAI-CoreStack.template.json');
+
+// DefinitionString is a plain string or an Fn::Join whose tokens all sit
+// inside JSON string values, so a placeholder keeps the JSON valid.
+function renderDefinition(def) {
+  if (typeof def === 'string') return def;
+  return def['Fn::Join'][1].map((p) => (typeof p === 'string' ? p : 'TOKEN')).join('');
+}
+
+let rc;
+
+before(() => {
+  assert.ok(fs.existsSync(TEMPLATE), `${TEMPLATE} not found: run \`npx cdk synth --quiet\` first`);
+  const template = JSON.parse(fs.readFileSync(TEMPLATE, 'utf-8'));
+  rc = Object.values(template.Resources)
+    .filter((r) => r.Type === 'AWS::StepFunctions::StateMachine')
+    .map((r) => JSON.parse(renderDefinition(r.Properties.DefinitionString)))
+    .find((d) => d.States && d.States.RCEncodeScenes);
+  assert.ok(rc, 'ReframeCustom state machine (RCEncodeScenes) not found');
+});
+
+describe('ReframeCustom scene encode failure (synth)', () => {
+  it('RCSceneEncodeFailed is a Fail state that names the scene and its MediaConvert error', () => {
+    const failed = rc.States.RCEncodeScenes.ItemProcessor.States.RCSceneEncodeFailed;
+    assert.equal(failed.Type, 'Fail');
+    assert.equal(failed.Error, 'ReframeCustom.SceneEncodeFailed');
+    assert.match(failed.CausePath, /^States\.Format\(/);
+    for (const p of ['$.sceneIndex', '$.encodePoll.Payload.jobId', '$.encodePoll.Payload.errorMessage']) {
+      assert.ok(failed.CausePath.includes(p), `cause should include ${p}`);
+    }
+    assert.equal(failed.End, undefined);
+    assert.equal(failed.Next, undefined);
+  });
+
+  it('routes ERROR and CANCELED MediaConvert jobs to RCSceneEncodeFailed', () => {
+    const choice = rc.States.RCEncodeScenes.ItemProcessor.States.RCCheckSceneEncodeStatus;
+    const toFailed = choice.Choices.filter((c) => c.Next === 'RCSceneEncodeFailed');
+    assert.equal(toFailed.length, 1);
+    const statuses = (toFailed[0].Or || [toFailed[0]]).map((c) => c.StringEquals).sort();
+    assert.deepEqual(statuses, ['CANCELED', 'ERROR']);
+  });
+
+  it('the scene Map has no catch or tolerated failures that would let the run reach stitch', () => {
+    const map = rc.States.RCEncodeScenes;
+    assert.equal(map.Catch, undefined);
+    assert.equal(map.ToleratedFailurePercentage, undefined);
+    assert.equal(map.ToleratedFailureCount, undefined);
+  });
+});
+
+describe('ReframeCustom source size (synth)', () => {
+  it('RCEncodeScenes passes the probed source size to every scene', () => {
+    const sel = rc.States.RCEncodeScenes.ItemSelector;
+    assert.equal(sel['sourceWidth.$'], '$.cmafResult.sourceWidth');
+    assert.equal(sel['sourceHeight.$'], '$.cmafResult.sourceHeight');
+    assert.equal(sel['sourceRotation.$'], '$.cmafResult.sourceRotation');
+  });
+
+  it('the MediaConvert and tile encodes receive the source size', () => {
+    const states = rc.States.RCEncodeScenes.ItemProcessor.States;
+    for (const name of ['RCStartSceneEncode', 'RCStartTileEncode']) {
+      const payload = states[name].Parameters.Payload;
+      assert.equal(payload['sourceWidth.$'], '$.sourceWidth', `${name} sourceWidth`);
+      assert.equal(payload['sourceHeight.$'], '$.sourceHeight', `${name} sourceHeight`);
+    }
+    assert.equal(states.RCStartSceneEncode.Parameters.Payload['sourceRotation.$'], '$.sourceRotation');
+  });
+});
