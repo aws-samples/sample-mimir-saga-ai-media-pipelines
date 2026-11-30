@@ -25,6 +25,12 @@ upgrade to that version; a version without it needs only a redeploy. The
 - Dependency update: `aws-cdk-lib` 2.273.0 for the patched `brace-expansion`
   it bundles in the root lockfile (Dependabot alerts #2, #5, #12 and #13).
   ([#58](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/58))
+- Dependency update: `puppeteer` 25.18.1 in
+  `lambda/graphics-overlay-handler`, which drops the vulnerable `extract-zip`,
+  `js-yaml`, `basic-ftp`, `ip-address` and `zod` 3 (Dependabot alerts #8-#11,
+  #14-#17, #46 and #47). The image now installs Node.js 22. Replaces #4 and
+  #39.
+  ([#59](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/59))
 
 ## [1.1.0] - 2026-11-29
 
