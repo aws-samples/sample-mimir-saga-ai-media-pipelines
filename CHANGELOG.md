@@ -28,6 +28,7 @@ upgrade to that version; a version without it needs only a redeploy. The
   `ReframeCustom.SceneEncodeFailed`, naming the scene and the MediaConvert
   error, instead of stitching a partial video or waiting until the run times
   out.
+  ([#67](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/67))
 
 ### Security
 
