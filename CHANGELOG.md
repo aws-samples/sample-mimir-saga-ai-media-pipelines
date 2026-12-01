@@ -14,6 +14,18 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Changed
+
+- `CUSTOM_ACTIONS_GUIDE.md` matches the code again: it lists every action
+  route (the four `generate-*` Saga actions and `story-research` instead of
+  `/actions/rough-cut`, and the reframe actions), describes token
+  authentication for Mimir actions and the `SagaActionsApiKey` for Saga
+  actions instead of an `X-API-Key` API Gateway key, names Amazon Nova Pro
+  and the `<prefix>-CoreStack` stack, and adds the registration step in
+  `lambda/register-mimir-integrations`. The README lists the Reframe +
+  Graphics and Reframe Custom actions among the auto-registered Mimir
+  integrations.
+
 ## [1.1.1] - 2026-11-30
 
 A patch release. Reframe Custom now works on sources that are not 1920x1080,
