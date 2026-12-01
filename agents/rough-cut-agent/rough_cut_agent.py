@@ -1771,7 +1771,7 @@ def _fill_spans(spans: list, candidate_pool: list, used_segments: set,
                             return c, remaining
                 # Normal pick: longest-viable candidate at target length, then
                 # guard the span tail so we never leave a sub-minimum sliver
-                # (Carl's "1-second clips") — nor exceed the max ceiling.
+                # (1-second flash clips) — nor exceed the max ceiling.
                 for c, cand_dur in unused(avoid):
                     if cand_dur >= min(min_clip_ms, remaining):
                         source_dur = cand_dur
