@@ -9,6 +9,8 @@
 //  - a failure in RCGetMimirDetails, RCClassifyCategory or RCUploadToMimir fails
 //    the run through a Fail state per step, instead of the RCTerminalFailure
 //    Pass that ended the run SUCCEEDED with nothing in Mimir;
+//  - those stitch, Mimir details, classify and upload Fail states build their
+//    cause with JSONata that tolerates a missing error Cause or errorMessage;
 //  - every scene encode gets the real source size from RCConvertToCmaf.
 // Reads the synthesized template, so it needs no AWS credentials. Set CDK_OUT to
 // use another cloud assembly directory.
@@ -25,6 +27,24 @@ const TEMPLATE = path.join(CDK_OUT, 'MSAI-CoreStack.template.json');
 function renderDefinition(def) {
   if (typeof def === 'string') return def;
   return def['Fn::Join'][1].map((p) => (typeof p === 'string' ? p : 'TOKEN')).join('');
+}
+
+// A Fail state whose cause reads fields that can be missing uses a JSONata
+// Cause, not a States.Format CausePath: States.Format raises States.Runtime on a
+// missing path, which hides the Fail state's own error name. Each optional
+// field is read only behind a `field ? ... : ...` guard.
+function assertOptionalCause(failed, fields, optional) {
+  assert.equal(failed.QueryLanguage, 'JSONata');
+  assert.equal(failed.CausePath, undefined);
+  assert.equal(failed.ErrorPath, undefined);
+  assert.match(failed.Cause, /^\{%.*%\}$/);
+  assert.doesNotMatch(failed.Error, /\{%/, 'the error name stays a constant');
+  for (const f of fields) {
+    assert.ok(failed.Cause.includes(`$states.input.${f}`), `cause should include ${f}`);
+  }
+  for (const f of optional) {
+    assert.ok(failed.Cause.includes(`($states.input.${f} ? `), `cause should read ${f} only behind a guard`);
+  }
 }
 
 let rc;
@@ -73,10 +93,7 @@ describe('ReframeCustom stitch failure (synth)', () => {
     const failed = rc.States.RCStitchFailed;
     assert.equal(failed.Type, 'Fail');
     assert.equal(failed.Error, 'ReframeCustom.StitchFailed');
-    assert.match(failed.CausePath, /^States\.Format\(/);
-    for (const p of ['$.stitchJob.Payload.jobId', '$.stitchPoll.Payload.status', '$.stitchPoll.Payload.errorMessage']) {
-      assert.ok(failed.CausePath.includes(p), `cause should include ${p}`);
-    }
+    assertOptionalCause(failed, ['stitchJob.Payload.jobId', 'stitchPoll.Payload.status'], ['stitchPoll.Payload.errorMessage']);
     assert.equal(failed.End, undefined);
     assert.equal(failed.Next, undefined);
   });
@@ -108,10 +125,7 @@ describe('ReframeCustom Mimir details, classify and upload failures (synth)', ()
       const failed = rc.States[failName];
       assert.equal(failed.Type, 'Fail');
       assert.equal(failed.Error, error);
-      assert.match(failed.CausePath, /^States\.Format\(/);
-      for (const p of ['$.error.Error', '$.error.Cause']) {
-        assert.ok(failed.CausePath.includes(p), `cause should include ${p}`);
-      }
+      assertOptionalCause(failed, [], ['error.Error', 'error.Cause']);
       assert.equal(failed.End, undefined);
       assert.equal(failed.Next, undefined);
     });

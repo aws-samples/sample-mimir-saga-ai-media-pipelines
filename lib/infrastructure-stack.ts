@@ -3562,16 +3562,12 @@ export class InfrastructureStack extends cdk.Stack {
     });
 
     // A failed stitch fails the run, as a failed scene encode does. A Pass here
-    // ended the execution SUCCEEDED with nothing uploaded. A poll that reports
-    // ERROR or CANCELED must also return errorMessage for the cause.
-    const rcStitchFailed = new stepfunctions.Fail(this, 'RCStitchFailed', {
+    // ended the execution SUCCEEDED with nothing uploaded. JSONata, not
+    // States.Format: the stitch poll returns no errorMessage today, and a
+    // missing field would make States.Format raise States.Runtime instead.
+    const rcStitchFailed = stepfunctions.Fail.jsonata(this, 'RCStitchFailed', {
       error: 'ReframeCustom.StitchFailed',
-      causePath: stepfunctions.JsonPath.format(
-        'Stitch failed (job {}, status {}): {}',
-        stepfunctions.JsonPath.stringAt('$.stitchJob.Payload.jobId'),
-        stepfunctions.JsonPath.stringAt('$.stitchPoll.Payload.status'),
-        stepfunctions.JsonPath.stringAt('$.stitchPoll.Payload.errorMessage'),
-      ),
+      cause: "{% 'Stitch failed (job ' & $states.input.stitchJob.Payload.jobId & ', status ' & $states.input.stitchPoll.Payload.status & ')' & ($states.input.stitchPoll.Payload.errorMessage ? ': ' & $states.input.stitchPoll.Payload.errorMessage : '') %}",
     });
 
     const rcStitchComplete = new stepfunctions.Pass(this, 'RCStitchComplete');
@@ -3657,14 +3653,12 @@ export class InfrastructureStack extends cdk.Stack {
     // error name says which one. A Pass here ended the execution SUCCEEDED with
     // nothing in Mimir. The cause carries the caught error name and cause, which
     // the task's failure event already records in the execution history.
+    // JSONata, not States.Format: a caught error without Cause (or Error) would
+    // make States.Format raise States.Runtime instead of this error name.
     const rcTerminalFail = (id: string, error: string, step: string) =>
-      new stepfunctions.Fail(this, id, {
+      stepfunctions.Fail.jsonata(this, id, {
         error,
-        causePath: stepfunctions.JsonPath.format(
-          `${step} failed ({}): {}`,
-          stepfunctions.JsonPath.stringAt('$.error.Error'),
-          stepfunctions.JsonPath.stringAt('$.error.Cause'),
-        ),
+        cause: `{% '${step} failed (' & ($states.input.error.Error ? $states.input.error.Error : 'unknown error') & ')' & ($states.input.error.Cause ? ': ' & $states.input.error.Cause : '') %}`,
       });
     const rcMimirDetailsFailed = rcTerminalFail('RCMimirDetailsFailed', 'ReframeCustom.MimirDetailsFailed', 'Get Mimir details');
     const rcClassifyFailed = rcTerminalFail('RCClassifyFailed', 'ReframeCustom.ClassifyFailed', 'Classify category');
