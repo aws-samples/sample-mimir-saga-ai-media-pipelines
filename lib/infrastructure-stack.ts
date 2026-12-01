@@ -3653,9 +3653,22 @@ export class InfrastructureStack extends cdk.Stack {
 
     const rcFallbackChain = rcEmitFallbackMetric.next(rcInvokeFallback);
 
-    const rcTerminalFailure = new stepfunctions.Pass(this, 'RCTerminalFailure', {
-      result: stepfunctions.Result.fromObject({ status: 'failed' }),
-    });
+    // A failure in these steps fails the run, one Fail state per step so the
+    // error name says which one. A Pass here ended the execution SUCCEEDED with
+    // nothing in Mimir. The cause carries the caught error name and cause, which
+    // the task's failure event already records in the execution history.
+    const rcTerminalFail = (id: string, error: string, step: string) =>
+      new stepfunctions.Fail(this, id, {
+        error,
+        causePath: stepfunctions.JsonPath.format(
+          `${step} failed ({}): {}`,
+          stepfunctions.JsonPath.stringAt('$.error.Error'),
+          stepfunctions.JsonPath.stringAt('$.error.Cause'),
+        ),
+      });
+    const rcMimirDetailsFailed = rcTerminalFail('RCMimirDetailsFailed', 'ReframeCustom.MimirDetailsFailed', 'Get Mimir details');
+    const rcClassifyFailed = rcTerminalFail('RCClassifyFailed', 'ReframeCustom.ClassifyFailed', 'Classify category');
+    const rcUploadFailed = rcTerminalFail('RCUploadFailed', 'ReframeCustom.UploadFailed', 'Upload to Mimir');
 
     // Wire catch blocks
     // Parallel (CMAF+overlay) failure → fallback
@@ -3672,9 +3685,9 @@ export class InfrastructureStack extends cdk.Stack {
 
     rcParallelCmafAndOverlay.addCatch(rcCmafFailed, { errors: ['States.ALL'], resultPath: '$.error' });
     rcEiFeedManagement.addCatch(rcEiFailed, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcGetMimirDetails.addCatch(rcTerminalFailure, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcClassifyCategory.addCatch(rcTerminalFailure, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcUploadToMimir.addCatch(rcTerminalFailure, { errors: ['States.ALL'], resultPath: '$.error' });
+    rcGetMimirDetails.addCatch(rcMimirDetailsFailed, { errors: ['States.ALL'], resultPath: '$.error' });
+    rcClassifyCategory.addCatch(rcClassifyFailed, { errors: ['States.ALL'], resultPath: '$.error' });
+    rcUploadToMimir.addCatch(rcUploadFailed, { errors: ['States.ALL'], resultPath: '$.error' });
 
     // State machine definition
     // The Rekognition poll loop is wired separately above:

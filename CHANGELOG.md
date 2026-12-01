@@ -20,6 +20,11 @@ upgrade to that version; a version without it needs only a redeploy. The
   run with `ReframeCustom.StitchFailed`, naming the stitch job and its error.
   Before, an `ERROR` ended the run as succeeded with nothing uploaded, and a
   `CANCELED` kept polling until the run timed out. (PR link to add)
+- A Reframe Custom failure in the Mimir details, classify or upload step now
+  fails the run with `ReframeCustom.MimirDetailsFailed`,
+  `ReframeCustom.ClassifyFailed` or `ReframeCustom.UploadFailed`, with the
+  caught error in the cause. Before, these failures ended the run as
+  succeeded with nothing published to Mimir. (PR link to add)
 
 ## [1.1.1] - 2026-11-30
 

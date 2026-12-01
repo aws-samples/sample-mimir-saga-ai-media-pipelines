@@ -6,6 +6,9 @@
 //    of a Pass that let the run go on to stitch an empty list;
 //  - a stitch poll that reports ERROR or CANCELED fails the run through a Fail
 //    state, instead of a Pass that ended the run SUCCEEDED with nothing uploaded;
+//  - a failure in RCGetMimirDetails, RCClassifyCategory or RCUploadToMimir fails
+//    the run through a Fail state per step, instead of the RCTerminalFailure
+//    Pass that ended the run SUCCEEDED with nothing in Mimir;
 //  - every scene encode gets the real source size from RCConvertToCmaf.
 // Reads the synthesized template, so it needs no AWS credentials. Set CDK_OUT to
 // use another cloud assembly directory.
@@ -84,6 +87,43 @@ describe('ReframeCustom stitch failure (synth)', () => {
     assert.equal(toFailed.length, 1);
     const statuses = (toFailed[0].Or || [toFailed[0]]).map((c) => c.StringEquals).sort();
     assert.deepEqual(statuses, ['CANCELED', 'ERROR']);
+  });
+});
+
+describe('ReframeCustom Mimir details, classify and upload failures (synth)', () => {
+  const cases = [
+    ['RCGetMimirDetails', 'RCMimirDetailsFailed', 'ReframeCustom.MimirDetailsFailed'],
+    ['RCClassifyCategory', 'RCClassifyFailed', 'ReframeCustom.ClassifyFailed'],
+    ['RCUploadToMimir', 'RCUploadFailed', 'ReframeCustom.UploadFailed'],
+  ];
+
+  for (const [task, failName, error] of cases) {
+    it(`${task} catches every error into the ${failName} Fail state`, () => {
+      const catches = rc.States[task].Catch;
+      assert.equal(catches.length, 1);
+      assert.deepEqual(catches[0].ErrorEquals, ['States.ALL']);
+      assert.equal(catches[0].ResultPath, '$.error');
+      assert.equal(catches[0].Next, failName);
+
+      const failed = rc.States[failName];
+      assert.equal(failed.Type, 'Fail');
+      assert.equal(failed.Error, error);
+      assert.match(failed.CausePath, /^States\.Format\(/);
+      for (const p of ['$.error.Error', '$.error.Cause']) {
+        assert.ok(failed.CausePath.includes(p), `cause should include ${p}`);
+      }
+      assert.equal(failed.End, undefined);
+      assert.equal(failed.Next, undefined);
+    });
+  }
+
+  it('no Pass state ends the run with a failed result', () => {
+    assert.equal(rc.States.RCTerminalFailure, undefined);
+    for (const [name, s] of Object.entries(rc.States)) {
+      if (s.Type === 'Pass' && s.End) {
+        assert.notEqual(s.Result && s.Result.status, 'failed', `${name} ends the run SUCCEEDED as failed`);
+      }
+    }
   });
 });
 
