@@ -14,6 +14,36 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Changed
+
+- The `aws-cdk` CLI devDependency moves to 2.1149.0. `aws-cdk-lib` 2.278.0
+  writes cloud assembly schema 55, which older CLIs cannot read. If you run
+  `cdk` from a global install instead of `npx cdk` in the repo, upgrade it
+  to 2.1149.0 or later.
+- With `aws-cdk-lib` 2.278.0, the Step Functions state machine roles trust
+  `states.amazonaws.com` only for state machines in the same account
+  (`aws:SourceAccount` and `aws:SourceArn` conditions). The roles update in
+  place on the next deploy.
+- The cdk-nag `AwsSolutions-L1` (latest Lambda runtime) suppression now
+  covers every stack. `aws-cdk-lib` 2.278.0 lists Node.js 26 and Python 3.15
+  as the newest runtimes; the functions stay on Node.js 24 and Python 3.14.
+
+### Fixed
+
+- The graphics overlay image installs its Node.js packages with `npm ci`
+  from `package-lock.json`, so builds use the locked versions.
+
+### Security
+
+- Dependency update: `aws-cdk-lib` 2.278.0, which bundles `minimatch`
+  11.0.9 (Dependabot alert #51). Replaces #61.
+- Dependency update: `@aws-sdk/xml-builder` 3.972.43 in the root lockfile
+  and all 27 Lambda lockfiles that resolved it. It no longer depends on
+  `fast-xml-parser`, which clears the low-severity `fast-xml-parser` alerts
+  (#18-#45). Replaces #41, #42, #60, #63, #64, #65 and #66.
+- Dependency update: `puppeteer` 25.19.0 (Chrome headless shell 158) in
+  `lambda/graphics-overlay-handler`. Replaces #62.
+
 ## [1.1.1] - 2026-11-30
 
 A patch release. Reframe Custom now works on sources that are not 1920x1080,
