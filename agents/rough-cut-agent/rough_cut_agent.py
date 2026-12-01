@@ -1565,8 +1565,27 @@ def _normalize_primary_sequence(assembly: dict, script_analysis: dict,
                 f"{moved} repositioned, total {pos}ms")
 
 
+def _short_form_target_ms(shot_config: dict = None) -> int:
+    """Target TRT in ms for a short-form cut, else 0.
+
+    Short-form (VO / VOSOT / AI-VO) means a ``target_video_duration_s`` of 30s
+    or less, the same threshold _synthesize_script_from_context uses. Those
+    profiles pad the narrative with a nats-only head and tail up to the target
+    (issue #34). Package (~90s) and calls without a shot config return 0 and
+    keep the narrative-length timeline.
+    shortcut: the profile is inferred from the target length, so an operator
+    who sets PACKAGE_TARGET_VIDEO_DURATION_S <= 30 also gets the padding; pass
+    an explicit profile flag if that case matters.
+    """
+    target_s = (shot_config or {}).get("target_video_duration_s") or 0
+    if 0 < target_s <= 30:
+        return int(target_s * 1000)
+    return 0
+
+
 def _normalize_primary_sequence(assembly: dict, script_analysis: dict,
-                                source_material: dict, vo_clips: dict) -> None:
+                                source_material: dict, vo_clips: dict,
+                                shot_config: dict = None) -> None:
     """Deterministically re-layout the narrative clips (V1 A-roll + VO track).
 
     The assembly agent computes clip start/end positions with LLM arithmetic,
@@ -1586,6 +1605,12 @@ def _normalize_primary_sequence(assembly: dict, script_analysis: dict,
     Unmatched clips (if any) are appended afterwards in their original start
     order. Modifies the assembly in place. Runs BEFORE _rebuild_v2_broll so the
     B-roll rebuild sees the corrected V1/VO range.
+
+    Short-form cuts (see _short_form_target_ms) start the narrative at a head
+    offset of half the spare time, ``(target - narrative) // 2``, so the
+    rebuild can fill a nats-only head and tail around it. When the narrative
+    is already at or over the target, it starts at 0 as before. Positions stay
+    in ms; the payload builder snaps every boundary to a 29.97fps frame.
     """
     seq = assembly.get("sequenceDetails", {})
     tracks_by_id = {t.get("id"): t for t in seq.get("tracks", [])}
@@ -1643,8 +1668,12 @@ def _normalize_primary_sequence(assembly: dict, script_analysis: dict,
                        f"did not match a script section — appending in start order")
         ordered.extend(unplaced)
 
+    # Short-form head pad: center the narrative in the target TRT (issue #34).
+    narrative_ms = sum(clip_duration(c) for c in ordered)
+    head = max(0, (_short_form_target_ms(shot_config) - narrative_ms) // 2)
+
     # Re-pack back-to-back; positions no longer depend on LLM arithmetic.
-    pos = 0
+    pos = head
     moved = 0
     for c in ordered:
         dur = clip_duration(c)
@@ -1655,7 +1684,8 @@ def _normalize_primary_sequence(assembly: dict, script_analysis: dict,
         c["duration"] = dur
         pos += dur
     logger.info(f"Sequence normalization: {len(ordered)} narrative clips packed, "
-                f"{moved} repositioned, total {pos}ms")
+                f"{moved} repositioned, head {head}ms, narrative {narrative_ms}ms, "
+                f"ends at {pos}ms")
 
 
 def _stable_only_segments(stability_data: dict, min_span_ms: int = 3000,
@@ -2034,6 +2064,13 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
     vo_clips_placed = sorted(vo_track.get("clips", []), key=lambda c: c.get("start", 0))
     narrative_end = max(
         [c.get("end", 0) for c in sot_clips + vo_clips_placed] or [0])
+    # Short-form: extend V1 to the target TRT so the leading and trailing gap
+    # fill below covers the head and tail pads with nats-only cover (#34).
+    pad_target_ms = _short_form_target_ms(shot_config)
+    if 0 < narrative_end < pad_target_ms:
+        logger.info(f"Short-form pad: V1 extended from {narrative_end}ms to the "
+                    f"{pad_target_ms}ms target")
+        narrative_end = pad_target_ms
     if narrative_end <= 0:
         # Live-read VO cut: no SOT clips and no VO audio on the timeline (the
         # anchor reads the script live). Cover a FIXED target span with B-roll,
@@ -2377,7 +2414,8 @@ def run_timeline_assembly(
         # Fixes LLM arithmetic drift that overlapped VO narration (A5) with
         # interview soundbite audio (A1/A2). Must run before the V2 rebuild.
         try:
-            _normalize_primary_sequence(assembly, script_analysis, source_material, vo_clips or {})
+            _normalize_primary_sequence(assembly, script_analysis, source_material,
+                                        vo_clips or {}, shot_config)
         except Exception as e:
             logger.warning(f"Sequence normalization failed, using agent's positions: {e}")
 
@@ -2435,6 +2473,13 @@ def run_timeline_assembly(
         summary.setdefault("clipCount", 0)
         summary.setdefault("totalDurationMs", 0)
         summary.setdefault("trackCount", 4)
+        # Report the built length, not the model's estimate (#34): the end of
+        # the last clip on any track (V1 is gapless, so normally its extent).
+        built_end = max((c.get("end", 0) or 0
+                         for t in assembly.get("sequenceDetails", {}).get("tracks", [])
+                         for c in t.get("clips", [])), default=0)
+        if built_end > 0:
+            summary["totalDurationMs"] = built_end
 
         final_result = {
             "timelineItemId": timeline_item_id,
