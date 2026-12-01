@@ -4,6 +4,8 @@
 //  - a scene whose MediaConvert job ends ERROR or CANCELED fails the run through
 //    a Fail state whose cause names the scene and the MediaConvert error, instead
 //    of a Pass that let the run go on to stitch an empty list;
+//  - a stitch poll that reports ERROR or CANCELED fails the run through a Fail
+//    state, instead of a Pass that ended the run SUCCEEDED with nothing uploaded;
 //  - every scene encode gets the real source size from RCConvertToCmaf.
 // Reads the synthesized template, so it needs no AWS credentials. Set CDK_OUT to
 // use another cloud assembly directory.
@@ -60,6 +62,28 @@ describe('ReframeCustom scene encode failure (synth)', () => {
     assert.equal(map.Catch, undefined);
     assert.equal(map.ToleratedFailurePercentage, undefined);
     assert.equal(map.ToleratedFailureCount, undefined);
+  });
+});
+
+describe('ReframeCustom stitch failure (synth)', () => {
+  it('RCStitchFailed is a Fail state that names the stitch job and its error', () => {
+    const failed = rc.States.RCStitchFailed;
+    assert.equal(failed.Type, 'Fail');
+    assert.equal(failed.Error, 'ReframeCustom.StitchFailed');
+    assert.match(failed.CausePath, /^States\.Format\(/);
+    for (const p of ['$.stitchJob.Payload.jobId', '$.stitchPoll.Payload.status', '$.stitchPoll.Payload.errorMessage']) {
+      assert.ok(failed.CausePath.includes(p), `cause should include ${p}`);
+    }
+    assert.equal(failed.End, undefined);
+    assert.equal(failed.Next, undefined);
+  });
+
+  it('routes ERROR and CANCELED stitch polls to RCStitchFailed', () => {
+    const choice = rc.States.RCCheckStitchStatus;
+    const toFailed = choice.Choices.filter((c) => c.Next === 'RCStitchFailed');
+    assert.equal(toFailed.length, 1);
+    const statuses = (toFailed[0].Or || [toFailed[0]]).map((c) => c.StringEquals).sort();
+    assert.deepEqual(statuses, ['CANCELED', 'ERROR']);
   });
 });
 

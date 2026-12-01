@@ -14,6 +14,13 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Fixed
+
+- A Reframe Custom stitch that reports `ERROR` or `CANCELED` now fails the
+  run with `ReframeCustom.StitchFailed`, naming the stitch job and its error.
+  Before, an `ERROR` ended the run as succeeded with nothing uploaded, and a
+  `CANCELED` kept polling until the run timed out. (PR link to add)
+
 ## [1.1.1] - 2026-11-30
 
 A patch release. Reframe Custom now works on sources that are not 1920x1080,

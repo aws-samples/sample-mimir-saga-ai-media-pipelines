@@ -3561,15 +3561,27 @@ export class InfrastructureStack extends cdk.Stack {
       resultPath: '$.stitchPoll',
     });
 
-    const rcStitchFailed = new stepfunctions.Pass(this, 'RCStitchFailed', {
-      result: stepfunctions.Result.fromObject({ status: 'failed', reason: 'Stitch job failed' }),
+    // A failed stitch fails the run, as a failed scene encode does. A Pass here
+    // ended the execution SUCCEEDED with nothing uploaded. A poll that reports
+    // ERROR or CANCELED must also return errorMessage for the cause.
+    const rcStitchFailed = new stepfunctions.Fail(this, 'RCStitchFailed', {
+      error: 'ReframeCustom.StitchFailed',
+      causePath: stepfunctions.JsonPath.format(
+        'Stitch failed (job {}, status {}): {}',
+        stepfunctions.JsonPath.stringAt('$.stitchJob.Payload.jobId'),
+        stepfunctions.JsonPath.stringAt('$.stitchPoll.Payload.status'),
+        stepfunctions.JsonPath.stringAt('$.stitchPoll.Payload.errorMessage'),
+      ),
     });
 
     const rcStitchComplete = new stepfunctions.Pass(this, 'RCStitchComplete');
 
     const rcCheckStitchStatus = new stepfunctions.Choice(this, 'RCCheckStitchStatus')
       .when(stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'COMPLETE'), rcStitchComplete)
-      .when(stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'ERROR'), rcStitchFailed)
+      .when(stepfunctions.Condition.or(
+        stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'ERROR'),
+        stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'CANCELED'),
+      ), rcStitchFailed)
       .otherwise(rcWaitForStitch);
 
     rcWaitForStitch.next(rcPollStitch).next(rcCheckStitchStatus);
