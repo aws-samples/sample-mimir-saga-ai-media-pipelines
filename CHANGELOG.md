@@ -14,6 +14,15 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Fixed
+
+- Short-form rough cuts (VO, VOSOT and AI VO) run to the profile's ~30-second
+  target. The narrative is centered between a nat-sound B-roll head and tail
+  instead of V1 ending with the voice-over. Package timelines keep their
+  layout. Every rough cut now reports the built timeline length as
+  `totalDurationMs` rather than the model's estimate.
+  ([#34](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/34))
+
 ## [1.1.1] - 2026-11-30
 
 A patch release. Reframe Custom now works on sources that are not 1920x1080,
