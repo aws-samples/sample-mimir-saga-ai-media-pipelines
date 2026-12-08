@@ -21,7 +21,8 @@ upgrade to that version; a version without it needs only a redeploy. The
   instead of V1 ending with the voice-over. Package timelines keep their
   layout. Every rough cut now reports the built timeline length as
   `totalDurationMs` rather than the model's estimate.
-  ([#34](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/34))
+  ([#73](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/73),
+  [#34](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/34))
 
 ## [1.1.1] - 2026-11-30
 
