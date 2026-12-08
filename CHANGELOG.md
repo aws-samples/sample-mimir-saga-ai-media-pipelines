@@ -14,7 +14,7 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
-## [1.1.2] - TBD
+## [1.1.2] - 2026-12-08
 
 A patch release. Reframe Custom now fails the run, with a named error, when
 the stitch, Mimir details, classify or upload step fails, and it waits for a
