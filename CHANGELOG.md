@@ -14,6 +14,28 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.1.2] - TBD
+
+A patch release. Reframe Custom now fails the run, with a named error, when
+the stitch, Mimir details, classify or upload step fails, and it waits for a
+freshly generated Mimir item to be ready instead of failing straight away.
+Short-form rough cuts run to the profile's target length with a nat-sound
+head and tail. Dependency updates clear the `fast-xml-parser` alerts and
+`minimatch` alert #51, and the custom actions guide matches the code again.
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.1 and v1.1.2. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no).
+- **No new or changed parameters,** and nothing to do in Mimir or Saga. The
+  deploy updates the Step Functions state machine roles in place: they now
+  trust `states.amazonaws.com` only for state machines in the same account.
+- `deploy.sh` and the pipeline run the repo's `aws-cdk` CLI (2.1149.0)
+  through `npx`. If you run `cdk` from a global install instead, upgrade it
+  to 2.1149.0 or later first; older CLIs cannot read the cloud assembly that
+  `aws-cdk-lib` 2.278.0 writes.
+
 ### Changed
 
 - The `aws-cdk` CLI devDependency moves to 2.1149.0. `aws-cdk-lib` 2.278.0
@@ -413,7 +435,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/releases/tag/v1.0.0
