@@ -30,6 +30,16 @@ upgrade to that version; a version without it needs only a redeploy. The
   covers every stack. `aws-cdk-lib` 2.278.0 lists Node.js 26 and Python 3.15
   as the newest runtimes; the functions stay on Node.js 24 and Python 3.14.
   ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- `CUSTOM_ACTIONS_GUIDE.md` matches the code again: it lists every action
+  route (the four `generate-*` Saga actions and `story-research` instead of
+  `/actions/rough-cut`, and the reframe actions), describes token
+  authentication for Mimir actions and the `SagaActionsApiKey` for Saga
+  actions instead of an `X-API-Key` API Gateway key, names Amazon Nova Pro
+  and the `<prefix>-CoreStack` stack, and adds the registration step in
+  `lambda/register-mimir-integrations`. The README lists the Reframe +
+  Graphics and Reframe Custom actions among the auto-registered Mimir
+  integrations.
+  ([#74](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/74))
 
 ### Fixed
 

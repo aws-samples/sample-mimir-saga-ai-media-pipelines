@@ -40,6 +40,7 @@ Five CDK stacks deployed to a single AWS account:
 | **ChapterizeContent** | Mimir custom action | Transcript-informed chapters via Amazon Nova Pro, written as Mimir timed metadata |
 | **VerticalReframe** | Mimir custom action | Smart crops video to 9:16, 1:1, or 4:5 using MediaConvert Smart Cropping |
 | **ReframeWithGraphics** | Mimir custom action | Smart crop + Lottie motion-graphics overlay composited per aspect ratio |
+| **ReframeCustom** | Mimir custom action | Per-scene 9:16 reframe: Amazon Rekognition scene detection, CROP or TILE layout per scene, graphics overlay |
 | **SagaFeedsWebhook** | Mimir webhook (item creation) | Matches wire feed items to Saga stories |
 
 ### Summarizer Pipeline
@@ -246,6 +247,8 @@ The following are automatically registered in Mimir on every deploy via a CDK cu
 - **Reframe 9:16** custom action → `POST /actions/reframe-9-16`
 - **Reframe 1:1** custom action → `POST /actions/reframe-1-1`
 - **Reframe 4:5** custom action → `POST /actions/reframe-4-5`
+- **Reframe + Graphics** custom action → `POST /actions/reframe-with-graphics` (with the producer-editable Title, Summary, GFX and Add Text on Scr fields)
+- **Reframe Custom** custom action → `POST /actions/reframe-custom`
 - **Embed Video Content** webhook → `POST /webhook/item-embed` (triggers on video item creation; optionally filtered, see [Embeddings Filter](#embeddings-filter-optional))
 
 These are idempotent — safe to run on every deploy. If someone deletes them in the Mimir UI, the next deploy recreates them.
