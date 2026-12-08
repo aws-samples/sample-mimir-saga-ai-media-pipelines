@@ -14,8 +14,46 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Changed
+
+- The `aws-cdk` CLI devDependency moves to 2.1149.0. `aws-cdk-lib` 2.278.0
+  writes cloud assembly schema 55, which older CLIs cannot read. If you run
+  `cdk` from a global install instead of `npx cdk` in the repo, upgrade it
+  to 2.1149.0 or later.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- With `aws-cdk-lib` 2.278.0, the Step Functions state machine roles trust
+  `states.amazonaws.com` only for state machines in the same account
+  (`aws:SourceAccount` and `aws:SourceArn` conditions). The roles update in
+  place on the next deploy.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- The cdk-nag `AwsSolutions-L1` (latest Lambda runtime) suppression now
+  covers every stack. `aws-cdk-lib` 2.278.0 lists Node.js 26 and Python 3.15
+  as the newest runtimes; the functions stay on Node.js 24 and Python 3.14.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+
 ### Fixed
 
+- The graphics overlay image installs its Node.js packages with `npm ci`
+  from `package-lock.json`, so builds use the locked versions.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- A Reframe Custom stitch that reports `ERROR` or `CANCELED` now fails the
+  run with `ReframeCustom.StitchFailed`, naming the stitch job and its error.
+  Before, an `ERROR` ended the run as succeeded with nothing uploaded, and a
+  `CANCELED` kept polling until the run timed out.
+  ([#71](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/71))
+- A Reframe Custom failure in the Mimir details, classify or upload step now
+  fails the run with `ReframeCustom.MimirDetailsFailed`,
+  `ReframeCustom.ClassifyFailed` or `ReframeCustom.UploadFailed`, with the
+  caught error in the cause. Before, these failures ended the run as
+  succeeded with nothing published to Mimir.
+  ([#71](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/71))
+- Reframe Custom on a freshly generated Mimir item no longer fails straight
+  away with "cannot find asset". The Mimir details step retries for about
+  75 seconds while Mimir returns 404 or has no rendition yet
+  (`MimirItemNotReady`), and uses the proxy when the high-res file is not
+  there yet.
+  ([#72](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/72),
+  [#25](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/25))
 - Short-form rough cuts (VO, VOSOT and AI VO) run to the profile's ~30-second
   target. The narrative is centered between a nat-sound B-roll head and tail
   instead of V1 ending with the voice-over. Package timelines keep their
@@ -23,6 +61,20 @@ upgrade to that version; a version without it needs only a redeploy. The
   `totalDurationMs` rather than the model's estimate.
   ([#73](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/73),
   [#34](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/34))
+
+### Security
+
+- Dependency update: `aws-cdk-lib` 2.278.0, which bundles `minimatch`
+  11.0.9 (Dependabot alert #51). Replaces #61.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- Dependency update: `@aws-sdk/xml-builder` 3.972.43 in the root lockfile
+  and all 27 Lambda lockfiles that resolved it. It no longer depends on
+  `fast-xml-parser`, which clears the `fast-xml-parser` alerts (#18-#45 and
+  #52-#79). Replaces #41, #42, #60, #63, #64, #65 and #66.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- Dependency update: `puppeteer` 25.19.0 (Chrome headless shell 158) in
+  `lambda/graphics-overlay-handler`. Replaces #62.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
 
 ## [1.1.1] - 2026-11-30
 
