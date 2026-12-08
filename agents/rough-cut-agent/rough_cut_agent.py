@@ -82,6 +82,11 @@ class RoughCutNoVideo(RoughCutQualityError):
     error_name = "RoughCutNoVideo"
 
 
+class RoughCutNoSoundbite(RoughCutQualityError):
+    """A VOSOT has no soundbite on V1 and Source Material found none to place."""
+    error_name = "RoughCutNoSoundbite"
+
+
 # ---------------------------------------------------------------------------
 # Script Analysis Agent (Graph Node — Task 5.2)
 # ---------------------------------------------------------------------------
@@ -2038,6 +2043,112 @@ def _fill_v1_per_section(script_analysis, total_ms, enriched_assets, shot_config
     return fillers
 
 
+_CONFIDENCE_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def _sot_section_candidates(source_material: dict):
+    """Yield (index, section, candidate) for the pkg_sot candidates that are not
+    B-roll. run_source_material also injects B-roll candidates into pkg_sot
+    sections (``assetType: broll``, ``trackPlacement: v2_broll``); those are
+    cover, not soundbites."""
+    for order, seg in enumerate((source_material or {}).get("candidateSegments", [])):
+        section = seg.get("scriptSection", "")
+        if not section.startswith("pkg_sot"):
+            continue
+        for cand in seg.get("candidates", []):
+            if cand.get("assetType") == "broll" or cand.get("trackPlacement") == "v2_broll":
+                continue
+            yield order, section, cand
+
+
+def _sot_candidates(source_material: dict) -> list:
+    """Soundbite candidates that can be placed: pkg_sot candidates with a Mimir
+    item and usable in/out points. Returns dicts with ``section``, ``order``
+    (position in candidateSegments), ``candidate``, ``inMs``, ``outMs``.
+    """
+    found = []
+    for order, section, cand in _sot_section_candidates(source_material):
+        try:
+            in_ms = int(float(cand.get("inPointMs")))
+            out_ms = int(float(cand.get("outPointMs")))
+        except (TypeError, ValueError):
+            continue
+        if not cand.get("mimirItemId") or in_ms < 0 or out_ms <= in_ms:
+            continue
+        found.append({"section": section, "order": order, "candidate": cand,
+                      "inMs": in_ms, "outMs": out_ms})
+    return found
+
+
+def _ensure_soundbite(assembly: dict, source_material: dict, shot_config: dict = None):
+    """VOSOT (#27): put a soundbite on V1 when the model placed none.
+
+    Soundbite placement used to be left to the model. When it put no clip on
+    V1, the rebuild took the live-read branch and the VOSOT came out as a plain
+    VO. This inserts ONE soundbite, the VOSOT convention, picked
+    deterministically from the Source Material candidates:
+
+    1. Fit: a bite that leaves room for the live VO read
+       (target video - script duration, 10 s by default) beats one that only
+       fits the target video length, which beats a longer one (shortest first).
+    2. Then ``matchConfidence`` (high, medium, low, unset), then
+       ``relevanceScore`` (highest first), then script order.
+
+    The clip goes on V1 at 0; _normalize_primary_sequence then places it by its
+    pkg_sot section and centres it in the short-form target, and
+    _rebuild_broll_tracks fills the cover head and tail, as for a soundbite the
+    model placed.
+
+    Returns the inserted clip, or None when V1 already holds a clip from a
+    pkg_sot candidate (placed by the model, with or without usable points).
+    Raises RoughCutNoSoundbite when there is no candidate to place.
+    shortcut: a bite is placed whole, never trimmed; caps on soundbite length
+    and share are separate work (#13, #29).
+    """
+    sot_items = {cand["mimirItemId"] for _, _, cand in _sot_section_candidates(source_material)
+                 if cand.get("mimirItemId")}
+    if any(clip.get("mimirItemId") in sot_items for clip in _track_clips(assembly, 1)):
+        return None
+    candidates = _sot_candidates(source_material)
+    if not candidates:
+        raise RoughCutNoSoundbite(
+            "VOSOT has no soundbite: the model placed none on V1 and Source Material "
+            "matched no pkg_sot clip, so the cut would be a plain VO")
+
+    shot = shot_config or {}
+    target_ms = int(shot.get("target_video_duration_s", 30) * 1000)
+    room_ms = max(0, target_ms - int(shot.get("script_duration_s", 20) * 1000))
+
+    def rank(c):
+        dur = c["outMs"] - c["inMs"]
+        tier = 0 if dur <= room_ms else (1 if dur <= target_ms else 2)
+        try:
+            relevance = float(c["candidate"].get("relevanceScore") or 0)
+        except (TypeError, ValueError):
+            relevance = 0.0
+        return (tier, dur if tier == 2 else 0,
+                _CONFIDENCE_RANK.get(c["candidate"].get("matchConfidence"), 3),
+                -relevance, c["order"])
+
+    best = min(candidates, key=rank)
+    dur = best["outMs"] - best["inMs"]
+    clip = {"mimirItemId": best["candidate"]["mimirItemId"],
+            "start": 0, "end": dur, "duration": dur,
+            "inPoint": best["inMs"], "outPoint": best["outMs"]}
+
+    v1_track = next((t for t in assembly.setdefault("sequenceDetails", {}).setdefault("tracks", [])
+                     if t.get("id") == 1), None)
+    if v1_track is None:
+        v1_track = {"id": 1, "name": "V1 - A-roll", "mediaType": "video", "clips": []}
+        assembly["sequenceDetails"]["tracks"].insert(0, v1_track)
+    v1_track.setdefault("clips", []).append(clip)
+    logger.warning(
+        f"VOSOT: the model placed no soundbite on V1; inserted {best['section']} "
+        f"({dur}ms, confidence {best['candidate'].get('matchConfidence') or 'unset'}) "
+        f"from {len(candidates)} candidate(s) (#27)")
+    return clip
+
+
 def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis: dict,
                           shot_config: dict = None) -> None:
     """Rebuild B-roll placement across V1 and V2 (broadcast track layout).
@@ -2317,6 +2428,7 @@ def run_timeline_assembly(
     shot_config: dict = None,
     synthesize_voiceover: bool = True,
     timeline_label: str = "Rough Cut",
+    require_soundbite: bool = False,
 ) -> dict:
     """Assemble a rough cut timeline and create it in Mimir.
 
@@ -2331,6 +2443,8 @@ def run_timeline_assembly(
         task_token: The Step Functions task token for callbacks.
         vo_clips: Dict mapping str(orderIndex) → {mimirItemId, durationMs, ...}
                   pre-synthesized by _synthesize_voiceovers. If None, no VO clips.
+        require_soundbite: VOSOT. Place a soundbite on V1 when the model
+                  placed none, or fail with RoughCutNoSoundbite (#27).
 
     Returns:
         A dict with ``timelineItemId``, ``summary``, and ``sequenceDetails``.
@@ -2434,6 +2548,12 @@ def run_timeline_assembly(
         # Audio channel mapping is now handled in _build_multitrack_timeline_payload:
         # V1 clips → audioTracks[0,1], V2 clips → audioTracks[2,3], VO → audioTracks[4]
         # No need to rebuild A2 from V1 in post-processing.
+
+        # --- Python: VOSOT always carries a soundbite (#27) ---
+        # Before the re-layout, so the inserted bite is placed like one the
+        # model placed. Raises RoughCutNoSoundbite when there is none to place.
+        if require_soundbite:
+            _ensure_soundbite(assembly, source_material, shot_config)
 
         # --- Python: deterministic narrative re-layout (V1 + VO positions) ---
         # Fixes LLM arithmetic drift that overlapped VO narration (A5) with
@@ -3373,6 +3493,8 @@ def invoke(payload):
             shot_config=profile["shot"],
             synthesize_voiceover=profile.get("synthesize_voiceover", True),
             timeline_label=profile.get("timeline_suffix", profile["label"]),
+            # VOSOT only: Package also includes SOT but keeps model placement.
+            require_soundbite=bool(profile.get("include_sot") and profile.get("split_vo_sot")),
         )
 
         # --- Stage 4: Write script to a new unassigned Saga linear instance ---

@@ -21,6 +21,15 @@ upgrade to that version; a version without it needs only a redeploy. The
   audio only. The agent checks before any model call that the story has at
   least one video asset, and checks again before it creates the timeline
   that V1 is not empty. The execution's cause names the reason.
+- A VOSOT no longer comes out as a plain VO when the model places no
+  soundbite. The agent places the best soundbite that Source Material
+  matched (one that leaves room for the live read first, then match
+  confidence, then relevance), centred between B-roll cover. When Source
+  Material matched no soundbite, the run fails with `RoughCutNoSoundbite`.
+  Part of
+  [#27](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/27):
+  a story whose script analysis finds no soundbite section still fails
+  rather than getting one from the clips.
 
 ## [1.1.2] - 2026-12-08
 
