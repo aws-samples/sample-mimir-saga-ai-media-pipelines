@@ -3245,14 +3245,25 @@ export class InfrastructureStack extends cdk.Stack {
         'id.$': '$$.Execution.Input.itemId',
         'itemType': 'video',
         'metadata': {},
+        // Throw MimirItemNotReady when the item has no highRes or proxy yet.
+        'requireRendition': true,
       }),
       resultSelector: {
         'mimirDetails.$': '$.Payload.mimirDetails',
         'proxyUrl.$': '$.Payload.proxyUrl',
-        // Use highRes (full resolution) for best quality; falls back to proxy if unavailable
-        'sourceVideoUri.$': '$.Payload.mimirDetails.highRes',
+        // highRes (full resolution) when Mimir has it, else proxy (set by the handler)
+        'sourceVideoUri.$': '$.Payload.sourceVideoUri',
       },
       resultPath: '$',
+    });
+    // A freshly generated item can 404 or have no renditions for a while after
+    // Mimir creates it (#25). Retry for about 75 s (5 + 10 + 20 + 40) before the
+    // catch below fails the run with ReframeCustom.MimirDetailsFailed.
+    rcGetMimirDetails.addRetry({
+      errors: ['MimirItemNotReady'],
+      interval: cdk.Duration.seconds(5),
+      backoffRate: 2,
+      maxAttempts: 4,
     });
 
     const rcClassifyCategory = new stepfunctionsTasks.LambdaInvoke(this, 'RCClassifyCategory', {
@@ -3561,15 +3572,23 @@ export class InfrastructureStack extends cdk.Stack {
       resultPath: '$.stitchPoll',
     });
 
-    const rcStitchFailed = new stepfunctions.Pass(this, 'RCStitchFailed', {
-      result: stepfunctions.Result.fromObject({ status: 'failed', reason: 'Stitch job failed' }),
+    // A failed stitch fails the run, as a failed scene encode does. A Pass here
+    // ended the execution SUCCEEDED with nothing uploaded. JSONata, not
+    // States.Format: the stitch poll returns no errorMessage today, and a
+    // missing field would make States.Format raise States.Runtime instead.
+    const rcStitchFailed = stepfunctions.Fail.jsonata(this, 'RCStitchFailed', {
+      error: 'ReframeCustom.StitchFailed',
+      cause: "{% 'Stitch failed (job ' & $states.input.stitchJob.Payload.jobId & ', status ' & $states.input.stitchPoll.Payload.status & ')' & ($states.input.stitchPoll.Payload.errorMessage ? ': ' & $states.input.stitchPoll.Payload.errorMessage : '') %}",
     });
 
     const rcStitchComplete = new stepfunctions.Pass(this, 'RCStitchComplete');
 
     const rcCheckStitchStatus = new stepfunctions.Choice(this, 'RCCheckStitchStatus')
       .when(stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'COMPLETE'), rcStitchComplete)
-      .when(stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'ERROR'), rcStitchFailed)
+      .when(stepfunctions.Condition.or(
+        stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'ERROR'),
+        stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'CANCELED'),
+      ), rcStitchFailed)
       .otherwise(rcWaitForStitch);
 
     rcWaitForStitch.next(rcPollStitch).next(rcCheckStitchStatus);
@@ -3641,9 +3660,20 @@ export class InfrastructureStack extends cdk.Stack {
 
     const rcFallbackChain = rcEmitFallbackMetric.next(rcInvokeFallback);
 
-    const rcTerminalFailure = new stepfunctions.Pass(this, 'RCTerminalFailure', {
-      result: stepfunctions.Result.fromObject({ status: 'failed' }),
-    });
+    // A failure in these steps fails the run, one Fail state per step so the
+    // error name says which one. A Pass here ended the execution SUCCEEDED with
+    // nothing in Mimir. The cause carries the caught error name and cause, which
+    // the task's failure event already records in the execution history.
+    // JSONata, not States.Format: a caught error without Cause (or Error) would
+    // make States.Format raise States.Runtime instead of this error name.
+    const rcTerminalFail = (id: string, error: string, step: string) =>
+      stepfunctions.Fail.jsonata(this, id, {
+        error,
+        cause: `{% '${step} failed (' & ($states.input.error.Error ? $states.input.error.Error : 'unknown error') & ')' & ($states.input.error.Cause ? ': ' & $states.input.error.Cause : '') %}`,
+      });
+    const rcMimirDetailsFailed = rcTerminalFail('RCMimirDetailsFailed', 'ReframeCustom.MimirDetailsFailed', 'Get Mimir details');
+    const rcClassifyFailed = rcTerminalFail('RCClassifyFailed', 'ReframeCustom.ClassifyFailed', 'Classify category');
+    const rcUploadFailed = rcTerminalFail('RCUploadFailed', 'ReframeCustom.UploadFailed', 'Upload to Mimir');
 
     // Wire catch blocks
     // Parallel (CMAF+overlay) failure → fallback
@@ -3660,9 +3690,9 @@ export class InfrastructureStack extends cdk.Stack {
 
     rcParallelCmafAndOverlay.addCatch(rcCmafFailed, { errors: ['States.ALL'], resultPath: '$.error' });
     rcEiFeedManagement.addCatch(rcEiFailed, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcGetMimirDetails.addCatch(rcTerminalFailure, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcClassifyCategory.addCatch(rcTerminalFailure, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcUploadToMimir.addCatch(rcTerminalFailure, { errors: ['States.ALL'], resultPath: '$.error' });
+    rcGetMimirDetails.addCatch(rcMimirDetailsFailed, { errors: ['States.ALL'], resultPath: '$.error' });
+    rcClassifyCategory.addCatch(rcClassifyFailed, { errors: ['States.ALL'], resultPath: '$.error' });
+    rcUploadToMimir.addCatch(rcUploadFailed, { errors: ['States.ALL'], resultPath: '$.error' });
 
     // State machine definition
     // The Rekognition poll loop is wired separately above:

@@ -62,6 +62,7 @@ jobs:
           - lambda/classify-category-handler
           - lambda/embedding-trigger-handler
           - lambda/invoke-rough-cut-agent
+          - lambda/mimir-details-handler
           - lambda/mimir-handler
           - lambda/saga-action-handler
           - lambda/story-context-handler

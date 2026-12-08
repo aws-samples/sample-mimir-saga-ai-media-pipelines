@@ -4,6 +4,13 @@
 //  - a scene whose MediaConvert job ends ERROR or CANCELED fails the run through
 //    a Fail state whose cause names the scene and the MediaConvert error, instead
 //    of a Pass that let the run go on to stitch an empty list;
+//  - a stitch poll that reports ERROR or CANCELED fails the run through a Fail
+//    state, instead of a Pass that ended the run SUCCEEDED with nothing uploaded;
+//  - a failure in RCGetMimirDetails, RCClassifyCategory or RCUploadToMimir fails
+//    the run through a Fail state per step, instead of the RCTerminalFailure
+//    Pass that ended the run SUCCEEDED with nothing in Mimir;
+//  - those stitch, Mimir details, classify and upload Fail states build their
+//    cause with JSONata that tolerates a missing error Cause or errorMessage;
 //  - every scene encode gets the real source size from RCConvertToCmaf.
 // Reads the synthesized template, so it needs no AWS credentials. Set CDK_OUT to
 // use another cloud assembly directory.
@@ -20,6 +27,24 @@ const TEMPLATE = path.join(CDK_OUT, 'MSAI-CoreStack.template.json');
 function renderDefinition(def) {
   if (typeof def === 'string') return def;
   return def['Fn::Join'][1].map((p) => (typeof p === 'string' ? p : 'TOKEN')).join('');
+}
+
+// A Fail state whose cause reads fields that can be missing uses a JSONata
+// Cause, not a States.Format CausePath: States.Format raises States.Runtime on a
+// missing path, which hides the Fail state's own error name. Each optional
+// field is read only behind a `field ? ... : ...` guard.
+function assertOptionalCause(failed, fields, optional) {
+  assert.equal(failed.QueryLanguage, 'JSONata');
+  assert.equal(failed.CausePath, undefined);
+  assert.equal(failed.ErrorPath, undefined);
+  assert.match(failed.Cause, /^\{%.*%\}$/);
+  assert.doesNotMatch(failed.Error, /\{%/, 'the error name stays a constant');
+  for (const f of fields) {
+    assert.ok(failed.Cause.includes(`$states.input.${f}`), `cause should include ${f}`);
+  }
+  for (const f of optional) {
+    assert.ok(failed.Cause.includes(`($states.input.${f} ? `), `cause should read ${f} only behind a guard`);
+  }
 }
 
 let rc;
@@ -60,6 +85,59 @@ describe('ReframeCustom scene encode failure (synth)', () => {
     assert.equal(map.Catch, undefined);
     assert.equal(map.ToleratedFailurePercentage, undefined);
     assert.equal(map.ToleratedFailureCount, undefined);
+  });
+});
+
+describe('ReframeCustom stitch failure (synth)', () => {
+  it('RCStitchFailed is a Fail state that names the stitch job and its error', () => {
+    const failed = rc.States.RCStitchFailed;
+    assert.equal(failed.Type, 'Fail');
+    assert.equal(failed.Error, 'ReframeCustom.StitchFailed');
+    assertOptionalCause(failed, ['stitchJob.Payload.jobId', 'stitchPoll.Payload.status'], ['stitchPoll.Payload.errorMessage']);
+    assert.equal(failed.End, undefined);
+    assert.equal(failed.Next, undefined);
+  });
+
+  it('routes ERROR and CANCELED stitch polls to RCStitchFailed', () => {
+    const choice = rc.States.RCCheckStitchStatus;
+    const toFailed = choice.Choices.filter((c) => c.Next === 'RCStitchFailed');
+    assert.equal(toFailed.length, 1);
+    const statuses = (toFailed[0].Or || [toFailed[0]]).map((c) => c.StringEquals).sort();
+    assert.deepEqual(statuses, ['CANCELED', 'ERROR']);
+  });
+});
+
+describe('ReframeCustom Mimir details, classify and upload failures (synth)', () => {
+  const cases = [
+    ['RCGetMimirDetails', 'RCMimirDetailsFailed', 'ReframeCustom.MimirDetailsFailed'],
+    ['RCClassifyCategory', 'RCClassifyFailed', 'ReframeCustom.ClassifyFailed'],
+    ['RCUploadToMimir', 'RCUploadFailed', 'ReframeCustom.UploadFailed'],
+  ];
+
+  for (const [task, failName, error] of cases) {
+    it(`${task} catches every error into the ${failName} Fail state`, () => {
+      const catches = rc.States[task].Catch;
+      assert.equal(catches.length, 1);
+      assert.deepEqual(catches[0].ErrorEquals, ['States.ALL']);
+      assert.equal(catches[0].ResultPath, '$.error');
+      assert.equal(catches[0].Next, failName);
+
+      const failed = rc.States[failName];
+      assert.equal(failed.Type, 'Fail');
+      assert.equal(failed.Error, error);
+      assertOptionalCause(failed, [], ['error.Error', 'error.Cause']);
+      assert.equal(failed.End, undefined);
+      assert.equal(failed.Next, undefined);
+    });
+  }
+
+  it('no Pass state ends the run with a failed result', () => {
+    assert.equal(rc.States.RCTerminalFailure, undefined);
+    for (const [name, s] of Object.entries(rc.States)) {
+      if (s.Type === 'Pass' && s.End) {
+        assert.notEqual(s.Result && s.Result.status, 'failed', `${name} ends the run SUCCEEDED as failed`);
+      }
+    }
   });
 });
 
