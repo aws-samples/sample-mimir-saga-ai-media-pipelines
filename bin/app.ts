@@ -123,6 +123,10 @@ const commonSuppressions = [
     id: 'AwsSolutions-IAM5',
     reason: 'Wildcard permissions are required for: Bedrock model invocations (model IDs not known at deploy time), AgentCore runtimes (IDs generated dynamically), S3 CDK bootstrap bucket access, and CloudWatch Logs (log group names include dynamic resource IDs). These are the minimum permissions required for the services to function.',
   },
+  {
+    id: 'AwsSolutions-L1',
+    reason: 'Functions pin Node.js 24 and Python 3.14, both supported Lambda runtimes. aws-cdk-lib 2.278.0 added NODEJS_26_X and PYTHON_3_15, which cdk-nag treats as required; moving runtimes is a separate change that needs a deploy test. Also covers the CDK-managed BucketDeployment Lambda, whose runtime CDK controls.',
+  },
 ];
 
 // Apply common IAM suppressions to all stacks
@@ -155,10 +159,6 @@ NagSuppressions.addStackSuppressions(infrastructureStack, [
   {
     id: 'AwsSolutions-S1',
     reason: 'S3 server access logging is not enabled for sample code. In production, a dedicated logging bucket should be configured. Enabling it here would create a circular dependency or require an additional bucket.',
-  },
-  {
-    id: 'AwsSolutions-L1',
-    reason: 'CDK BucketDeployment uses an internally managed Lambda (Custom::CDKBucketDeployment) whose runtime is controlled by the CDK framework and cannot be configured by the application. The runtime is kept current by CDK library updates.',
   },
 ]);
 
