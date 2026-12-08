@@ -36,6 +36,14 @@ upgrade to that version; a version without it needs only a redeploy. The
   definition passed as a string. The Transcribe and embedding poll loops
   stop after 40 polls (10 and 20 minutes) and skip that asset, as for any
   other per-asset failure.
+- The rough-cut run output describes the timeline that was built, so an
+  off-spec cut shows up in the execution output. `summary.clipCount` now
+  counts the built clips instead of repeating the model's count, and the
+  summary adds `v1DurationMs`, `targetMs`, `soundbiteCount`,
+  `soundbiteShare`, `a1ClipCount` and a `warnings` list
+  (`v1-not-gapless`, `v1-length-off-target`, `no-soundbite`,
+  `soundbite-share-high`, `no-ai-voice`, `audio-past-v1`). The other
+  summary fields are unchanged.
 
 ## [1.1.2] - 2026-12-08
 

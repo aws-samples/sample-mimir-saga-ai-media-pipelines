@@ -2414,6 +2414,76 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
         f"over {len(jump_cut_spans)} jump cut(s), {len(used_segments)} unique segments")
 
 
+# Same limits as the post-deploy smoke check: V1 within ±15% of a short-form
+# target or ±25% of a Package target, soundbites at most half of V1, and the
+# summary length within 1 s of V1.
+_SHORT_FORM_LENGTH_TOLERANCE = 0.15
+_PACKAGE_LENGTH_TOLERANCE = 0.25
+_MAX_SOUNDBITE_SHARE = 0.5
+_MAX_PAST_V1_MS = 1000
+
+
+def _quality_summary(assembly: dict, shot_config: dict = None, include_sot: bool = False,
+                     synthesize_voiceover: bool = False) -> dict:
+    """Quality fields for the run output, computed from the built tracks.
+
+    A soundbite is a V1 clip without ``brollCover`` (the rebuild flags every
+    cover clip). ``warnings`` lists the checks the cut misses:
+
+    - ``v1-not-gapless``: V1 does not run from 0 without a gap.
+    - ``v1-length-off-target``: V1 is outside the profile target ±15%
+      (short-form) or ±25% (Package).
+    - ``no-soundbite``: a profile with SOT has none on V1.
+    - ``soundbite-share-high``: soundbites fill more than half of V1.
+    - ``no-ai-voice``: an AI-voice profile has no clip on A1.
+    - ``audio-past-v1``: a track runs more than 1 s past the end of V1.
+    """
+    tracks = assembly.get("sequenceDetails", {}).get("tracks", [])
+    v1 = sorted(_track_clips(assembly, 1), key=lambda c: c.get("start", 0) or 0)
+    a1 = _track_clips(assembly, 3)
+
+    def span(c):
+        return max(0, (c.get("end", 0) or 0) - (c.get("start", 0) or 0))
+
+    v1_end = 0
+    gapless = True
+    for c in v1:
+        if (c.get("start", 0) or 0) > v1_end:
+            gapless = False
+        v1_end = max(v1_end, c.get("end", 0) or 0)
+    total_end = max((c.get("end", 0) or 0 for t in tracks for c in t.get("clips", [])), default=0)
+    soundbites = [c for c in v1 if not c.get("brollCover")]
+    sot_ms = sum(span(c) for c in soundbites)
+    share = round(sot_ms / v1_end, 3) if v1_end else 0
+    target_ms = int((shot_config or {}).get("target_video_duration_s", 0) * 1000)
+    tolerance = (_SHORT_FORM_LENGTH_TOLERANCE if _short_form_target_ms(shot_config)
+                 else _PACKAGE_LENGTH_TOLERANCE)
+
+    warnings = []
+    if v1 and not gapless:
+        warnings.append("v1-not-gapless")
+    if target_ms and abs(v1_end - target_ms) > target_ms * tolerance:
+        warnings.append("v1-length-off-target")
+    if include_sot and not soundbites:
+        warnings.append("no-soundbite")
+    if share > _MAX_SOUNDBITE_SHARE:
+        warnings.append("soundbite-share-high")
+    if synthesize_voiceover and not a1:
+        warnings.append("no-ai-voice")
+    if total_end - v1_end > _MAX_PAST_V1_MS:
+        warnings.append("audio-past-v1")
+
+    return {
+        "clipCount": sum(len(t.get("clips", [])) for t in tracks),
+        "v1DurationMs": v1_end,
+        "soundbiteCount": len(soundbites),
+        "soundbiteShare": share,
+        "a1ClipCount": len(a1),
+        "targetMs": target_ms,
+        "warnings": warnings,
+    }
+
+
 def run_timeline_assembly(
     script_analysis: dict,
     source_material: dict,
@@ -2429,6 +2499,7 @@ def run_timeline_assembly(
     synthesize_voiceover: bool = True,
     timeline_label: str = "Rough Cut",
     require_soundbite: bool = False,
+    include_sot: bool = False,
 ) -> dict:
     """Assemble a rough cut timeline and create it in Mimir.
 
@@ -2445,6 +2516,8 @@ def run_timeline_assembly(
                   pre-synthesized by _synthesize_voiceovers. If None, no VO clips.
         require_soundbite: VOSOT. Place a soundbite on V1 when the model
                   placed none, or fail with RoughCutNoSoundbite (#27).
+        include_sot: The profile includes soundbites; a cut without one gets
+                  a ``no-soundbite`` warning in the summary.
 
     Returns:
         A dict with ``timelineItemId``, ``summary``, and ``sequenceDetails``.
@@ -2622,7 +2695,6 @@ def run_timeline_assembly(
 
         # Build final result
         summary = assembly.get("summary", {})
-        summary.setdefault("clipCount", 0)
         summary.setdefault("totalDurationMs", 0)
         summary.setdefault("trackCount", 4)
         # Report the built length, not the model's estimate (#34): the end of
@@ -2632,6 +2704,15 @@ def run_timeline_assembly(
                          for c in t.get("clips", [])), default=0)
         if built_end > 0:
             summary["totalDurationMs"] = built_end
+        # Quality fields from the built tracks; clipCount replaces the model's count.
+        summary.update(_quality_summary(assembly, shot_config, include_sot=include_sot,
+                                        synthesize_voiceover=synthesize_voiceover))
+        if summary["warnings"]:
+            logger.warning(
+                f"Rough cut off-spec: {', '.join(summary['warnings'])} (V1 "
+                f"{summary['v1DurationMs']}ms vs target {summary['targetMs']}ms, "
+                f"{summary['soundbiteCount']} soundbite(s), share {summary['soundbiteShare']}, "
+                f"{summary['a1ClipCount']} A1 clip(s), total {summary['totalDurationMs']}ms)")
 
         final_result = {
             "timelineItemId": timeline_item_id,
@@ -3495,6 +3576,7 @@ def invoke(payload):
             timeline_label=profile.get("timeline_suffix", profile["label"]),
             # VOSOT only: Package also includes SOT but keeps model placement.
             require_soundbite=bool(profile.get("include_sot") and profile.get("split_vo_sot")),
+            include_sot=bool(profile.get("include_sot")),
         )
 
         # --- Stage 4: Write script to a new unassigned Saga linear instance ---
