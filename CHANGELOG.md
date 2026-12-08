@@ -14,6 +14,14 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Fixed
+
+- A rough cut with no usable video now fails the run with
+  `RoughCutNoVideo` instead of succeeding with a timeline of voice-over
+  audio only. The agent checks before any model call that the story has at
+  least one video asset, and checks again before it creates the timeline
+  that V1 is not empty. The execution's cause names the reason.
+
 ## [1.1.2] - 2026-12-08
 
 A patch release. Reframe Custom now fails the run, with a named error, when

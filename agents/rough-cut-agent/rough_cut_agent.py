@@ -68,6 +68,20 @@ def send_task_failure(task_token: str, error: str, cause: str):
         logger.error(f"Failed to send task failure: {e}")
 
 
+class RoughCutQualityError(Exception):
+    """The run would produce an unusable cut, so it fails instead.
+
+    ``error_name`` is the error the agent sends with SendTaskFailure; the state
+    machine carries it into the execution's failure cause.
+    """
+    error_name = "RoughCutQualityError"
+
+
+class RoughCutNoVideo(RoughCutQualityError):
+    """No video to cut: the story has no video asset, or V1 ended up empty."""
+    error_name = "RoughCutNoVideo"
+
+
 # ---------------------------------------------------------------------------
 # Script Analysis Agent (Graph Node — Task 5.2)
 # ---------------------------------------------------------------------------
@@ -1565,6 +1579,14 @@ def _normalize_primary_sequence(assembly: dict, script_analysis: dict,
                 f"{moved} repositioned, total {pos}ms")
 
 
+def _track_clips(assembly: dict, track_id: int) -> list:
+    """The clips on track *track_id* (1 = V1, 2 = V2, 3 = A1, 4 = A2), or []."""
+    for track in assembly.get("sequenceDetails", {}).get("tracks", []):
+        if track.get("id") == track_id:
+            return track.get("clips") or []
+    return []
+
+
 def _short_form_target_ms(shot_config: dict = None) -> int:
     """Target TRT in ms for a short-form cut, else 0.
 
@@ -2049,11 +2071,14 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
     vo_track = tracks_by_id.get(3, {})
 
     if not v2_track:
+        logger.warning("No V2 track in the assembly — skipping B-roll rebuild")
         return
 
     # Get item IDs with embeddings
     item_ids = [a["mimirItemId"] for a in enriched_assets if a.get("hasEmbeddings")]
     if not item_ids:
+        logger.warning("No assets with embeddings — skipping B-roll rebuild, V1 keeps "
+                       "only the model's clips")
         return
 
     s3vectors_client = boto3.client("s3vectors")
@@ -2429,6 +2454,13 @@ def run_timeline_assembly(
         except Exception as e:
             logger.warning(f"B-roll rebuild failed, using agent's original tracks: {e}")
 
+        # An empty program track is not a cut (V1 holds every picture clip).
+        # Fail before create_timeline writes a VO-audio-only timeline.
+        if not _track_clips(assembly, 1):
+            raise RoughCutNoVideo(
+                "V1 is empty after assembly: no soundbite and no B-roll cover could be "
+                "placed, so no timeline was created")
+
         # --- Python: create timeline deterministically ---
         logger.info("Creating timeline in Mimir (Python)")
         # Collect all item IDs from all tracks (including rebuilt V2)
@@ -2507,7 +2539,7 @@ def run_timeline_assembly(
         logger.error(f"Timeline assembly failed: {exc}")
         send_task_failure(
             task_token=task_token,
-            error="TimelineAssemblyError",
+            error=exc.error_name if isinstance(exc, RoughCutQualityError) else "TimelineAssemblyError",
             cause=str(exc),
         )
         raise
@@ -2978,6 +3010,18 @@ def invoke(payload):
 
         story_id = story.get("mId", story.get("id", ""))
         story_title = story.get("mTitle", story.get("title", "Untitled Story"))
+
+        # A cut needs video. With only audio or timeline items the run used to
+        # succeed with a timeline of VO audio and an empty V1. Fail before any
+        # model call or Polly synthesis instead.
+        if not any(a.get("itemType") == "video" and a.get("mimirItemId") for a in assets):
+            item_types = sorted({str(a.get("itemType")) for a in assets})
+            cause = (f"Story has no video assets ({len(assets)} assets, item types: "
+                     f"{', '.join(item_types) or 'none'}); a rough cut needs at least one video item")
+            logger.error(cause)
+            if task_token:
+                send_task_failure(task_token=task_token, error=RoughCutNoVideo.error_name, cause=cause)
+            raise RoughCutNoVideo(cause)
 
         # Generate a run ID for artifact storage
         import time as _time
