@@ -7,6 +7,8 @@
 // - Each per-asset task catches into a skip state, so one asset's error does
 //   not fail the Map and drop transcripts/embeddings for every asset.
 // - HandleFailure reports the failing state and error, not a fixed string.
+// - TimeoutSeconds is in the definition (and in story-research's), and the
+//   Transcribe and embedding poll loops stop at a poll cap.
 // Reads the synthesized template, so it needs no AWS credentials. Set CDK_OUT
 // to use another cloud assembly directory.
 const { describe, it, before } = require('node:test');
@@ -24,15 +26,17 @@ function renderDefinition(def) {
   return def['Fn::Join'][1].map((p) => (typeof p === 'string' ? p : 'TOKEN')).join('');
 }
 
+let definitions;
+let machine;
 let states;
 
 before(() => {
   assert.ok(fs.existsSync(TEMPLATE), `${TEMPLATE} not found: run \`npx cdk synth --quiet\` first`);
   const template = JSON.parse(fs.readFileSync(TEMPLATE, 'utf-8'));
-  const machine = Object.values(template.Resources)
+  definitions = Object.values(template.Resources)
     .filter((r) => r.Type === 'AWS::StepFunctions::StateMachine')
-    .map((r) => JSON.parse(renderDefinition(r.Properties.DefinitionString)))
-    .find((d) => d.States && d.States.InvokeRoughCutAgent);
+    .map((r) => JSON.parse(renderDefinition(r.Properties.DefinitionString)));
+  machine = definitions.find((d) => d.States && d.States.InvokeRoughCutAgent);
   assert.ok(machine, 'rough-cut state machine not found');
   states = machine.States;
 });
@@ -77,6 +81,56 @@ describe('rough-cut state machine resilience (synth)', () => {
     assert.equal(payload.storyContext, '{% $storyContext %}');
     assert.match(payload.transcribeResults, /\$transcribeResults/);
   });
+
+  it('puts the 60-minute timeout in the deployed definition', () => {
+    // StateMachine's `timeout` prop is dropped for DefinitionBody.fromString.
+    assert.equal(machine.TimeoutSeconds, 3600);
+    // The agent callback wait stays inside the overall timeout.
+    assert.ok(states.InvokeRoughCutAgent.TimeoutSeconds < machine.TimeoutSeconds);
+  });
+
+  it('puts the 15-minute timeout in the story-research definition', () => {
+    const research = definitions.find((d) => d.States && d.States.GenerateResearch);
+    assert.ok(research, 'story-research state machine not found');
+    assert.equal(research.TimeoutSeconds, 900);
+  });
+
+  // Each poll loop: the counter starts at 0 before the loop, goes up by one per
+  // poll, and the Choice leaves the loop for the skip state at the cap.
+  const loops = [
+    { map: 'TranscribeAssets', start: 'StartTranscribeJob', wait: 'WaitForTranscribe', poll: 'PollTranscribeStatus',
+      choice: 'TranscribeStatusChoice', counter: 'transcribePolls', skip: 'SkipFailedAsset', error: 'transcribeError' },
+    { map: 'EnsureEmbeddings', start: 'StartEmbedding', wait: 'WaitForEmbedGen', poll: 'PollEmbeddingStatus',
+      choice: 'EmbedStatusChoice', counter: 'embedPolls', skip: 'EmbedFailed', error: 'assetError' },
+  ];
+  for (const l of loops) {
+    it(`caps the ${l.map} poll loop`, () => {
+      const inner = states[l.map].ItemProcessor.States;
+      assert.equal(inner[l.start].Assign[l.counter], 0, `${l.start} does not reset ${l.counter}`);
+      assert.equal(inner[l.start].Next, l.wait);
+      assert.equal(inner[l.poll].Assign[l.counter], `{% $${l.counter} + 1 %}`);
+      assert.match(inner[l.poll].Assign[l.error], /PollLimit/, `${l.poll} does not record the cap as the error`);
+
+      const choice = inner[l.choice];
+      const cap = (cond) => {
+        const m = cond.match(new RegExp(`\\$${l.counter} (<|>=) (\\d+)`));
+        return m && { op: m[1], n: Number(m[2]) };
+      };
+      // Every way back into the loop is bounded by the counter...
+      const back = choice.Choices.filter((c) => c.Next === l.wait);
+      for (const c of back) assert.equal(cap(c.Condition)?.op, '<', `unbounded loop-back: ${c.Condition}`);
+      if (choice.Default === l.wait) {
+        const exit = choice.Choices.find((c) => cap(c.Condition)?.op === '>=');
+        assert.ok(exit, `${l.choice} Default loops with no cap rule`);
+        assert.equal(exit.Next, l.skip);
+      } else {
+        assert.equal(choice.Default, l.skip);
+      }
+      // ...and the cap keeps the loop well inside the 60-minute timeout.
+      const { n } = cap(choice.Choices.find((c) => cap(c.Condition)).Condition);
+      assert.ok(n * inner[l.wait].Seconds <= 1800, `${l.map} cap is ${n * inner[l.wait].Seconds}s`);
+    });
+  }
 
   it('carries the failing state and error into HandleFailure', () => {
     for (const name of ['GatherStoryContext', 'InvokeRoughCutAgent']) {

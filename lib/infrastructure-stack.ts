@@ -1127,7 +1127,7 @@ export class InfrastructureStack extends cdk.Stack {
       },
     });
 
-    // RoughCutTimeline State Machine (JSONata, Standard, 35min timeout)
+    // RoughCutTimeline State Machine (JSONata, Standard, 60 min timeout)
     // Uses lambda:invoke.waitForTaskToken to invoke AgentCore via a Lambda.
     // The agent calls SendTaskSuccess/SendTaskFailure when done.
     // Defined after videoToS3Handler and transcribeHandler so all Lambda ARNs are available.
@@ -1144,6 +1144,11 @@ export class InfrastructureStack extends cdk.Stack {
         ...(setsItemId ? { "mimirItemId": "{% $states.input.mimirItemId %}" } : {}),
       },
     }];
+    // Poll caps for the Transcribe (15 s wait) and embedding (30 s wait) loops:
+    // 10 and 20 minutes. Past the cap the asset is skipped like any other
+    // per-asset failure. The longest pre-agent phase seen is 386 s.
+    const transcribeMaxPolls = 40;
+    const embedMaxPolls = 40;
     const failureCatch = (state: string) => ({
       "ErrorEquals": ["States.ALL"],
       "Next": "HandleFailure",
@@ -1154,6 +1159,9 @@ export class InfrastructureStack extends cdk.Stack {
     const roughCutDefinition = {
       "Comment": "Rough Cut Timeline generation pipeline",
       "QueryLanguage": "JSONata",
+      // In the definition itself: StateMachine's `timeout` prop only applies to
+      // fromChainable definitions and is dropped for fromString.
+      "TimeoutSeconds": 3600,
       "StartAt": "GatherStoryContext",
       "States": {
         "GatherStoryContext": {
@@ -1394,7 +1402,8 @@ export class InfrastructureStack extends cdk.Stack {
                 ],
                 "Catch": skipAssetCatch('SkipFailedAsset'),
                 "Assign": {
-                  "jobName": "{% $states.result.Payload.jobName %}"
+                  "jobName": "{% $states.result.Payload.jobName %}",
+                  "transcribePolls": 0
                 },
                 "Next": "WaitForTranscribe"
               },
@@ -1426,7 +1435,9 @@ export class InfrastructureStack extends cdk.Stack {
                 "Assign": {
                   "transcribeStatus": "{% $states.result.Payload.status %}",
                   "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}",
-                  "transcribeError": "{% $states.result.Payload.error ? $states.result.Payload.error : '' %}"
+                  // Assign reads the values from before this state, so this poll is number $transcribePolls + 1.
+                  "transcribeError": `{% $states.result.Payload.error ? $states.result.Payload.error : (($states.result.Payload.status = 'IN_PROGRESS' and $transcribePolls + 1 >= ${transcribeMaxPolls}) ? 'TranscribePollLimit: job still IN_PROGRESS after ${transcribeMaxPolls} polls' : '') %}`,
+                  "transcribePolls": "{% $transcribePolls + 1 %}"
                 },
                 "Next": "TranscribeStatusChoice"
               },
@@ -1435,7 +1446,7 @@ export class InfrastructureStack extends cdk.Stack {
                 "Choices": [
                   {
                     "Next": "WaitForTranscribe",
-                    "Condition": "{% $transcribeStatus = 'IN_PROGRESS' %}"
+                    "Condition": `{% $transcribeStatus = 'IN_PROGRESS' and $transcribePolls < ${transcribeMaxPolls} %}`
                   },
                   {
                     "Next": "TranscribeComplete",
@@ -1708,7 +1719,8 @@ export class InfrastructureStack extends cdk.Stack {
                 ],
                 "Catch": skipAssetCatch('EmbedFailed'),
                 "Assign": {
-                  "invocationArn": "{% $states.result.Payload.invocationArn %}"
+                  "invocationArn": "{% $states.result.Payload.invocationArn %}",
+                  "embedPolls": 0
                 },
                 "Next": "WaitForEmbedGen"
               },
@@ -1738,7 +1750,10 @@ export class InfrastructureStack extends cdk.Stack {
                 "Catch": skipAssetCatch('EmbedFailed'),
                 "Assign": {
                   "embedStatus": "{% $states.result.Payload.status %}",
-                  "outputS3Uri": "{% $states.result.Payload.outputS3Uri ? $states.result.Payload.outputS3Uri : '' %}"
+                  "outputS3Uri": "{% $states.result.Payload.outputS3Uri ? $states.result.Payload.outputS3Uri : '' %}",
+                  // No earlier error can be set on this path (a caught error goes to EmbedFailed).
+                  "assetError": `{% ($states.result.Payload.status in ['Completed', 'Failed'] or $embedPolls + 1 < ${embedMaxPolls}) ? '' : 'EmbedPollLimit: embedding not finished after ${embedMaxPolls} polls' %}`,
+                  "embedPolls": "{% $embedPolls + 1 %}"
                 },
                 "Next": "EmbedStatusChoice"
               },
@@ -1752,6 +1767,10 @@ export class InfrastructureStack extends cdk.Stack {
                   {
                     "Next": "EmbedFailed",
                     "Condition": "{% $embedStatus = 'Failed' %}"
+                  },
+                  {
+                    "Next": "EmbedFailed",
+                    "Condition": `{% $embedPolls >= ${embedMaxPolls} %}`
                   }
                 ],
                 "Default": "WaitForEmbedGen"
@@ -1841,7 +1860,7 @@ export class InfrastructureStack extends cdk.Stack {
       stateMachineName: `${resourcePrefix}-rough-cut-timeline`,
       definitionBody: stepfunctions.DefinitionBody.fromString(JSON.stringify(roughCutDefinition)),
       stateMachineType: stepfunctions.StateMachineType.STANDARD,
-      timeout: cdk.Duration.minutes(60),
+      // No `timeout` here: fromString ignores it. TimeoutSeconds is in the definition.
       tracingEnabled: true,
       logs: {
         destination: new logs.LogGroup(this, 'RoughCutStateMachineLogs', { retention: logs.RetentionDays.ONE_MONTH }),
@@ -1908,6 +1927,8 @@ export class InfrastructureStack extends cdk.Stack {
     const storyResearchDefinition = {
       Comment: 'Story Research pipeline — gathers story context, generates research items via Bedrock, writes back to Saga',
       QueryLanguage: 'JSONata',
+      // 15 minutes. In the definition because fromString ignores the `timeout` prop.
+      TimeoutSeconds: 900,
       StartAt: 'GatherStoryContext',
       States: {
         GatherStoryContext: {
@@ -1955,7 +1976,7 @@ export class InfrastructureStack extends cdk.Stack {
       stateMachineName: `${resourcePrefix}-story-research`,
       definitionBody: stepfunctions.DefinitionBody.fromString(JSON.stringify(storyResearchDefinition)),
       stateMachineType: stepfunctions.StateMachineType.STANDARD,
-      timeout: cdk.Duration.minutes(15),
+      // No `timeout` here: fromString ignores it. TimeoutSeconds is in the definition.
       tracingEnabled: true,
       logs: {
         destination: new logs.LogGroup(this, 'StoryResearchStateMachineLogs', { retention: logs.RetentionDays.ONE_MONTH }),

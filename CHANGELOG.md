@@ -30,6 +30,12 @@ upgrade to that version; a version without it needs only a redeploy. The
   [#27](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/27):
   a story whose script analysis finds no soundbite section still fails
   rather than getting one from the clips.
+- The rough-cut state machine now stops after 60 minutes and the
+  story-research state machine after 15. Both timeouts were set in CDK but
+  never reached the deployed definitions, because CDK drops `timeout` for a
+  definition passed as a string. The Transcribe and embedding poll loops
+  stop after 40 polls (10 and 20 minutes) and skip that asset, as for any
+  other per-asset failure.
 
 ## [1.1.2] - 2026-12-08
 
