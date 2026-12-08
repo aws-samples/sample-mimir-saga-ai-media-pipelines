@@ -25,6 +25,7 @@ upgrade to that version; a version without it needs only a redeploy. The
   `lambda/register-mimir-integrations`. The README lists the Reframe +
   Graphics and Reframe Custom actions among the auto-registered Mimir
   integrations.
+  ([#74](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/74))
 
 ## [1.1.1] - 2026-11-30
 
