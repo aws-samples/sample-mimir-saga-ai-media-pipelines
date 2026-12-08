@@ -5,6 +5,8 @@ const crypto = require('crypto');
 
 const secretsClient = new SecretsManagerClient();
 const s3Client = new S3Client();
+// Set by the stack from MimirInstance (lib/mimir-api-base.ts); us when unset.
+const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 
 let cachedMimirApiKey = null;
 
@@ -18,8 +20,8 @@ async function getMimirApiKey() {
   return cachedMimirApiKey;
 }
 
-async function createOrGetFolder(apiKey, folderPath, mimirInstance = 'us') {
-  const url = `https://${mimirInstance}.mjoll.no/api/v1/folders/path`;
+async function createOrGetFolder(apiKey, folderPath) {
+  const url = `${MIMIR_BASE_URL}/api/v1/folders/path`;
   
   const response = await fetch(url, {
     method: 'POST',
@@ -46,12 +48,12 @@ async function createOrGetFolder(apiKey, folderPath, mimirInstance = 'us') {
   return folderId;
 }
 
-async function createMimirItem(apiKey, title, provider, mimirInstance = 'us') {
+async function createMimirItem(apiKey, title, provider) {
   // Get or create the folder for this provider
   const folderPath = `03_${provider.toUpperCase()}`;
-  const folderId = await createOrGetFolder(apiKey, folderPath, mimirInstance);
+  const folderId = await createOrGetFolder(apiKey, folderPath);
   
-  const url = `https://${mimirInstance}.mjoll.no/api/v1/items`;
+  const url = `${MIMIR_BASE_URL}/api/v1/items`;
   
   const response = await fetch(url, {
     method: 'POST',
@@ -79,16 +81,16 @@ async function createMimirItem(apiKey, title, provider, mimirInstance = 'us') {
   return await response.json();
 }
 
-async function uploadVideoToMimirFolder(apiKey, title, bucket, key, provider, mimirInstance = 'us') {
+async function uploadVideoToMimirFolder(apiKey, title, bucket, key, provider) {
   // Create new Mimir item
-  const newItem = await createMimirItem(apiKey, title, provider, mimirInstance);
+  const newItem = await createMimirItem(apiKey, title, provider);
   
   // Get file size
   const headResponse = await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
   const fileSize = headResponse.ContentLength;
   
   // Get upload lock
-  const uploadLockUrl = `https://${mimirInstance}.mjoll.no/api/v1/items/${newItem.id}/upload`;
+  const uploadLockUrl = `${MIMIR_BASE_URL}/api/v1/items/${newItem.id}/upload`;
   const uploadLockBody = {
     lockOwnerInstanceId: crypto.randomUUID(),
     fileSize: fileSize,
@@ -171,8 +173,8 @@ function getContentSourceValue(provider) {
   return providerMap[upperProvider] || ['External - Network', 'OTHER'];
 }
 
-async function updateMimirItemMetadata(apiKey, itemId, metadataFields, mimirInstance = 'us') {
-  const url = `https://${mimirInstance}.mjoll.no/api/v1/itemMetadata/${itemId}`;
+async function updateMimirItemMetadata(apiKey, itemId, metadataFields) {
+  const url = `${MIMIR_BASE_URL}/api/v1/itemMetadata/${itemId}`;
   
   const response = await fetch(url, {
     method: 'PATCH',
@@ -196,8 +198,8 @@ async function updateMimirItemMetadata(apiKey, itemId, metadataFields, mimirInst
   return await response.json();
 }
 
-async function createMimirRelation(apiKey, itemId, relatedItemId, relationType = 'related', mimirInstance = 'us') {
-  const url = `https://${mimirInstance}.mjoll.no/api/v1/items/${itemId}/relations/${relationType}`;
+async function createMimirRelation(apiKey, itemId, relatedItemId, relationType = 'related') {
+  const url = `${MIMIR_BASE_URL}/api/v1/items/${itemId}/relations/${relationType}`;
   
   const response = await fetch(url, {
     method: 'POST',
@@ -218,13 +220,13 @@ async function createMimirRelation(apiKey, itemId, relatedItemId, relationType =
   return await response.json();
 }
 
-async function uploadVideoToMimirItem(apiKey, itemId, bucket, key, mimirInstance = 'us') {
+async function uploadVideoToMimirItem(apiKey, itemId, bucket, key) {
   // Get file size
   const headResponse = await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
   const fileSize = headResponse.ContentLength;
   
   // Get upload lock
-  const uploadLockUrl = `https://${mimirInstance}.mjoll.no/api/v1/items/${itemId}/upload`;
+  const uploadLockUrl = `${MIMIR_BASE_URL}/api/v1/items/${itemId}/upload`;
   const lockResponse = await fetch(uploadLockUrl, {
     method: 'PUT',
     headers: {

@@ -17,7 +17,7 @@
   {
     "ParameterKey": "MimirInstance",
     "ParameterValue": "us",
-    "Description": "Mimir instance region identifier. Used to construct the Mimir API base URL (https://<instance>.mjoll.no)."
+    "Description": "Mimir instance region identifier (lowercase letters, digits and hyphens; blank means us). Every function that calls Mimir uses the API base URL https://<instance>.mjoll.no."
   },
   {
     "ParameterKey": "SummaryFieldName",

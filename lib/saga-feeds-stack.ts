@@ -11,6 +11,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import { Construct } from 'constructs';
+import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { valueLessSecret } from './constructs/value-less-secret';
 
 
@@ -27,6 +28,8 @@ export class SagaFeedsStack extends cdk.Stack {
 
     // Resource naming prefix derived from the product acronym (e.g. "msai")
     const resourcePrefix = props.acronym.toLowerCase();
+    // Same Mimir API base URL as the CoreStack functions (lib/mimir-api-base.ts).
+    const mimirApiBase = resolveMimirApiBase(this.node.tryGetContext('mimirInstance'), process.env.MIMIR_API_BASE);
 
     // Table name prefixed to avoid collisions in shared accounts
     const sagaFeedItemsTableName = `${resourcePrefix}-saga-feed-items`;
@@ -123,6 +126,7 @@ export class SagaFeedsStack extends cdk.Stack {
       environment: {
         OUTPUT_BUCKET_NAME: destinationBucket.bucketName,
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
         // Optional JSON map of content provider -> Mimir visibility group id.
         // When empty, created items use the tenant's default visibility.
         VISIBILITY_GROUP_MAP: this.node.tryGetContext('visibilityGroupMap') || ''
@@ -136,7 +140,8 @@ export class SagaFeedsStack extends cdk.Stack {
       code: lambda.Code.fromAsset('lambda/mimir-details-handler'),
       timeout: cdk.Duration.seconds(30),
       environment: {
-        MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn
+        MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
       }
     });
 
@@ -147,7 +152,8 @@ export class SagaFeedsStack extends cdk.Stack {
       code: lambda.Code.fromAsset('lambda/update-mimir-title'),
       timeout: cdk.Duration.seconds(30),
       environment: {
-        MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn
+        MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
       }
     });
 

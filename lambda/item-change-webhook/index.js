@@ -1,6 +1,8 @@
 const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
 
 const secretsClient = new SecretsManagerClient();
+// Set by the stack from MimirInstance (lib/mimir-api-base.ts); us when unset.
+const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 let cachedMimirApiKey = null;
 
 async function getMimirApiKey() {
@@ -13,8 +15,8 @@ async function getMimirApiKey() {
   return cachedMimirApiKey;
 }
 
-async function searchMimirItems(apiKey, searchString, mimirInstance = 'us', folderId = null) {
-  let url = `https://${mimirInstance}.mjoll.no/api/v1/search?searchString=${encodeURIComponent(searchString)}&itemsPerPage=10&from=0`;
+async function searchMimirItems(apiKey, searchString, folderId = null) {
+  let url = `${MIMIR_BASE_URL}/api/v1/search?searchString=${encodeURIComponent(searchString)}&itemsPerPage=10&from=0`;
   
   // Add folder restriction if provided
   if (folderId) {
@@ -36,8 +38,8 @@ async function searchMimirItems(apiKey, searchString, mimirInstance = 'us', fold
   return await response.json();
 }
 
-async function getFolderIdByPath(apiKey, folderPath, mimirInstance = 'us') {
-  const url = `https://${mimirInstance}.mjoll.no/api/v1/folders/path`;
+async function getFolderIdByPath(apiKey, folderPath) {
+  const url = `${MIMIR_BASE_URL}/api/v1/folders/path`;
   
   const response = await fetch(url, {
     method: 'POST',
@@ -60,8 +62,8 @@ async function getFolderIdByPath(apiKey, folderPath, mimirInstance = 'us') {
   return Object.values(lastFolder)[0];
 }
 
-async function getMimirItemDetails(apiKey, itemId, mimirInstance = 'us') {
-  const url = `https://${mimirInstance}.mjoll.no/api/v1/items/${itemId}`;
+async function getMimirItemDetails(apiKey, itemId) {
+  const url = `${MIMIR_BASE_URL}/api/v1/items/${itemId}`;
   
   const response = await fetch(url, {
     method: 'GET',
@@ -78,8 +80,8 @@ async function getMimirItemDetails(apiKey, itemId, mimirInstance = 'us') {
   return await response.json();
 }
 
-async function copyMediaToPlaceholder(apiKey, sourceItemId, targetItemId, mimirInstance = 'us') {
-  const url = `https://${mimirInstance}.mjoll.no/api/v1/items/merge`;
+async function copyMediaToPlaceholder(apiKey, sourceItemId, targetItemId) {
+  const url = `${MIMIR_BASE_URL}/api/v1/items/merge`;
   
   const response = await fetch(url, {
     method: 'POST',
@@ -147,7 +149,7 @@ exports.handler = async (event) => {
       
       // Search for items with the same originalFileName in the provider folder
       console.log(`Searching for items with originalFileName "${title}.mp4" in folder ${folderId}`);
-      const searchResults = await searchMimirItems(mimirApiKey, `${title}.mp4`, 'us', folderId);
+      const searchResults = await searchMimirItems(mimirApiKey, `${title}.mp4`, folderId);
       console.log('Search results:', JSON.stringify(searchResults, null, 2));
       
       // Find the complete item (not the current item)
