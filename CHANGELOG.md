@@ -47,6 +47,13 @@ upgrade to that version; a version without it needs only a redeploy. The
   caught error in the cause. Before, these failures ended the run as
   succeeded with nothing published to Mimir.
   ([#71](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/71))
+- Reframe Custom on a freshly generated Mimir item no longer fails straight
+  away with "cannot find asset". The Mimir details step retries for about
+  75 seconds while Mimir returns 404 or has no rendition yet
+  (`MimirItemNotReady`), and uses the proxy when the high-res file is not
+  there yet.
+  ([#72](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/72),
+  [#25](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/25))
 
 ### Security
 

@@ -3245,14 +3245,25 @@ export class InfrastructureStack extends cdk.Stack {
         'id.$': '$$.Execution.Input.itemId',
         'itemType': 'video',
         'metadata': {},
+        // Throw MimirItemNotReady when the item has no highRes or proxy yet.
+        'requireRendition': true,
       }),
       resultSelector: {
         'mimirDetails.$': '$.Payload.mimirDetails',
         'proxyUrl.$': '$.Payload.proxyUrl',
-        // Use highRes (full resolution) for best quality; falls back to proxy if unavailable
-        'sourceVideoUri.$': '$.Payload.mimirDetails.highRes',
+        // highRes (full resolution) when Mimir has it, else proxy (set by the handler)
+        'sourceVideoUri.$': '$.Payload.sourceVideoUri',
       },
       resultPath: '$',
+    });
+    // A freshly generated item can 404 or have no renditions for a while after
+    // Mimir creates it (#25). Retry for about 75 s (5 + 10 + 20 + 40) before the
+    // catch below fails the run with ReframeCustom.MimirDetailsFailed.
+    rcGetMimirDetails.addRetry({
+      errors: ['MimirItemNotReady'],
+      interval: cdk.Duration.seconds(5),
+      backoffRate: 2,
+      maxAttempts: 4,
     });
 
     const rcClassifyCategory = new stepfunctionsTasks.LambdaInvoke(this, 'RCClassifyCategory', {
