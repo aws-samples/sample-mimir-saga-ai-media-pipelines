@@ -31,7 +31,9 @@ upgrade to that version; a version without it needs only a redeploy. The
   away with "cannot find asset". The Mimir details step retries for about
   75 seconds while Mimir returns 404 or has no rendition yet
   (`MimirItemNotReady`), and uses the proxy when the high-res file is not
-  there yet. ([#25](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/25))
+  there yet.
+  ([#72](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/72),
+  [#25](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/25))
 
 ## [1.1.1] - 2026-11-30
 
