@@ -36,6 +36,17 @@ upgrade to that version; a version without it needs only a redeploy. The
 - The graphics overlay image installs its Node.js packages with `npm ci`
   from `package-lock.json`, so builds use the locked versions.
   ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- A Reframe Custom stitch that reports `ERROR` or `CANCELED` now fails the
+  run with `ReframeCustom.StitchFailed`, naming the stitch job and its error.
+  Before, an `ERROR` ended the run as succeeded with nothing uploaded, and a
+  `CANCELED` kept polling until the run timed out.
+  ([#71](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/71))
+- A Reframe Custom failure in the Mimir details, classify or upload step now
+  fails the run with `ReframeCustom.MimirDetailsFailed`,
+  `ReframeCustom.ClassifyFailed` or `ReframeCustom.UploadFailed`, with the
+  caught error in the cause. Before, these failures ended the run as
+  succeeded with nothing published to Mimir.
+  ([#71](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/71))
 
 ### Security
 
