@@ -220,8 +220,8 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_ALLOWED_ISSUER                    = var.mimir_allowed_issuer
-        MIMIR_ALLOWED_AUDIENCE                  = var.mimir_allowed_audience
+        MIMIR_ALLOWED_ISSUER                    = local.mimir_allowed_issuer
+        MIMIR_ALLOWED_AUDIENCE                  = local.mimir_allowed_audience
         MIMIR_ALLOWED_TENANT                    = var.mimir_allowed_tenant
         LOTTIE_TEMPLATE_PREFIX                  = var.graphics_template_prefix
         SUMMARIZER_STATE_MACHINE_ARN            = local.state_machine_arns["summarize-content"]
@@ -382,7 +382,7 @@ locals {
       timeout           = 900
       ephemeral_storage = 2048
       architectures     = ["x86_64"]
-      layers            = [aws_lambda_layer_version.this["ffmpeg"].arn]
+      layers            = [aws_lambda_layer_version.this["ffmpeg-layer"].arn]
       environment = {
         VIDEO_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
         STABILITY_BUCKET     = aws_s3_bucket.this["media-analysis"].id
@@ -444,7 +444,7 @@ locals {
       timeout           = 900
       ephemeral_storage = 10240
       architectures     = ["x86_64"]
-      layers            = [aws_lambda_layer_version.this["ffmpeg"].arn]
+      layers            = [aws_lambda_layer_version.this["ffmpeg-layer"].arn]
       environment = {
         STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
         OUTPUT_BUCKET  = aws_s3_bucket.this["reframed-videos"].id
@@ -473,7 +473,7 @@ locals {
       timeout           = 300
       ephemeral_storage = 1024
       architectures     = ["x86_64"]
-      layers            = [aws_lambda_layer_version.this["ffmpeg"].arn]
+      layers            = [aws_lambda_layer_version.this["ffmpeg-layer"].arn]
       environment = {
         STAGING_BUCKET        = aws_s3_bucket.this["video-embedding-staging"].id
         NOVA_MODEL_ID         = "us.amazon.nova-pro-v1:0"
@@ -504,7 +504,7 @@ locals {
       timeout           = 900
       ephemeral_storage = 10240
       architectures     = ["x86_64"]
-      layers            = [aws_lambda_layer_version.this["ffmpeg"].arn]
+      layers            = [aws_lambda_layer_version.this["ffmpeg-layer"].arn]
       environment = {
         OUTPUT_BUCKET = aws_s3_bucket.this["reframed-videos"].id
         FFMPEG_PATH   = "/opt/bin/ffmpeg"
@@ -518,7 +518,7 @@ locals {
       timeout           = 600
       ephemeral_storage = 2048
       architectures     = ["x86_64"]
-      layers            = [aws_lambda_layer_version.this["ffmpeg"].arn]
+      layers            = [aws_lambda_layer_version.this["ffmpeg-layer"].arn]
       environment = {
         OUTPUT_BUCKET = aws_s3_bucket.this["reframed-videos"].id
         FFMPEG_PATH   = "/opt/bin/ffmpeg"

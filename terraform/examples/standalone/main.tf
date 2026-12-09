@@ -13,9 +13,11 @@ module "artifacts" {
   name_prefix   = var.name_prefix
   tags          = local.tags
   force_destroy = var.force_destroy
-  # CONTRACT-GAP: the artifacts module (stream B) inputs are not in the contract
-  # yet. Expected: name_prefix, tags, force_destroy, and optionally the source
-  # repository URL the CodeBuild project checks out (default: the public repo).
+
+  # Repository and ref the CodeBuild project checks out by default (each build
+  # can override SOURCE_VERSION / ARTIFACT_VERSION when started).
+  source_repository_url = var.source_repository_url
+  source_version        = var.source_version
 }
 
 module "pipeline" {
@@ -29,24 +31,19 @@ module "pipeline" {
   artifact_bucket   = module.artifacts.bucket_id
   artifact_version  = var.artifact_version
   artifact_manifest = var.artifact_manifest
-  # CONTRACT-GAP: images are named in the manifest by repository_url + tag/digest.
-  # If the pipeline module also needs the repository URLs (stream D stub asks for
-  # local.image_repository_urls), it should take them from the manifest, not as a
-  # separate input, so this root stays two inputs wide.
+  # Image URIs come from the manifest the build writes (repository_url + digest).
 
   mimir_instance       = var.mimir_instance
   mimir_allowed_tenant = var.mimir_allowed_tenant
-  # CONTRACT-GAP: the module defaults issuer/audience to "" (check disabled);
-  # plan section 5 derives them from the Mimir instance when unset, as deploy.sh
-  # does. Until it does, set them here.
+  # Empty issuer/audience are read from https://<mimir_instance>.mjoll.no/api/v1
+  # by the module; the plan fails if no issuer results.
   mimir_allowed_issuer        = var.mimir_allowed_issuer
   mimir_allowed_audience      = var.mimir_allowed_audience
   manage_account_settings     = var.manage_account_settings
   register_mimir_integrations = var.register_mimir_integrations
   mimir_action_suffix         = var.mimir_action_suffix
 
-  # CONTRACT-GAP: names of the secret inputs. The module variables must be
-  # declared `sensitive = true, ephemeral = true` (an ephemeral root variable can
+  # Secret inputs are `sensitive = true, ephemeral = true` (an ephemeral root variable can
   # only be passed to an ephemeral module variable) and feed only
   # aws_secretsmanager_secret_version.secret_string_wo, versioned by
   # secret_values_version.
@@ -58,7 +55,6 @@ module "pipeline" {
   saga_api_url          = var.saga_api_url
   secret_values_version = var.secret_values_version
 
-  # CONTRACT-GAP: force_destroy is expected to cover buckets and to set
-  # recovery_window_in_days = 0 on secrets (plan section 7).
+  # force_destroy also empties buckets and ECR and deletes secrets at once.
   force_destroy = var.force_destroy
 }

@@ -16,6 +16,17 @@ mock_provider "aws" {
   override_during = plan
 }
 
+# Mimir's public service document, read by modules/pipeline/mimir_auth.tf when
+# the JWT issuer/audience are left empty.
+mock_provider "http" {
+  mock_data "http" {
+    defaults = {
+      status_code   = 200
+      response_body = "{\"clientConfig\":{\"cognitoEndpoint\":\"https://cognito-idp.us-east-1.amazonaws.com/us-east-1_TestPool1\",\"appClientId\":\"testclientid123\"}}"
+    }
+  }
+}
+
 variables {
   name_prefix   = "msaitest"
   ssm_prefix    = "/msaitest"
@@ -99,7 +110,7 @@ run "pipeline_from_a_manifest" {
         "saga-feed-handler"                     = { s3_key = "v0.0.0-test/lambda/saga-feed-handler.zip", sha256_b64 = "dGVzdA==" }
       }
       layers = {
-        "ffmpeg" = { s3_key = "v0.0.0-test/layers/ffmpeg.zip", sha256_b64 = "dGVzdA==" }
+        "ffmpeg-layer" = { s3_key = "v0.0.0-test/layers/ffmpeg-layer.zip", sha256_b64 = "dGVzdA==" }
       }
       images = {
         "graphics-overlay-handler" = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/msaitest-graphics-overlay-handler", tag = "v0.0.0-test", digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }

@@ -6,13 +6,10 @@
 # /aws/vendedlogs/states/<name>, X-Ray tracing on. Timeouts live in the
 # definitions.
 #
-# CONTRACT-GAP: the module reads the ASL files from the repository root
-# ("${path.module}/../../../state-machines"). That works for the in-repo
-# example and for a git module source (Terraform downloads the whole repo),
-# but not for a registry package or a copy of terraform/modules/pipeline
-# alone. If the integrator wants the module to be self-contained, copy the
-# files into terraform/modules/pipeline/state-machines/ at release time (and
-# check in CI that the copies match) and change local.state_machines_dir.
+# The module reads the ASL files from the repository root
+# ("${path.module}/../../../state-machines"), the same files the CDK app reads.
+# That works in-repo and with a git module source (Terraform downloads the
+# whole repository), not with a copy of terraform/modules/pipeline alone.
 
 locals {
   state_machines_dir = "${path.module}/../../../state-machines"

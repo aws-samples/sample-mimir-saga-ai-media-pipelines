@@ -68,13 +68,13 @@ variable "summary_field_name" {
 }
 
 variable "mimir_allowed_issuer" {
-  description = "Expected iss claim of Mimir custom-action JWTs. Empty disables the check (CDK mimirAllowedIssuer)."
+  description = "Expected iss claim of Mimir custom-action JWTs (CDK mimirAllowedIssuer). Empty reads it from https://<mimir_instance>.mjoll.no/api/v1; the plan fails if no issuer results."
   type        = string
   default     = ""
 }
 
 variable "mimir_allowed_audience" {
-  description = "Expected aud claim of Mimir custom-action JWTs (CDK mimirAllowedAudience)."
+  description = "Expected aud claim of Mimir custom-action JWTs (CDK mimirAllowedAudience). Empty reads it from the same document as the issuer."
   type        = string
   default     = ""
 }

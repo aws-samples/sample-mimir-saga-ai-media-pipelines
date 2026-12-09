@@ -32,6 +32,18 @@ variable "tags" {
   default     = {}
 }
 
+variable "source_repository_url" {
+  description = "Git repository the artifacts CodeBuild project builds from."
+  type        = string
+  default     = "https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines.git"
+}
+
+variable "source_version" {
+  description = "Default tag, branch or commit the artifacts build checks out (also its default artifact version)."
+  type        = string
+  default     = "main"
+}
+
 variable "artifact_version" {
   description = "Release version of the built artifacts (Lambda zips, layers, images) to deploy, for example \"v1.2.0\". Leave null on the first apply: only the artifacts module is created, so the build can run before the pipeline exists."
   type        = string
@@ -75,13 +87,13 @@ variable "mimir_allowed_tenant" {
 }
 
 variable "mimir_allowed_issuer" {
-  description = "Expected issuer of Mimir custom-action JWTs. deploy.sh derives it from https://<mimir_instance>.mjoll.no/api/v1 (clientConfig.cognitoEndpoint); copy that value here."
+  description = "Expected issuer of Mimir custom-action JWTs. Empty reads it from https://<mimir_instance>.mjoll.no/api/v1 (clientConfig.cognitoEndpoint), as deploy.sh does."
   type        = string
   default     = ""
 }
 
 variable "mimir_allowed_audience" {
-  description = "Expected audience of Mimir custom-action JWTs (clientConfig.appClientId from the same document)."
+  description = "Expected audience of Mimir custom-action JWTs Empty reads clientConfig.appClientId from the same document."
   type        = string
   default     = ""
 }

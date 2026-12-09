@@ -52,3 +52,19 @@ scripts/check-description-field.js
 scripts/check-metadata-form.js
 scripts/test-mimir-description.js
 scripts/check-item-transcript.js
+
+# Terraform: provider caches, state, plans, local variable files and crash
+# logs never belong in the repo. Lock files are kept only for the example root
+# modules (HashiCorp's guidance: commit the lock file of a root module, not of
+# a reusable module or the terraform test directory).
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan*
+crash.log
+crash.*.log
+terraform.tfvars
+*.auto.tfvars
+terraform/.terraform.lock.hcl
+terraform/modules/**/.terraform.lock.hcl

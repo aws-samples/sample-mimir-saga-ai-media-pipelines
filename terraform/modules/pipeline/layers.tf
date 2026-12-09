@@ -1,10 +1,10 @@
 # Lambda layers. CDK FfmpegLayer: static FFmpeg build, from the artifacts
-# manifest (layers.ffmpeg). The CDK AwsCli layer only served the bucket
+# manifest (layers["ffmpeg-layer"], the key scripts/build-artifacts.sh writes). The CDK AwsCli layer only served the bucket
 # deployment plumbing and is not translated.
 
 locals {
   layer_definitions = {
-    ffmpeg = {
+    "ffmpeg-layer" = {
       layer_name          = "ffmpeg-static"
       description         = "Static FFmpeg build for CMAF conversion and keyframe extraction"
       compatible_runtimes = ["nodejs24.x"]

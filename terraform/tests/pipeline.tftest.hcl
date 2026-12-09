@@ -16,6 +16,17 @@ mock_provider "aws" {
   override_during = plan
 }
 
+# Mimir's public service document, read by modules/pipeline/mimir_auth.tf when
+# the JWT issuer/audience are left empty.
+mock_provider "http" {
+  mock_data "http" {
+    defaults = {
+      status_code   = 200
+      response_body = "{\"clientConfig\":{\"cognitoEndpoint\":\"https://cognito-idp.us-east-1.amazonaws.com/us-east-1_TestPool1\",\"appClientId\":\"testclientid123\"}}"
+    }
+  }
+}
+
 variables {
   name_prefix           = "msaitest"
   ssm_prefix            = "/msaitest"
@@ -68,7 +79,7 @@ variables {
       "saga-feed-handler"                     = { s3_key = "v0.0.0-test/lambda/saga-feed-handler.zip", sha256_b64 = "dGVzdA==" }
     }
     layers = {
-      "ffmpeg" = { s3_key = "v0.0.0-test/layers/ffmpeg.zip", sha256_b64 = "dGVzdA==" }
+      "ffmpeg-layer" = { s3_key = "v0.0.0-test/layers/ffmpeg-layer.zip", sha256_b64 = "dGVzdA==" }
     }
     images = {
       "graphics-overlay-handler" = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/msaitest-graphics-overlay-handler", tag = "v0.0.0-test", digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
@@ -318,4 +329,72 @@ run "taggable_resources_carry_the_tags" {
     ]))
     error_message = "Every taggable resource must set tags = local.tags (from var.tags)."
   }
+}
+
+run "mimir_auth_is_read_from_the_mimir_instance_when_unset" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_secret_values = false
+  }
+
+  assert {
+    condition     = aws_lambda_function.this["mimir-handler"].environment[0].variables["MIMIR_ALLOWED_ISSUER"] == "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_TestPool1"
+    error_message = "An empty mimir_allowed_issuer must be read from <instance>.mjoll.no/api/v1."
+  }
+
+  assert {
+    condition     = aws_lambda_function.this["mimir-handler"].environment[0].variables["MIMIR_ALLOWED_AUDIENCE"] == "testclientid123"
+    error_message = "An empty mimir_allowed_audience must be read from the same document."
+  }
+}
+
+run "explicit_mimir_auth_wins_and_skips_the_lookup" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    mimir_allowed_issuer   = "https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_Explicit1"
+    mimir_allowed_audience = "explicitclient"
+    manage_secret_values   = false
+  }
+
+  assert {
+    condition     = length(data.http.mimir_client_config) == 0
+    error_message = "With both values set, the Mimir document must not be read."
+  }
+
+  assert {
+    condition     = aws_lambda_function.this["mimir-handler"].environment[0].variables["MIMIR_ALLOWED_ISSUER"] == "https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_Explicit1"
+    error_message = "An explicit mimir_allowed_issuer must be used as given."
+  }
+}
+
+run "fails_closed_without_a_mimir_issuer" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_secret_values = false
+  }
+
+  override_data {
+    target = data.http.mimir_client_config
+    values = {
+      status_code   = 200
+      response_body = "{\"clientConfig\":{}}"
+    }
+  }
+
+  expect_failures = [terraform_data.mimir_auth_check]
 }

@@ -24,7 +24,7 @@ Generated from the credential-free `cdk synth` of `db5153b`. Keys follow the con
 | Core | `EmbeddingTriggerHandlerE6F507DC` | AWS::Lambda::Function | `aws_lambda_function.this["embedding-trigger-handler"]` |
 | Core | `EmbeddingTriggerHandlerServiceRole2B67E77F` | AWS::IAM::Role | `aws_iam_role.lambda["embedding-trigger-handler"]` |
 | Core | `EmbeddingTriggerHandlerServiceRoleDefaultPolicy9147A78B` | AWS::IAM::Policy | `aws_iam_role_policy.lambda["embedding-trigger-handler"]` |
-| Core | `FfmpegLayer1A967C48` | AWS::Lambda::LayerVersion | `aws_lambda_layer_version.this["ffmpeg"]` |
+| Core | `FfmpegLayer1A967C48` | AWS::Lambda::LayerVersion | `aws_lambda_layer_version.this["ffmpeg-layer"]` |
 | Core | `GraphicsOverlayHandlerAE891D05` | AWS::Lambda::Function | `aws_lambda_function.this["graphics-overlay-handler"]` |
 | Core | `GraphicsOverlayHandlerServiceRoleAC336914` | AWS::IAM::Role | `aws_iam_role.lambda["graphics-overlay-handler"]` |
 | Core | `GraphicsOverlayHandlerServiceRoleDefaultPolicyA6B2F1B8` | AWS::IAM::Policy | `aws_iam_role_policy.lambda["graphics-overlay-handler"]` |
