@@ -14,7 +14,7 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
-## [1.1.4] - TBD
+## [1.1.4] - 2026-12-09
 
 A patch release that makes a story's first rough cut work and run faster.
 A cut no longer fails `RoughCutNoVideo` or comes out short because its clips
