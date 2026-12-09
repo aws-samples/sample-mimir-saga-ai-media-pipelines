@@ -86,8 +86,15 @@ function failureNoteText({ error, failedState, roughCutType, executionName }) {
 /** True when `text` names run `run` ("- run <run>" or "Run: <run>"), not a run whose name extends it. */
 function namesRun(text, run) {
   if (!run || !text) return false;
-  const esc = run.replace(/[-]/g, '\\-');
-  return new RegExp(`(?:- run|Run:) ${esc}(?![A-Za-z0-9_-])`).test(String(text));
+  const s = String(text);
+  const NAME_CHAR = /[A-Za-z0-9_-]/;
+  for (const marker of [`- run ${run}`, `Run: ${run}`]) {
+    for (let i = s.indexOf(marker); i !== -1; i = s.indexOf(marker, i + 1)) {
+      const after = s.charAt(i + marker.length);
+      if (!after || !NAME_CHAR.test(after)) return true;
+    }
+  }
+  return false;
 }
 
 // How many older rough-cut notes to open (contentUrl) when none names the run
