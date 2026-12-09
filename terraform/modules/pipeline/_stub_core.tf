@@ -46,6 +46,11 @@ variable "log_retention_days" {
   default = 30
 }
 
+variable "force_destroy" {
+  type    = bool
+  default = false
+}
+
 variable "enable_embeddings_webhook" {
   type    = bool
   default = true

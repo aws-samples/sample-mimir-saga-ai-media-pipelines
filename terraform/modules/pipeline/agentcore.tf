@@ -274,6 +274,8 @@ resource "aws_cloudwatch_log_delivery" "agent_traces" {
   delivery_source_name     = aws_cloudwatch_log_delivery_source.agent_traces[each.key].name
   delivery_destination_arn = aws_cloudwatch_log_delivery_destination.agent_traces[each.key].arn
   tags                     = local.tags
+
+  depends_on = [aws_xray_trace_segment_destination.this]
 }
 
 # -----------------------------------------------------------------------------
