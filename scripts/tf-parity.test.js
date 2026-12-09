@@ -259,3 +259,11 @@ test('plan-time unknowns: whole env maps, unplaced inline policies and secret ve
   assert.equal(tf.secret['mimir-webhook-token'].generated, true);
   assert.equal(tf.secret['mimir-api-key'].generated, undefined, 'a secret without a version is not generated');
 });
+
+test('secret ARNs inside a JSONata expression normalize to the secret key', () => {
+  const cdk = normalizeString("{% $merge([$states.input, {'k': 'arn:aws:secretsmanager:us-east-1:123456789012:secret:MimirApiKey796A9903'}]) %}", 'msai');
+  const tf = normalizeString("{% $merge([$states.input, {'k': 'arn:aws:secretsmanager:us-east-1:123456789012:secret:msaitf-mimir-api-key-dAd22j'}]) %}", 'msaitf');
+  assert.match(tf, /<<secret:mimir-api-key>>/);
+  assert.doesNotMatch(tf, /dAd22j/);
+  assert.ok(cdk.includes('<<secret:'), cdk);
+});

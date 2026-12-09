@@ -73,8 +73,9 @@ function normalizeString(s, prefix) {
   out = out.replace(/\b(?:us|eu|ap|sa|ca|me|af|il|mx)-(?:gov-)?[a-z]+-\d\b/g, REGION);
   out = out.replace(/(?<![0-9])\d{12}(?![0-9])/g, ACCOUNT);
   if (prefix) out = out.replace(new RegExp(`(^|[^A-Za-z0-9])${escapeRe(prefix)}(?=[-_])`, 'g'), `$1${PFX}`);
+  // The ARN may end a JSON string or sit in a JSONata expression ('...').
   out = out.replace(
-    /arn:PARTITION:secretsmanager:REGION:ACCOUNT:secret:([A-Za-z0-9/_+=.@-]+?)(?:-[A-Za-z0-9]{6})?(?=["\s]|$)/g,
+    /arn:PARTITION:secretsmanager:REGION:ACCOUNT:secret:([A-Za-z0-9/_+=.@-]+?)(?:-[A-Za-z0-9]{6})?(?=["'\s,})\]]|$)/g,
     (_, name) => `<<secret:${kebab(stripPrefix(name, prefix))}>>`,
   );
   return out;
