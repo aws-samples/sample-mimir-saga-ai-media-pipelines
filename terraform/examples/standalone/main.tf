@@ -34,7 +34,13 @@ module "pipeline" {
   # local.image_repository_urls), it should take them from the manifest, not as a
   # separate input, so this root stays two inputs wide.
 
-  mimir_instance              = var.mimir_instance
+  mimir_instance       = var.mimir_instance
+  mimir_allowed_tenant = var.mimir_allowed_tenant
+  # CONTRACT-GAP: the module defaults issuer/audience to "" (check disabled);
+  # plan section 5 derives them from the Mimir instance when unset, as deploy.sh
+  # does. Until it does, set them here.
+  mimir_allowed_issuer        = var.mimir_allowed_issuer
+  mimir_allowed_audience      = var.mimir_allowed_audience
   manage_account_settings     = var.manage_account_settings
   register_mimir_integrations = var.register_mimir_integrations
   mimir_action_suffix         = var.mimir_action_suffix

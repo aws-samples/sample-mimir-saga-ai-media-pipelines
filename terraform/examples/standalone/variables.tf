@@ -68,6 +68,24 @@ variable "mimir_instance" {
   default     = "us"
 }
 
+variable "mimir_allowed_tenant" {
+  description = "Mimir tenant id that custom-action requests must come from (the tenant claim of the Mimir JWT). Set it: requests from other tenants are then refused."
+  type        = string
+  default     = ""
+}
+
+variable "mimir_allowed_issuer" {
+  description = "Expected issuer of Mimir custom-action JWTs. deploy.sh derives it from https://<mimir_instance>.mjoll.no/api/v1 (clientConfig.cognitoEndpoint); copy that value here."
+  type        = string
+  default     = ""
+}
+
+variable "mimir_allowed_audience" {
+  description = "Expected audience of Mimir custom-action JWTs (clientConfig.appClientId from the same document)."
+  type        = string
+  default     = ""
+}
+
 variable "manage_secret_values" {
   description = "Write mimir_api_key, saga_api_key and saga_api_url into Secrets Manager. Set false to create the secrets empty and fill them out of band (scripts/sync-api-key-secrets.js does that for the CDK path). An ephemeral value cannot decide whether a resource exists, so this flag does."
   type        = bool
