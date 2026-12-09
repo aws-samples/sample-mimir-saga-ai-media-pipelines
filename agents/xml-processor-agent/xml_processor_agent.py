@@ -3,6 +3,7 @@ from strands import Agent, tool
 from strands.models import BedrockModel
 import json
 import logging
+import threading
 import boto3
 from datetime import datetime
 
@@ -135,175 +136,180 @@ def get_current_timestamp() -> str:
     """Get the current timestamp in ISO format."""
     return datetime.now().isoformat() + "Z"
 
-@tool
-def send_stepfunctions_callback(task_token: str, result_data: str, feed_data: str = "{}") -> str:
-    """Send success callback to Step Functions with processed data."""
-    try:
-        # Parse the result data to ensure it's valid JSON
-        parsed_result = json.loads(result_data)
-        
-        # Prepare callback output
-        callback_output = {
+class StepFunctionsCallback:
+    """Sends exactly one Step Functions callback for one task token.
+
+    The task token stays in code: it is never put in a prompt or a tool
+    argument, because the model does not echo a ~1 KB token back exactly and
+    Step Functions rejects anything else with InvalidToken.
+    """
+
+    def __init__(self, task_token, feed_data=None):
+        self._task_token = task_token
+        self._feed_data = feed_data
+        self._lock = threading.Lock()
+        self.sent = None  # None until a callback was attempted, then "success" or "failure"
+
+    def succeed(self, mapped_feed_data):
+        with self._lock:
+            if self.sent:
+                logger.warning(f"Callback already sent ({self.sent}); ignoring success")
+                return False
+            self.sent = "success"
+        output = {
             'statusCode': 200,
-            'mappedFeedData': parsed_result,
+            'mappedFeedData': mapped_feed_data,
             'message': 'XML successfully mapped to Saga feeds format'
         }
-        
-        # Include original feedData if provided (preserves actualMp4Key from WaitForMp4Task)
-        if feed_data:
-            try:
-                parsed_feed_data = json.loads(feed_data)
-                callback_output['feedData'] = parsed_feed_data
-            except json.JSONDecodeError:
-                logger.warning("Could not parse feedData, skipping")
-        
-        # Send success callback
-        stepfunctions.send_task_success(
-            taskToken=task_token,
-            output=json.dumps(callback_output)
-        )
-        
-        return "Callback sent successfully to Step Functions"
-        
-    except Exception as e:
-        logger.error(f"Error sending callback: {str(e)}")
-        
-        # Send failure callback
+        if self._feed_data:
+            output['feedData'] = self._feed_data
         try:
-            stepfunctions.send_task_failure(
-                taskToken=task_token,
-                error='CallbackError',
-                cause=str(e)
-            )
-        except Exception as callback_error:
-            logger.error(f"Failed to send failure callback: {str(callback_error)}")
-        
-        return f"Failed to send callback: {str(e)}"
+            stepfunctions.send_task_success(taskToken=self._task_token, output=json.dumps(output))
+            return True
+        except Exception as e:
+            # e.g. output over the Step Functions payload limit: report it with the same real token
+            logger.error(f"Error sending success callback: {str(e)}")
+            with self._lock:
+                self.sent = "failure"
+            try:
+                stepfunctions.send_task_failure(taskToken=self._task_token, error='CallbackError', cause=str(e)[:256])
+            except Exception as callback_error:
+                logger.error(f"Failed to send failure callback: {str(callback_error)}")
+            return False
+
+    def fail(self, error, cause):
+        with self._lock:
+            if self.sent:
+                logger.warning(f"Callback already sent ({self.sent}); ignoring failure {error}")
+                return False
+            self.sent = "failure"
+        try:
+            stepfunctions.send_task_failure(taskToken=self._task_token, error=error, cause=str(cause)[:256])
+            return True
+        except Exception as e:
+            logger.error(f"Failed to send failure callback: {str(e)}")
+            return False
+
+
+def make_callback_tool(callback):
+    """Build the send_stepfunctions_callback tool bound to one invocation's callback."""
+
+    # result_data is an object, not a JSON string: Nova Pro often breaks a JSON
+    # document (with HTML in it) escaped inside a string argument, which fails
+    # the Converse call with ModelErrorException. A string is still accepted.
+    @tool
+    def send_stepfunctions_callback(result_data: dict) -> str:
+        """Send the mapped Saga feed to Step Functions. Call this once, with the complete mapped feed object as result_data."""
+        parsed_result = result_data
+        if isinstance(result_data, str):
+            try:
+                parsed_result = json.loads(result_data)
+            except json.JSONDecodeError as e:
+                return f"result_data is not valid JSON ({e}); fix it and call this tool again"
+        if not isinstance(parsed_result, dict):
+            return "result_data must be a JSON object; fix it and call this tool again"
+        if callback.sent:
+            return "A callback was already sent for this task; do not call this tool again"
+        if callback.succeed(parsed_result):
+            return "Callback sent successfully to Step Functions"
+        return "Failed to send callback to Step Functions"
+
+    return send_stepfunctions_callback
+
+
+def build_user_message(xml_content, provider, with_callback):
+    message = f"""Please analyze and map the following XML content to the Saga feeds API format:
+
+<xml_content>
+{xml_content}
+</xml_content>
+
+IMPORTANT: Use "{provider}" as the provider name (extracted from S3 bucket prefix).
+
+Return only the mapped JSON in the exact Saga feeds format."""
+    if with_callback:
+        message += " Then send it with the send_stepfunctions_callback tool, passing the mapped feed object as result_data."
+    return message
+
+
+def create_agent(tools):
+    # Nova Pro requires specific parameters for reliable tool use
+    bedrock_model = BedrockModel(
+        model_id="amazon.nova-pro-v1:0",
+        temperature=0,  # Greedy decoding required for Nova Pro tool use
+        max_tokens=4000,  # Increased token limit for tool outputs
+        streaming=False,
+        additional_request_fields={
+            "inferenceConfig": {
+                "topK": 1  # Additional greedy decoding parameter
+            }
+        }
+    )
+    return Agent(model=bedrock_model, tools=tools, system_prompt=XML_MAPPING_SYSTEM_PROMPT)
+
+
+def run_with_callback(callback, xml_content, provider):
+    """Run the agent and make sure Step Functions gets exactly one callback."""
+    try:
+        logger.info("Background processing started for XML mapping")
+        agent = create_agent([get_current_timestamp, make_callback_tool(callback)])
+        agent(build_user_message(xml_content, provider, with_callback=True))
+        logger.info("Background XML processing completed")
+        if not callback.sent:
+            callback.fail('NoCallback', 'Agent finished without sending the mapped feed with send_stepfunctions_callback')
+    except Exception as e:
+        logger.error(f"Background processing error: {str(e)}")
+        callback.fail('ProcessingError', str(e))
+
 
 @app.entrypoint
 def invoke(payload):
     """Main entrypoint for the XML Processing Agent."""
     task_token = payload.get("task_token")
-    
+    callback = StepFunctionsCallback(task_token, payload.get("feedData")) if task_token else None
+
     try:
         logger.info(f"XML Processing Agent invoked with payload keys: {list(payload.keys())}")
-        
-        # Create Bedrock model and agent inside the function to avoid initialization issues
-        # Nova Pro requires specific parameters for reliable tool use
-        bedrock_model = BedrockModel(
-            model_id="amazon.nova-pro-v1:0",
-            temperature=0,  # Greedy decoding required for Nova Pro tool use
-            max_tokens=4000,  # Increased token limit for tool outputs
-            streaming=False,
-            additional_request_fields={
-                "inferenceConfig": {
-                    "topK": 1  # Additional greedy decoding parameter
-                }
-            }
-        )
-        
-        agent = Agent(
-            model=bedrock_model,
-            tools=[get_current_timestamp, send_stepfunctions_callback],
-            system_prompt=XML_MAPPING_SYSTEM_PROMPT
-        )
-        
-        # Extract XML content
+
         xml_content = payload.get("xml_content", "")
-        
         if not xml_content:
             raise ValueError("No XML content provided in payload")
-        
+        provider = payload.get('provider', 'ABC')
+
         logger.info(f"Processing XML content with task token: {bool(task_token)}")
-        
+
         # If we have a task token, process in background and return immediately
-        if task_token:
-            import threading
-            
-            def background_processing():
-                try:
-                    logger.info("Background processing started for XML mapping")
-                    
-                    # Create prompt for the agent to process XML content
-                    user_message = f"""Please analyze and map the following XML content to the Saga feeds API format:
-
-<xml_content>
-{xml_content}
-</xml_content>
-
-IMPORTANT: Use "{payload.get('provider', 'ABC')}" as the provider name (extracted from S3 bucket prefix).
-
-Return only the mapped JSON in the exact Saga feeds format. Use the send_stepfunctions_callback tool to send the result with task token: {task_token}
-
-Also preserve this feedData in the callback: {json.dumps(payload.get('feedData', {}))}"""
-                    
-                    # Use agent to intelligently process the XML mapping
-                    response = agent(user_message)
-                    logger.info("Background XML processing completed successfully")
-                    
-                except Exception as e:
-                    logger.error(f"Background processing error: {str(e)}")
-                    try:
-                        stepfunctions.send_task_failure(
-                            taskToken=task_token,
-                            error='ProcessingError',
-                            cause=str(e)
-                        )
-                    except Exception as callback_error:
-                        logger.error(f"Failed to send failure callback: {str(callback_error)}")
-            
-            thread = threading.Thread(target=background_processing, daemon=False)
+        if callback:
+            thread = threading.Thread(
+                target=run_with_callback, args=(callback, xml_content, provider), daemon=False
+            )
             thread.start()
-            
             logger.info("Background processing started, returning immediately")
             return {"status": "processing", "message": "XML processing started in background"}
-        
+
         # Synchronous processing (no task token)
-        user_message = f"""Please analyze and map the following XML content to the Saga feeds API format:
+        agent = create_agent([get_current_timestamp])
+        response = agent(build_user_message(xml_content, provider, with_callback=False))
 
-<xml_content>
-{xml_content}
-</xml_content>
-
-IMPORTANT: Use "{payload.get('provider', 'ABC')}" as the provider name (extracted from S3 bucket prefix).
-
-Return only the mapped JSON in the exact Saga feeds format."""
-        
-        response = agent(user_message)
-        
         # Try to parse the response as JSON to validate it
         try:
             mapped_data = json.loads(str(response))
-            result = {
-                "result": mapped_data,
-                "status": "success",
-                "agent": "xml-processing-agent"
-            }
         except json.JSONDecodeError:
             # If response isn't JSON, wrap it
-            result = {
-                "result": str(response),
-                "status": "success", 
-                "agent": "xml-processing-agent"
-            }
-        
+            mapped_data = str(response)
+        result = {
+            "result": mapped_data,
+            "status": "success",
+            "agent": "xml-processing-agent"
+        }
+
         logger.info(f"Agent response (no callback): {json.dumps(result)}")
         return result
-        
+
     except Exception as e:
         logger.error(f"Error in XML Processing Agent: {str(e)}")
-        
-        # If we have a task token, send failure callback
-        if task_token:
-            try:
-                stepfunctions.send_task_failure(
-                    taskToken=task_token,
-                    error='AgentError',
-                    cause=str(e)
-                )
-            except Exception as callback_error:
-                logger.error(f"Failed to send failure callback: {str(callback_error)}")
-        
+        if callback:
+            callback.fail('AgentError', str(e))
         return {
             "error": str(e),
             "status": "error",

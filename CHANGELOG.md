@@ -14,6 +14,22 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Fixed
+
+- Saga feed ingestion now completes. The XML processor agent no longer puts
+  the Step Functions task token in the model prompt and no longer asks the
+  model to pass it back to the callback tool. The model did not copy the
+  ~1 KB token exactly, so `SendTaskSuccess` failed with `InvalidToken` and
+  the `InvokeXmlProcessorAgent` state waited out its 300 s timeout. The tool
+  now takes only the mapped JSON and sends it with the real token from the
+  request. If the agent finishes without calling the tool, or raises, the
+  agent sends `SendTaskFailure` (`NoCallback`, `ProcessingError`) with the
+  real token, and each invocation sends exactly one callback. The tool now
+  takes the mapped feed as an object instead of a JSON string: Nova Pro
+  often broke the escaped JSON (with HTML in it) inside a string argument,
+  and the agent then failed `ModelErrorException` ("Model produced invalid
+  sequence as part of ToolUse").
+
 ## [1.1.4] - 2026-12-09
 
 A patch release that makes a story's first rough cut work and run faster.
