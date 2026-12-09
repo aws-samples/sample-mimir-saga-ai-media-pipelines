@@ -6,6 +6,19 @@
  * - Webhooks (item creation → embedding pipeline) in Mimir
  * 
  * On Delete: removes the registered custom actions and webhooks.
+ *
+ * Two callers:
+ * - CloudFormation (CDK custom resource): RequestType + ResourceProperties;
+ *   the result goes to the pre-signed ResponseURL.
+ * - Terraform aws_lambda_invocation (lifecycle_scope = "CRUD"): the properties
+ *   are the top-level input and tf.action is create, update or delete. The
+ *   result is the return value; no ResponseURL is called.
+ *
+ * ActionSuffix (optional, lowercase letters, digits and '-') keeps a second
+ * deployment registered in the same Mimir tenant apart from the first: it is
+ * appended to every custom action externalId ("summarizer-<suffix>") and label
+ * ("Summarize (<suffix>)") and to the embed webhook labels, in register and in
+ * delete. Without it the names are the CDK ones.
  */
 
 const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
@@ -206,7 +219,7 @@ async function mimirRequest(method, path, apiKey, mimirBaseUrl, body = null) {
   return { status: response.status, ok: response.ok, data };
 }
 
-async function registerCustomActions(apiKey, mimirBaseUrl, actionsApiUrl) {
+async function registerCustomActions(apiKey, mimirBaseUrl, actionsApiUrl, suffix = '') {
   const customActions = [
     {
       label: 'Summarize',
@@ -289,7 +302,11 @@ async function registerCustomActions(apiKey, mimirBaseUrl, actionsApiUrl) {
       mdfSchemas: null,
       metadataEnabled: false
     }
-  ];
+  ].map((action) => ({
+    ...action,
+    externalId: suffixId(action.externalId, suffix),
+    label: suffixLabel(action.label, suffix),
+  }));
 
   // Get existing custom actions
   const existing = await mimirRequest('GET', '/config/api/v1/config/customActions', apiKey, mimirBaseUrl);
@@ -333,8 +350,29 @@ async function registerCustomActions(apiKey, mimirBaseUrl, actionsApiUrl) {
 // ---------------------------------------------------------------------------
 const EMBED_WEBHOOK_LABEL = 'Embed Video Content';
 
-function isEmbedWebhookLabel(label) {
-  return label === EMBED_WEBHOOK_LABEL || (typeof label === 'string' && label.startsWith(`${EMBED_WEBHOOK_LABEL} [`));
+const SUFFIX_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/** '' when unset; throws on anything that is not a short lowercase id. */
+function parseActionSuffix(raw) {
+  const value = String(raw ?? '').trim();
+  if (value === '') return '';
+  if (!SUFFIX_PATTERN.test(value)) {
+    throw new Error(`ActionSuffix ${JSON.stringify(value)} must be 1-32 lowercase letters, digits or '-'`);
+  }
+  return value;
+}
+
+const suffixId = (id, suffix) => (suffix ? `${id}-${suffix}` : id);
+const suffixLabel = (label, suffix) => (suffix ? `${label} (${suffix})` : label);
+
+/** Base embed webhook label for a deployment. */
+function embedWebhookLabel(suffix = '') {
+  return suffixLabel(EMBED_WEBHOOK_LABEL, suffix);
+}
+
+function isEmbedWebhookLabel(label, suffix = '') {
+  const base = embedWebhookLabel(suffix);
+  return label === base || (typeof label === 'string' && label.startsWith(`${base} [`));
 }
 
 /**
@@ -352,7 +390,8 @@ function parseEmbeddingsFilter(raw) {
   return { field, values: [...new Set(values)] };
 }
 
-function buildEmbedWebhooks(webhookApiUrl, filter, webhookToken) {
+function buildEmbedWebhooks(webhookApiUrl, filter, webhookToken, suffix = '') {
+  const label = embedWebhookLabel(suffix);
   const contentType = [{ headerField: 'Content-Type', headerValue: 'application/json' }];
   const base = {
     type: 'itemCreation',
@@ -364,11 +403,11 @@ function buildEmbedWebhooks(webhookApiUrl, filter, webhookToken) {
   const videoOnly = { criteria: 'itemTypeEquals', itemType: 'video' };
 
   if (!filter) {
-    return [{ ...base, label: EMBED_WEBHOOK_LABEL, condition: videoOnly }];
+    return [{ ...base, label, condition: videoOnly }];
   }
   return filter.values.map((value) => ({
     ...base,
-    label: `${EMBED_WEBHOOK_LABEL} [${filter.field}=${value}]`,
+    label: `${label} [${filter.field}=${value}]`,
     condition: {
       criteria: 'and',
       conditions: [
@@ -386,14 +425,14 @@ function buildEmbedWebhooks(webhookApiUrl, filter, webhookToken) {
  * duplicates). Deletes run only when every upsert succeeded, so a failed
  * create never leaves the stack with no embed webhook.
  */
-async function registerWebhooks(apiKey, mimirBaseUrl, webhookApiUrl, filter = null, enabled = true, webhookToken = null) {
-  const desired = enabled ? buildEmbedWebhooks(webhookApiUrl, filter, webhookToken) : [];
+async function registerWebhooks(apiKey, mimirBaseUrl, webhookApiUrl, filter = null, enabled = true, webhookToken = null, suffix = '') {
+  const desired = enabled ? buildEmbedWebhooks(webhookApiUrl, filter, webhookToken, suffix) : [];
 
   const existing = await mimirRequest('GET', '/config/api/v1/config/webhooks', apiKey, mimirBaseUrl);
   if (!existing.ok || !Array.isArray(existing.data)) {
     throw new Error(`Could not list Mimir webhooks (status ${existing.status})`);
   }
-  const ours = existing.data.filter((w) => isEmbedWebhookLabel(w.label));
+  const ours = existing.data.filter((w) => isEmbedWebhookLabel(w.label, suffix));
 
   const results = [];
   const keptIds = new Set();
@@ -435,12 +474,15 @@ module.exports.isEmbedWebhookLabel = isEmbedWebhookLabel;
 module.exports.parseEmbeddingsFilter = parseEmbeddingsFilter;
 module.exports.buildEmbedWebhooks = buildEmbedWebhooks;
 module.exports.registerWebhooks = registerWebhooks;
+module.exports.parseActionSuffix = parseActionSuffix;
+module.exports.embedWebhookLabel = embedWebhookLabel;
 
-async function deleteCustomActions(apiKey, mimirBaseUrl) {
+async function deleteCustomActions(apiKey, mimirBaseUrl, suffix = '') {
   const existing = await mimirRequest('GET', '/config/api/v1/config/customActions', apiKey, mimirBaseUrl);
   const existingActions = existing.ok && Array.isArray(existing.data) ? existing.data : [];
 
-  const ourExternalIds = ['summarizer', 'chapterize', 'vertical-reframe', 'reframe-9-16', 'reframe-1-1', 'reframe-4-5', 'reframe-with-graphics', 'reframe-custom'];
+  const ourExternalIds = ['summarizer', 'chapterize', 'vertical-reframe', 'reframe-9-16', 'reframe-1-1', 'reframe-4-5', 'reframe-with-graphics', 'reframe-custom']
+    .map((id) => suffixId(id, suffix));
 
   for (const action of existingActions) {
     if (ourExternalIds.includes(action.externalId)) {
@@ -450,12 +492,12 @@ async function deleteCustomActions(apiKey, mimirBaseUrl) {
   }
 }
 
-async function deleteWebhooks(apiKey, mimirBaseUrl) {
+async function deleteWebhooks(apiKey, mimirBaseUrl, suffix = '') {
   const existing = await mimirRequest('GET', '/config/api/v1/config/webhooks', apiKey, mimirBaseUrl);
   const existingWebhooks = existing.ok && Array.isArray(existing.data) ? existing.data : [];
 
   for (const webhook of existingWebhooks) {
-    if (isEmbedWebhookLabel(webhook.label)) {
+    if (isEmbedWebhookLabel(webhook.label, suffix)) {
       await mimirRequest('DELETE', `/config/api/v1/config/webhooks/${webhook.id}`, apiKey, mimirBaseUrl);
       console.log(`Deleted webhook: ${webhook.label} (id: ${webhook.id})`);
     }
@@ -493,51 +535,78 @@ async function sendResponse(event, context, status, reason, data = {}) {
   });
 }
 
-exports.handler = async (event, context) => {
-  console.log('Event:', JSON.stringify(event, null, 2));
-
-  const props = event.ResourceProperties;
-  const mimirApiKeySecretArn = props.MimirApiKeySecretArn;
+/**
+ * Registers (Create/Update) or removes (Delete) the integrations. Never
+ * throws: an error is logged and returned in `warnings`, so a deploy does not
+ * fail while Mimir is unreachable.
+ */
+async function reconcile(requestType, props) {
   const mimirBaseUrl = props.MimirBaseUrl;
   const actionsApiUrl = props.ActionsApiUrl;
   const webhookApiUrl = props.WebhookApiUrl;
-  const webhookTokenSecretArn = props.WebhookTokenSecretArn;
+  const result = { operation: requestType, CustomActions: [], Webhooks: [], warnings: [] };
 
   try {
-    const apiKey = await getMimirApiKey(mimirApiKeySecretArn);
+    const suffix = parseActionSuffix(props.ActionSuffix);
+    if (!['Create', 'Update', 'Delete'].includes(requestType)) {
+      throw new Error(`Unknown request type ${JSON.stringify(requestType)}`);
+    }
+    const apiKey = await getMimirApiKey(props.MimirApiKeySecretArn);
 
-    if (event.RequestType === 'Create' || event.RequestType === 'Update') {
+    if (requestType === 'Create' || requestType === 'Update') {
       const embeddingsFilter = parseEmbeddingsFilter(props.EmbeddingsFilter);
-      const embeddingsWebhookEnabled = props.EmbeddingsWebhookEnabled !== 'false';
-      console.log(`Registering Mimir integrations (${event.RequestType})...`);
+      const embeddingsWebhookEnabled = String(props.EmbeddingsWebhookEnabled) !== 'false';
+      console.log(`Registering Mimir integrations (${requestType})...`);
       console.log(`  Mimir: ${mimirBaseUrl}`);
       console.log(`  Actions API: ${actionsApiUrl}`);
       console.log(`  Webhook API: ${webhookApiUrl}`);
+      console.log(`  Action suffix: ${suffix || '(none)'}`);
       console.log(`  Embeddings webhook: ${!embeddingsWebhookEnabled ? 'disabled' : embeddingsFilter ? `${embeddingsFilter.field} in ${embeddingsFilter.values.length} value(s)` : 'all video items'}`);
 
       // Same secret read as the Mimir key; the value stays in memory only.
-      const webhookToken = await getMimirApiKey(webhookTokenSecretArn);
+      const webhookToken = await getMimirApiKey(props.WebhookTokenSecretArn);
       if (!webhookToken) throw new Error('Webhook token secret is empty');
 
-      const actionResults = await registerCustomActions(apiKey, mimirBaseUrl, actionsApiUrl);
-      const webhookResults = await registerWebhooks(apiKey, mimirBaseUrl, webhookApiUrl, embeddingsFilter, embeddingsWebhookEnabled, webhookToken);
+      result.CustomActions = await registerCustomActions(apiKey, mimirBaseUrl, actionsApiUrl, suffix);
+      const webhookResults = await registerWebhooks(apiKey, mimirBaseUrl, webhookApiUrl, embeddingsFilter, embeddingsWebhookEnabled, webhookToken, suffix);
       const authHeaderResults = await ensureWebhookTokenOnApiWebhooks(apiKey, mimirBaseUrl, webhookApiUrl, webhookToken);
-
-      await sendResponse(event, context, 'SUCCESS', 'Mimir integrations registered', {
-        CustomActions: JSON.stringify(actionResults),
-        Webhooks: JSON.stringify([...webhookResults, ...authHeaderResults])
-      });
-
-    } else if (event.RequestType === 'Delete') {
+      result.Webhooks = [...webhookResults, ...authHeaderResults];
+    } else {
       console.log('Removing Mimir integrations...');
-      await deleteCustomActions(apiKey, mimirBaseUrl);
-      await deleteWebhooks(apiKey, mimirBaseUrl);
-      await sendResponse(event, context, 'SUCCESS', 'Mimir integrations removed');
+      await deleteCustomActions(apiKey, mimirBaseUrl, suffix);
+      await deleteWebhooks(apiKey, mimirBaseUrl, suffix);
     }
-
   } catch (error) {
     console.error('Error:', error);
-    // Don't fail the stack on registration errors — Mimir might be unreachable
-    await sendResponse(event, context, 'SUCCESS', `Warning: ${error.message}`);
+    result.warnings.push(error.message);
+  }
+  return result;
+}
+
+const TERRAFORM_ACTIONS = { create: 'Create', update: 'Update', delete: 'Delete' };
+
+exports.handler = async (event, context) => {
+  console.log('Event:', JSON.stringify(event, null, 2));
+
+  // Terraform aws_lambda_invocation with lifecycle_scope = "CRUD": the input
+  // is the properties plus tf = { action, prev_input }.
+  if (event && event.tf && typeof event.tf === 'object' && !event.ResponseURL) {
+    const { tf, ...props } = event;
+    const result = await reconcile(TERRAFORM_ACTIONS[tf.action] || String(tf.action), props);
+    return { status: result.warnings.length ? 'warning' : 'ok', ...result };
+  }
+
+  // CloudFormation custom resource. Registration errors still report SUCCESS
+  // (Mimir might be unreachable), with the error as the reason.
+  const result = await reconcile(event.RequestType, event.ResourceProperties || {});
+  if (result.warnings.length) {
+    await sendResponse(event, context, 'SUCCESS', `Warning: ${result.warnings.join('; ')}`);
+  } else if (event.RequestType === 'Delete') {
+    await sendResponse(event, context, 'SUCCESS', 'Mimir integrations removed');
+  } else {
+    await sendResponse(event, context, 'SUCCESS', 'Mimir integrations registered', {
+      CustomActions: JSON.stringify(result.CustomActions),
+      Webhooks: JSON.stringify(result.Webhooks)
+    });
   }
 };

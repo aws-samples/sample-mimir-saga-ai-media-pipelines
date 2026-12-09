@@ -1,0 +1,848 @@
+{
+  "StartAt": "RCGetMimirDetails",
+  "States": {
+    "RCGetMimirDetails": {
+      "Next": "RCClassifyCategory",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "MimirItemNotReady"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 4,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "RCMimirDetailsFailed"
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$",
+      "ResultSelector": {
+        "mimirDetails.$": "$.Payload.mimirDetails",
+        "proxyUrl.$": "$.Payload.proxyUrl",
+        "sourceVideoUri.$": "$.Payload.sourceVideoUri"
+      },
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${MimirDetailsHandlerArn}",
+        "Payload": {
+          "id.$": "$$.Execution.Input.itemId",
+          "itemType": "video",
+          "metadata": {},
+          "requireRendition": true
+        }
+      }
+    },
+    "RCClassifyCategory": {
+      "Next": "RCStartRekognition",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "RCClassifyFailed"
+        }
+      ],
+      "Type": "Task",
+      "OutputPath": "$",
+      "ResultPath": "$.classification",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ClassifyCategoryHandlerArn}",
+        "Payload": {
+          "itemId.$": "$$.Execution.Input.itemId",
+          "title.$": "$.mimirDetails.title",
+          "description.$": "$$.Execution.Input.description",
+          "transcript.$": "$$.Execution.Input.transcript",
+          "mimirDetails.$": "$.mimirDetails"
+        }
+      }
+    },
+    "RCStartRekognition": {
+      "Next": "RCWaitForRekognition",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.rekognitionStart",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ReframeCustomCmafHandlerArn}",
+        "Payload": {
+          "action": "start-rekognition",
+          "itemId.$": "$$.Execution.Input.itemId",
+          "sourceVideoUri.$": "$.sourceVideoUri",
+          "executionTimestamp.$": "$$.Execution.Input.executionTimestamp"
+        }
+      }
+    },
+    "RCWaitForRekognition": {
+      "Type": "Wait",
+      "Seconds": 30,
+      "Next": "RCPollRekognition"
+    },
+    "RCPollRekognition": {
+      "Next": "RCCheckRekognitionStatus",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.rekognitionResult",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ReframeCustomCmafHandlerArn}",
+        "Payload": {
+          "action": "poll-rekognition",
+          "jobId.$": "$.rekognitionStart.Payload.jobId"
+        }
+      }
+    },
+    "RCCheckRekognitionStatus": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.rekognitionResult.Payload.status",
+          "StringEquals": "SUCCEEDED",
+          "Next": "RCPrepareScenes"
+        },
+        {
+          "Variable": "$.rekognitionResult.Payload.status",
+          "StringEquals": "FAILED",
+          "Next": "RCUseSingleScene"
+        }
+      ],
+      "Default": "RCWaitForRekognition"
+    },
+    "RCPrepareScenes": {
+      "Next": "RCExtractScenes",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.scenesResult",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ReframeCustomCmafHandlerArn}",
+        "Payload": {
+          "action": "prepare-scenes",
+          "rekognitionSegments.$": "$.rekognitionResult.Payload.segments",
+          "sourceVideoUri.$": "$.rekognitionStart.Payload.stagedVideoUri"
+        }
+      }
+    },
+    "RCExtractScenes": {
+      "Type": "Pass",
+      "Parameters": {
+        "mimirDetails.$": "$.mimirDetails",
+        "sourceVideoUri.$": "$.rekognitionStart.Payload.stagedVideoUri",
+        "classification.$": "$.classification",
+        "rekognitionStart.$": "$.rekognitionStart",
+        "scenes.$": "$.scenesResult.Payload.scenes"
+      },
+      "Next": "RCParallelCmafAndOverlay"
+    },
+    "RCParallelCmafAndOverlay": {
+      "Type": "Parallel",
+      "Next": "RCMergeParallelResults",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "RCCmafFailed"
+        }
+      ],
+      "Branches": [
+        {
+          "StartAt": "RCConvertToCmaf",
+          "States": {
+            "RCConvertToCmaf": {
+              "End": true,
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Lambda.ClientExecutionTimeoutException",
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException"
+                  ],
+                  "IntervalSeconds": 2,
+                  "MaxAttempts": 6,
+                  "BackoffRate": 2
+                }
+              ],
+              "Type": "Task",
+              "ResultPath": "$.cmafResult",
+              "Resource": "arn:${Partition}:states:::lambda:invoke",
+              "Parameters": {
+                "FunctionName": "${ReframeCustomCmafHandlerArn}",
+                "Payload": {
+                  "action": "convert",
+                  "itemId.$": "$$.Execution.Input.itemId",
+                  "sourceVideoUri.$": "$.rekognitionStart.Payload.stagedVideoUri",
+                  "executionTimestamp.$": "$$.Execution.Input.executionTimestamp"
+                }
+              }
+            }
+          }
+        },
+        {
+          "StartAt": "RCRenderOverlay",
+          "States": {
+            "RCRenderOverlay": {
+              "End": true,
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Lambda.ClientExecutionTimeoutException",
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException"
+                  ],
+                  "IntervalSeconds": 2,
+                  "MaxAttempts": 6,
+                  "BackoffRate": 2
+                }
+              ],
+              "Type": "Task",
+              "ResultPath": "$.overlayResult",
+              "Resource": "arn:${Partition}:states:::lambda:invoke",
+              "Parameters": {
+                "FunctionName": "${GraphicsOverlayHandlerArn}",
+                "Payload": {
+                  "templateBucket": "${LottieTemplatesBucketName}",
+                  "templateKey": "templates/${GraphicsTemplatePrefix}-1080x1920-9x16.json",
+                  "outputBucket": "${ReframedVideoBucketName}",
+                  "itemId.$": "$$.Execution.Input.itemId",
+                  "baseFilename.$": "$$.Execution.Input.baseFilename",
+                  "aspectRatio": "9:16",
+                  "category.$": "$.classification.Payload.category",
+                  "line1.$": "$.classification.Payload.line1",
+                  "line2.$": "$.classification.Payload.line2",
+                  "line3.$": "$.classification.Payload.line3",
+                  "location.$": "$.classification.Payload.location",
+                  "headline.$": "$.classification.Payload.headline",
+                  "maxFrames": 450
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RCUseSingleScene": {
+      "Type": "Pass",
+      "Parameters": {
+        "scenes": [
+          {
+            "sceneIndex": 0,
+            "startMs": 0,
+            "endMs": 999999999
+          }
+        ],
+        "sourceVideoUri.$": "$.rekognitionStart.Payload.stagedVideoUri",
+        "mimirDetails.$": "$.mimirDetails",
+        "classification.$": "$.classification"
+      },
+      "Next": "RCParallelCmafAndOverlay"
+    },
+    "RCMergeParallelResults": {
+      "Type": "Pass",
+      "Parameters": {
+        "mimirDetails.$": "$[0].mimirDetails",
+        "sourceVideoUri.$": "$[0].sourceVideoUri",
+        "classification.$": "$[0].classification",
+        "rekognitionStart.$": "$[0].rekognitionStart",
+        "scenes.$": "$[0].scenes",
+        "cmafResult.$": "$[0].cmafResult.Payload",
+        "overlayResult.$": "$[1].overlayResult.Payload"
+      },
+      "Next": "RCCheckCmafStatus"
+    },
+    "RCCheckCmafStatus": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.cmafResult.status",
+          "StringEquals": "success",
+          "Next": "RCEiFeedManagement"
+        }
+      ],
+      "Default": "RCCmafFailed"
+    },
+    "RCCmafFailed": {
+      "Type": "Pass",
+      "Parameters": {
+        "fallbackReason": "CMAF/overlay step failed",
+        "error.$": "$.error"
+      },
+      "Next": "RCEmitFallbackMetric"
+    },
+    "RCEmitFallbackMetric": {
+      "Next": "RCInvokeFallback",
+      "Type": "Task",
+      "ResultPath": null,
+      "Resource": "arn:${Partition}:states:::aws-sdk:cloudwatch:putMetricData",
+      "Parameters": {
+        "Namespace": "FonnCustomActions",
+        "MetricData": [
+          {
+            "MetricName": "ReframeCustomFallbackCount",
+            "Value": 1,
+            "Unit": "Count",
+            "Dimensions": [
+              {
+                "Name": "ItemId",
+                "Value.$": "$$.Execution.Input.itemId"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "RCEiFailed": {
+      "Type": "Pass",
+      "Parameters": {
+        "fallbackReason": "EI feed operation failed",
+        "error.$": "$.error"
+      },
+      "Next": "RCEmitFallbackMetric"
+    },
+    "RCEiFeedManagement": {
+      "Next": "RCAnalyseScenes",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "RCEiFailed"
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.eiResult",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ReframeCustomEiHandlerArn}",
+        "Payload": {
+          "itemId.$": "$$.Execution.Input.itemId",
+          "executionTimestamp.$": "$$.Execution.Input.executionTimestamp",
+          "initSegmentKey.$": "$.cmafResult.initSegmentKey",
+          "audioInitSegmentKey.$": "$.cmafResult.audioInitSegmentKey",
+          "segmentKeys.$": "$.cmafResult.segmentKeys",
+          "audioSegmentKeys.$": "$.cmafResult.audioSegmentKeys",
+          "videoFrameRateNum.$": "$.cmafResult.videoFrameRateNum",
+          "videoFrameRateDen.$": "$.cmafResult.videoFrameRateDen",
+          "scenes.$": "$.scenes"
+        }
+      }
+    },
+    "RCAnalyseScenes": {
+      "Type": "Map",
+      "ResultPath": "$.sceneAnalysisResults",
+      "Next": "RCEncodeScenes",
+      "ItemsPath": "$.eiResult.Payload.sceneCoordinates",
+      "ItemSelector": {
+        "sceneIndex.$": "$$.Map.Item.Value.sceneIndex",
+        "startMs.$": "$$.Map.Item.Value.startMs",
+        "endMs.$": "$$.Map.Item.Value.endMs",
+        "xyCoordinates.$": "$$.Map.Item.Value.xyCoordinates",
+        "sourceVideoUri.$": "$.sourceVideoUri"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "RCAnalyseScene",
+        "States": {
+          "RCAnalyseScene": {
+            "End": true,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${ReframeCustomSceneAnalysisHandlerArn}",
+              "Payload": {
+                "itemId.$": "$$.Execution.Input.itemId",
+                "sceneIndex.$": "$.sceneIndex",
+                "startMs.$": "$.startMs",
+                "endMs.$": "$.endMs",
+                "sourceVideoUri.$": "$.sourceVideoUri",
+                "executionTimestamp.$": "$$.Execution.Input.executionTimestamp",
+                "xyCoordinates.$": "$.xyCoordinates",
+                "varianceThreshold.$": "$$.Execution.Input.varianceThreshold"
+              }
+            }
+          }
+        }
+      },
+      "MaxConcurrency": 5
+    },
+    "RCEncodeScenes": {
+      "Type": "Map",
+      "ResultPath": "$.sceneEncodeResults",
+      "Next": "RCBuildStitchInput",
+      "ItemsPath": "$.sceneAnalysisResults",
+      "ItemSelector": {
+        "sceneIndex.$": "$$.Map.Item.Value.sceneIndex",
+        "startMs.$": "$$.Map.Item.Value.startMs",
+        "endMs.$": "$$.Map.Item.Value.endMs",
+        "decision.$": "$$.Map.Item.Value.decision",
+        "representativeX.$": "$$.Map.Item.Value.representativeX",
+        "representativeY.$": "$$.Map.Item.Value.representativeY",
+        "sourceVideoUri.$": "$$.Map.Item.Value.sourceVideoUri",
+        "sourceWidth.$": "$.cmafResult.sourceWidth",
+        "sourceHeight.$": "$.cmafResult.sourceHeight",
+        "sourceRotation.$": "$.cmafResult.sourceRotation",
+        "overlayS3Uri.$": "$.overlayResult.overlayS3Uri"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "RCChooseEncodeMethod",
+        "States": {
+          "RCChooseEncodeMethod": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.decision",
+                "StringEquals": "TILE",
+                "Next": "RCStartTileEncode"
+              }
+            ],
+            "Default": "RCStartSceneEncode"
+          },
+          "RCStartSceneEncode": {
+            "Next": "RCWaitForSceneEncode",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.encodeJob",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${ReframeCustomMediaConvertHandlerArn}",
+              "Payload": {
+                "action": "start",
+                "itemId.$": "$$.Execution.Input.itemId",
+                "sceneIndex.$": "$.sceneIndex",
+                "startMs.$": "$.startMs",
+                "endMs.$": "$.endMs",
+                "decision.$": "$.decision",
+                "representativeX.$": "$.representativeX",
+                "representativeY.$": "$.representativeY",
+                "sourceVideoUri.$": "$.sourceVideoUri",
+                "sourceWidth.$": "$.sourceWidth",
+                "sourceHeight.$": "$.sourceHeight",
+                "sourceRotation.$": "$.sourceRotation",
+                "overlayS3Uri.$": "$.overlayS3Uri",
+                "outputBucket": "${ReframedVideoBucketName}",
+                "baseFilename.$": "$$.Execution.Input.baseFilename",
+                "executionTimestamp.$": "$$.Execution.Input.executionTimestamp"
+              }
+            }
+          },
+          "RCWaitForSceneEncode": {
+            "Type": "Wait",
+            "Seconds": 30,
+            "Next": "RCPollSceneEncode"
+          },
+          "RCPollSceneEncode": {
+            "Next": "RCCheckSceneEncodeStatus",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.encodePoll",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${ReframeCustomMediaConvertHandlerArn}",
+              "Payload": {
+                "action": "poll",
+                "jobId.$": "$.encodeJob.Payload.jobId",
+                "sceneIndex.$": "$.sceneIndex",
+                "expectedOutputUri.$": "$.encodeJob.Payload.expectedOutputUri"
+              }
+            }
+          },
+          "RCCheckSceneEncodeStatus": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.encodePoll.Payload.status",
+                "StringEquals": "COMPLETE",
+                "Next": "RCSceneEncodeComplete"
+              },
+              {
+                "Or": [
+                  {
+                    "Variable": "$.encodePoll.Payload.status",
+                    "StringEquals": "ERROR"
+                  },
+                  {
+                    "Variable": "$.encodePoll.Payload.status",
+                    "StringEquals": "CANCELED"
+                  }
+                ],
+                "Next": "RCSceneEncodeFailed"
+              }
+            ],
+            "Default": "RCWaitForSceneEncode"
+          },
+          "RCSceneEncodeComplete": {
+            "Type": "Pass",
+            "End": true
+          },
+          "RCSceneEncodeFailed": {
+            "Type": "Fail",
+            "Error": "ReframeCustom.SceneEncodeFailed",
+            "CausePath": "States.Format('Scene {} encode failed (MediaConvert job {}, status {}): {}', $.sceneIndex, $.encodePoll.Payload.jobId, $.encodePoll.Payload.status, $.encodePoll.Payload.errorMessage)"
+          },
+          "RCStartTileEncode": {
+            "Next": "RCTileEncodeComplete",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "TimeoutSeconds": 600,
+            "ResultPath": "$.encodePoll",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${ReframeCustomTileHandlerArn}",
+              "Payload": {
+                "action": "start",
+                "itemId.$": "$$.Execution.Input.itemId",
+                "sceneIndex.$": "$.sceneIndex",
+                "startMs.$": "$.startMs",
+                "endMs.$": "$.endMs",
+                "representativeX.$": "$.representativeX",
+                "representativeY.$": "$.representativeY",
+                "sourceVideoUri.$": "$.sourceVideoUri",
+                "sourceWidth.$": "$.sourceWidth",
+                "sourceHeight.$": "$.sourceHeight",
+                "executionTimestamp.$": "$$.Execution.Input.executionTimestamp"
+              }
+            }
+          },
+          "RCTileEncodeComplete": {
+            "Type": "Pass",
+            "End": true
+          }
+        }
+      },
+      "MaxConcurrency": 5
+    },
+    "RCBuildStitchInput": {
+      "Type": "Pass",
+      "Parameters": {
+        "mimirDetails.$": "$.mimirDetails",
+        "sourceVideoUri.$": "$.sourceVideoUri",
+        "classification.$": "$.classification",
+        "overlayResult.$": "$.overlayResult",
+        "eiResult.$": "$.eiResult",
+        "sceneEncodeResults.$": "$.sceneEncodeResults",
+        "sceneOutputUris.$": "$.sceneEncodeResults[*].encodePoll.Payload.outputUri"
+      },
+      "Next": "RCStartStitch"
+    },
+    "RCStartStitch": {
+      "Next": "RCWaitForStitch",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.stitchJob",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ReframeCustomStitchHandlerArn}",
+        "Payload": {
+          "action": "start",
+          "itemId.$": "$$.Execution.Input.itemId",
+          "baseFilename.$": "$$.Execution.Input.baseFilename",
+          "sceneOutputUris.$": "$.sceneOutputUris",
+          "outputBucket": "${ReframedVideoBucketName}",
+          "executionTimestamp.$": "$$.Execution.Input.executionTimestamp"
+        }
+      }
+    },
+    "RCWaitForStitch": {
+      "Type": "Wait",
+      "Seconds": 30,
+      "Next": "RCPollStitch"
+    },
+    "RCPollStitch": {
+      "Next": "RCCheckStitchStatus",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.stitchPoll",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ReframeCustomStitchHandlerArn}",
+        "Payload": {
+          "action": "poll",
+          "jobId.$": "$.stitchJob.Payload.jobId",
+          "expectedOutputUri.$": "$.stitchJob.Payload.expectedOutputUri"
+        }
+      }
+    },
+    "RCCheckStitchStatus": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.stitchPoll.Payload.status",
+          "StringEquals": "COMPLETE",
+          "Next": "RCStitchComplete"
+        },
+        {
+          "Or": [
+            {
+              "Variable": "$.stitchPoll.Payload.status",
+              "StringEquals": "ERROR"
+            },
+            {
+              "Variable": "$.stitchPoll.Payload.status",
+              "StringEquals": "CANCELED"
+            }
+          ],
+          "Next": "RCStitchFailed"
+        }
+      ],
+      "Default": "RCWaitForStitch"
+    },
+    "RCStitchComplete": {
+      "Type": "Pass",
+      "Next": "RCUploadToMimir"
+    },
+    "RCUploadToMimir": {
+      "End": true,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "RCUploadFailed"
+        }
+      ],
+      "Type": "Task",
+      "OutputPath": "$.Payload",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${VerticalReframeHandlerArn}",
+        "Payload": {
+          "action": "upload",
+          "itemId.$": "$$.Execution.Input.itemId",
+          "storyId.$": "$$.Execution.Input.storyId",
+          "title.$": "$$.Execution.Input.title",
+          "outputUri.$": "$.stitchPoll.Payload.outputUri",
+          "aspectRatio": "9:16"
+        }
+      }
+    },
+    "RCUploadFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "ReframeCustom.UploadFailed",
+      "Cause": "{% 'Upload to Mimir failed (' & ($states.input.error.Error ? $states.input.error.Error : 'unknown error') & ')' & ($states.input.error.Cause ? ': ' & $states.input.error.Cause : '') %}"
+    },
+    "RCStitchFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "ReframeCustom.StitchFailed",
+      "Cause": "{% 'Stitch failed (job ' & $states.input.stitchJob.Payload.jobId & ', status ' & $states.input.stitchPoll.Payload.status & ')' & ($states.input.stitchPoll.Payload.errorMessage ? ': ' & $states.input.stitchPoll.Payload.errorMessage : '') %}"
+    },
+    "RCInvokeFallback": {
+      "End": true,
+      "Type": "Task",
+      "ResultPath": "$.fallbackResult",
+      "Resource": "arn:${Partition}:states:::states:startExecution.sync:2",
+      "Parameters": {
+        "Input": {
+          "itemId.$": "$$.Execution.Input.itemId",
+          "storyId.$": "$$.Execution.Input.storyId",
+          "itemDetails.$": "$$.Execution.Input.itemDetails",
+          "baseFilename.$": "$$.Execution.Input.baseFilename",
+          "title.$": "$$.Execution.Input.title",
+          "description.$": "$$.Execution.Input.description",
+          "transcript.$": "$$.Execution.Input.transcript",
+          "lottieTemplates.$": "$$.Execution.Input.lottieTemplates",
+          "aspectRatios.$": "$$.Execution.Input.aspectRatios",
+          "userId.$": "$$.Execution.Input.userId",
+          "userEmail.$": "$$.Execution.Input.userEmail",
+          "userMetadata": {
+            "burnCaptions": false
+          }
+        },
+        "StateMachineArn": "${ReframeWithGraphicsStateMachineArn}"
+      }
+    },
+    "RCClassifyFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "ReframeCustom.ClassifyFailed",
+      "Cause": "{% 'Classify category failed (' & ($states.input.error.Error ? $states.input.error.Error : 'unknown error') & ')' & ($states.input.error.Cause ? ': ' & $states.input.error.Cause : '') %}"
+    },
+    "RCMimirDetailsFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "ReframeCustom.MimirDetailsFailed",
+      "Cause": "{% 'Get Mimir details failed (' & ($states.input.error.Error ? $states.input.error.Error : 'unknown error') & ')' & ($states.input.error.Cause ? ': ' & $states.input.error.Cause : '') %}"
+    }
+  },
+  "TimeoutSeconds": 7200
+}

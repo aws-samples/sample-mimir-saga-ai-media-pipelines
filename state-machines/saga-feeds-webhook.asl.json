@@ -1,0 +1,75 @@
+{
+  "StartAt": "ExtractFilenameFromUrl",
+  "States": {
+    "ExtractFilenameFromUrl": {
+      "Type": "Pass",
+      "QueryLanguage": "JSONata",
+      "Output": {
+        "titleExtraction": {
+          "originalTitle": "{% $states.input.item.metadata.formData.title %}",
+          "extractedTitle": "{% $match($states.input.item.metadata.formData.title, /filename%3D([^&]+)\\.mp4/).groups[0] %}"
+        },
+        "item": "{% $states.input.item %}"
+      },
+      "Next": "CheckSagaFeedItem"
+    },
+    "CheckSagaFeedItem": {
+      "Next": "IsSagaFeedItem",
+      "Type": "Task",
+      "ResultPath": "$.sagaLookup",
+      "Resource": "arn:${Partition}:states:::dynamodb:getItem",
+      "Parameters": {
+        "Key": {
+          "title": {
+            "S.$": "$.titleExtraction.extractedTitle"
+          }
+        },
+        "TableName": "${SagaFeedItemsTableName}",
+        "ConsistentRead": false
+      }
+    },
+    "IsSagaFeedItem": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.sagaLookup.Item",
+          "IsPresent": true,
+          "Next": "ProcessSagaFeedItem"
+        }
+      ],
+      "Default": "SkipProcessing"
+    },
+    "SkipProcessing": {
+      "Type": "Pass",
+      "QueryLanguage": "JSONata",
+      "Output": {
+        "message": "Not a Saga feed item, skipped",
+        "processed": false
+      },
+      "End": true
+    },
+    "ProcessSagaFeedItem": {
+      "End": true,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Type": "Task",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ItemCreateWebhookHandlerArn}",
+        "Payload.$": "$"
+      }
+    }
+  },
+  "TimeoutSeconds": 30
+}

@@ -1,0 +1,205 @@
+{
+  "StartAt": "StoreVariablesReframe",
+  "States": {
+    "StoreVariablesReframe": {
+      "Type": "Pass",
+      "Parameters": {
+        "items.$": "$.items",
+        "actionType.$": "$.actionType"
+      },
+      "Next": "ProcessItemsReframe"
+    },
+    "ProcessItemsReframe": {
+      "Type": "Map",
+      "End": true,
+      "ItemsPath": "$.items",
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "CheckItemTypeReframe",
+        "States": {
+          "CheckItemTypeReframe": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.itemType",
+                "StringEquals": "video",
+                "Next": "GetMimirDetailsReframe"
+              }
+            ],
+            "Default": "SkipItemReframe"
+          },
+          "SkipItemReframe": {
+            "Type": "Pass",
+            "Result": {
+              "status": "skipped",
+              "reason": "Not a video item"
+            },
+            "End": true
+          },
+          "GetMimirDetailsReframe": {
+            "Next": "StartVerticalReframe",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirDetailsHandlerArn}",
+              "Payload": {
+                "id.$": "$.id",
+                "itemType.$": "$.itemType",
+                "metadata.$": "$.metadata"
+              }
+            }
+          },
+          "StartVerticalReframe": {
+            "Next": "CheckStartResult",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${VerticalReframeHandlerArn}",
+              "Payload": {
+                "action": "start",
+                "itemDetails.$": "$",
+                "aspectRatio.$": "$$.Execution.Input.aspectRatio"
+              }
+            }
+          },
+          "CheckStartResult": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.jobId",
+                "IsPresent": true,
+                "Next": "WaitForReframe"
+              }
+            ],
+            "Default": "ReframeFailed"
+          },
+          "ReframeFailed": {
+            "Type": "Pass",
+            "Result": {
+              "status": "failed",
+              "reason": "MediaConvert job failed"
+            },
+            "End": true
+          },
+          "CheckReframeStatus": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.status",
+                "StringEquals": "COMPLETE",
+                "Next": "UploadReframeResult"
+              },
+              {
+                "Variable": "$.status",
+                "StringEquals": "ERROR",
+                "Next": "ReframeFailed"
+              },
+              {
+                "Variable": "$.status",
+                "StringEquals": "error",
+                "Next": "ReframeFailed"
+              }
+            ],
+            "Default": "WaitForReframe"
+          },
+          "PollVerticalReframe": {
+            "Next": "CheckReframeStatus",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${VerticalReframeHandlerArn}",
+              "Payload": {
+                "action": "poll",
+                "jobId.$": "$.jobId",
+                "id.$": "$.id",
+                "title.$": "$.title",
+                "outputUri.$": "$.outputUri",
+                "aspectRatio.$": "$.aspectRatio"
+              }
+            }
+          },
+          "WaitForReframe": {
+            "Type": "Wait",
+            "Seconds": 30,
+            "Next": "PollVerticalReframe"
+          },
+          "UploadReframeResult": {
+            "End": true,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${VerticalReframeHandlerArn}",
+              "Payload": {
+                "action": "upload",
+                "itemId.$": "$.id",
+                "title.$": "$.title",
+                "outputUri.$": "$.outputUri",
+                "aspectRatio.$": "$.aspectRatio"
+              }
+            }
+          }
+        }
+      },
+      "MaxConcurrency": 2
+    }
+  },
+  "TimeoutSeconds": 3600
+}

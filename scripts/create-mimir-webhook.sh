@@ -6,6 +6,10 @@
 
 set -e
 
+# Parameter Store root. Empty for a CDK deployment; set it when the stack was
+# deployed under a prefix (e.g. SSM_PREFIX=/MimirSagaAI for the Terraform module).
+SSM_PREFIX="${SSM_PREFIX:-}"
+
 PARAMS_FILE="./parameters.json"
 if [ ! -f "$PARAMS_FILE" ]; then
     echo "Error: parameters.json not found. Run from project root."
@@ -18,7 +22,7 @@ echo ""
 
 # Fetch webhook API base URL from Parameter Store
 echo "Fetching webhook API URL from Parameter Store..."
-BASE_URL=$(aws ssm get-parameter --name "/infrastructure/webhook-api-base-url" --query "Parameter.Value" --output text 2>/dev/null) || true
+BASE_URL=$(aws ssm get-parameter --name "${SSM_PREFIX}/infrastructure/webhook-api-base-url" --query "Parameter.Value" --output text 2>/dev/null) || true
 
 if [ -z "$BASE_URL" ] || [ "$BASE_URL" = "None" ]; then
     echo "Could not fetch from Parameter Store."
@@ -135,9 +139,9 @@ fi
 # The webhook API rejects requests without the x-mimir-webhook-token header.
 # Read the token from Secrets Manager. It is passed to curl on stdin, never
 # printed or put on a command line.
-TOKEN_SECRET_ARN=$(aws ssm get-parameter --name "/infrastructure/webhook-token-secret-arn" --query "Parameter.Value" --output text 2>/dev/null) || true
+TOKEN_SECRET_ARN=$(aws ssm get-parameter --name "${SSM_PREFIX}/infrastructure/webhook-token-secret-arn" --query "Parameter.Value" --output text 2>/dev/null) || true
 if [ -z "$TOKEN_SECRET_ARN" ] || [ "$TOKEN_SECRET_ARN" = "None" ]; then
-    echo "Error: could not read /infrastructure/webhook-token-secret-arn from Parameter Store."
+    echo "Error: could not read ${SSM_PREFIX}/infrastructure/webhook-token-secret-arn from Parameter Store."
     echo "Deploy the stack first (each deploy also adds the header to existing webhooks)."
     exit 1
 fi

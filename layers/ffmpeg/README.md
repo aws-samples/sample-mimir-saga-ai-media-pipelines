@@ -4,15 +4,18 @@ Static FFmpeg build for use in Lambda functions that need FFmpeg/FFprobe.
 
 ## Setup
 
-Download the static build and place binaries in `bin/`:
+`deploy.sh` does this for you. To do it by hand, run from the repo root:
 
 ```bash
-wget https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
-tar -xf ffmpeg-release-amd64-static.tar.xz
-cp ffmpeg-*-amd64-static/ffmpeg layers/ffmpeg/bin/
-cp ffmpeg-*-amd64-static/ffprobe layers/ffmpeg/bin/
-chmod +x layers/ffmpeg/bin/ffmpeg layers/ffmpeg/bin/ffprobe
+./scripts/fetch-ffmpeg.sh layers/ffmpeg/bin
 ```
+
+The script downloads the pinned FFmpeg static release (version and SHA-256 at
+the top of `scripts/fetch-ffmpeg.sh`), refuses any file whose SHA-256 does not
+match, and installs `ffmpeg` and `ffprobe` into `bin/`. To move the pin, set
+`FFMPEG_VERSION` and `FFMPEG_SHA256` (or `FFMPEG_URL` + `FFMPEG_SHA256`, or a
+local `FFMPEG_TARBALL`), and update the same values in
+`lambda/graphics-overlay-handler/Dockerfile`.
 
 ## Usage in Lambda
 

@@ -1,0 +1,146 @@
+{
+  "StartAt": "StoreVariablesChapterize",
+  "States": {
+    "StoreVariablesChapterize": {
+      "Type": "Pass",
+      "Parameters": {
+        "items.$": "$.items",
+        "actionData.$": "$.actionData",
+        "userId.$": "$.userId",
+        "userEmail.$": "$.userEmail",
+        "actionType.$": "$.actionType"
+      },
+      "Next": "ProcessItemsChapterize"
+    },
+    "ProcessItemsChapterize": {
+      "Type": "Map",
+      "End": true,
+      "ItemsPath": "$.items",
+      "ItemSelector": {
+        "item.$": "$$.Map.Item.Value"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "CheckItemTypeChapterize",
+        "States": {
+          "CheckItemTypeChapterize": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.item.itemType",
+                "StringEquals": "video",
+                "Next": "GetMimirDetailsChapterize"
+              }
+            ],
+            "Default": "SkipItemChapterize"
+          },
+          "SkipItemChapterize": {
+            "Type": "Pass",
+            "Result": {
+              "status": "skipped",
+              "reason": "Not a video item"
+            },
+            "End": true
+          },
+          "GetMimirDetailsChapterize": {
+            "Next": "ChapterizeContent",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirDetailsHandlerArn}",
+              "Payload": {
+                "id.$": "$.item.id",
+                "itemType.$": "$.item.itemType",
+                "metadata.$": "$.item.metadata"
+              }
+            }
+          },
+          "ChapterizeContent": {
+            "Next": "UpdateMimirWithChapters",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "ChapterizeFailed"
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.chapterizeResult",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${ChapterizeHandlerArn}",
+              "Payload": {
+                "itemDetails.$": "$"
+              }
+            }
+          },
+          "UpdateMimirWithChapters": {
+            "End": true,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirLoggingHandlerArn}",
+              "Payload": {
+                "itemId.$": "$.chapterizeResult.Payload.id",
+                "chapters.$": "$.chapterizeResult.Payload.chapters"
+              }
+            }
+          },
+          "ChapterizeFailed": {
+            "Type": "Pass",
+            "Result": {
+              "status": "failed",
+              "reason": "Chapterization failed"
+            },
+            "End": true
+          }
+        }
+      },
+      "MaxConcurrency": 3
+    }
+  },
+  "TimeoutSeconds": 900
+}

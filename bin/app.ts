@@ -99,12 +99,20 @@ const infrastructureStack = new InfrastructureStack(app, `${naming.acronym}-Core
 });
 infrastructureStack.addDependency(observabilityStack);
 
-const sagaFeedsStack = new SagaFeedsStack(app, `${naming.acronym}-SagaFeedsStack`, {
-  productName: naming.displayName,
-  acronym: naming.acronym,
-});
-sagaFeedsStack.addDependency(observabilityStack);
-sagaFeedsStack.addDependency(infrastructureStack);
+// 'false' = deploy without the Saga wire feeds (SagaFeedsStack, the feed-items
+// table, the feeds webhook workflow and the xml-processor agent), for accounts
+// that run feeds separately. Read the same way in the stacks.
+const enableSagaFeeds = String(app.node.tryGetContext('enableSagaFeeds') ?? 'true') !== 'false';
+
+let sagaFeedsStack: SagaFeedsStack | undefined;
+if (enableSagaFeeds) {
+  sagaFeedsStack = new SagaFeedsStack(app, `${naming.acronym}-SagaFeedsStack`, {
+    productName: naming.displayName,
+    acronym: naming.acronym,
+  });
+  sagaFeedsStack.addDependency(observabilityStack);
+  sagaFeedsStack.addDependency(infrastructureStack);
+}
 
 // Deploy MCP Gateway after AgentCore (needs the mimir-mcp-server runtime ARN)
 const mcpGatewayStack = new McpGatewayStack(app, `${naming.acronym}-McpGatewayStack`, {});
@@ -130,7 +138,7 @@ const commonSuppressions = [
 ];
 
 // Apply common IAM suppressions to all stacks
-for (const stack of [observabilityStack, agentCoreStack, infrastructureStack, sagaFeedsStack, mcpGatewayStack]) {
+for (const stack of [observabilityStack, agentCoreStack, infrastructureStack, mcpGatewayStack, ...(sagaFeedsStack ? [sagaFeedsStack] : [])]) {
   NagSuppressions.addStackSuppressions(stack, commonSuppressions);
 }
 
@@ -199,7 +207,7 @@ NagSuppressions.addStackSuppressions(observabilityStack, [
 ]);
 
 // Saga Feeds stack specific suppressions
-NagSuppressions.addStackSuppressions(sagaFeedsStack, [
+if (sagaFeedsStack) NagSuppressions.addStackSuppressions(sagaFeedsStack, [
   {
     id: 'AwsSolutions-SMG4',
     reason: 'Secrets contain third-party API keys (Mimir, Saga) that cannot be auto-rotated by AWS — rotation requires coordination with the external service provider.',

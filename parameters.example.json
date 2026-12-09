@@ -60,6 +60,11 @@
     "Description": "When 'true', the deploy registers the Mimir 'Embed Video Content' webhook so new video items are embedded automatically. Set to 'false' to register no embeddings webhook (an existing one is removed on deploy)."
   },
   {
+    "ParameterKey": "EnableSagaFeeds",
+    "ParameterValue": "true",
+    "Description": "When 'true', the deploy includes the Saga wire feeds: SagaFeedsStack (feed source and processed buckets, ingestion workflow, xml-processor agent), the feed-items table and the Mimir item-create / item-change feed webhooks. Set to 'false' when feeds run elsewhere. Switching an existing deployment to 'false' does not delete SagaFeedsStack (delete it in CloudFormation) and keeps the feed-items table (RETAIN)."
+  },
+  {
     "ParameterKey": "EmbeddingsFilterField",
     "ParameterValue": "",
     "Description": "Optional. Mimir metadata fieldId (from the metadata form definition, not the UI label), e.g. 'Station', that decides which video items get embeddings. The Mimir webhook condition uses this id. Leave blank, together with EmbeddingsFilterValues, to embed every video item. Set both or neither."

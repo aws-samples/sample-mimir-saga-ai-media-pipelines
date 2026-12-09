@@ -72,7 +72,7 @@ exports.handler = async (event) => {
   try {
     // Resolve runtime ARN from SSM
     const { Parameter } = await ssmClient.send(new GetParameterCommand({
-      Name: '/fonn-custom-actions/agentcore/rough-cut-agent/runtime-arn',
+      Name: process.env.ROUGH_CUT_RUNTIME_ARN_PARAMETER || '/fonn-custom-actions/agentcore/rough-cut-agent/runtime-arn',
     }));
     const runtimeArn = Parameter?.Value;
     if (!runtimeArn) {

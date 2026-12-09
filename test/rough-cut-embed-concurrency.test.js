@@ -38,11 +38,18 @@ describe('synthesized rough-cut state machine', () => {
   const expected = Number(process.env.EXPECT_ROUGH_CUT_EMBED_CONCURRENCY || 10);
   const skip = fs.existsSync(template) ? false : `${template} not found: run \`npx cdk synth --quiet\` first`;
   const inner = () => {
-    const render = (def) => (typeof def === 'string' ? def
-      : def['Fn::Join'][1].map((p) => (typeof p === 'string' ? p : 'TOKEN')).join(''));
+    // The definition comes from state-machines/rough-cut-timeline.asl.json;
+    // its ${Placeholder}s are filled from DefinitionSubstitutions (MaxConcurrency
+    // is a bare number placeholder), other tokens become 'TOKEN'.
+    const render = ({ DefinitionString: def, DefinitionSubstitutions: subs = {} }) => {
+      let s = typeof def === 'string' ? def
+        : def['Fn::Join'][1].map((p) => (typeof p === 'string' ? p : 'TOKEN')).join('');
+      for (const [k, v] of Object.entries(subs)) s = s.split(`\${${k}}`).join(typeof v === 'string' ? v : 'TOKEN');
+      return s;
+    };
     const machine = Object.values(JSON.parse(fs.readFileSync(template, 'utf-8')).Resources)
       .filter((r) => r.Type === 'AWS::StepFunctions::StateMachine')
-      .map((r) => JSON.parse(render(r.Properties.DefinitionString)))
+      .map((r) => JSON.parse(render(r.Properties)))
       .find((d) => d.States && d.States.InvokeRoughCutAgent);
     assert.ok(machine, 'rough-cut state machine not found');
     return machine.States;

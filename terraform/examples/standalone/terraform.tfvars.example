@@ -1,0 +1,55 @@
+# Copy to terraform.tfvars and edit. terraform.tfvars is git-ignored here.
+# Do NOT put API keys in this file: pass them as environment variables
+# (TF_VAR_mimir_api_key, TF_VAR_saga_api_key, TF_VAR_saga_api_url) so they never
+# reach disk. They are written to Secrets Manager as write-only values and are
+# not stored in Terraform state. Set manage_secret_values = false to leave the
+# secrets empty and fill them yourself.
+manage_secret_values = true
+
+region      = "us-east-1"
+name_prefix = "msai"
+ssm_prefix  = "/MimirSagaAI"
+
+# Leave unset for the first apply (artifacts only). After the build for a release
+# has finished, set it to that release tag and apply again.
+# artifact_version = "vX.Y.Z"
+
+mimir_instance = "your-mimir-instance"
+
+# Mimir custom-action authentication. Use your tenant id, and the issuer and
+# audience from https://<mimir_instance>.mjoll.no/api/v1 (clientConfig
+# cognitoEndpoint and appClientId), as scripts/derive-mimir-auth.js does.
+mimir_allowed_tenant   = "your-mimir-tenant-id"
+mimir_allowed_issuer   = "https://cognito-idp.<region>.amazonaws.com/<user-pool-id>"
+mimir_allowed_audience = "your-app-client-id"
+
+# Set false if this account and Region already has API Gateway CloudWatch
+# logging, Bedrock model invocation logging or X-Ray Transaction Search set up by
+# something else (for example a CDK deployment of this sample).
+manage_account_settings = true
+
+# Set false to deploy without touching your Mimir tenant. Use a suffix when a
+# second deployment registers into the same tenant.
+register_mimir_integrations = true
+mimir_action_suffix         = ""
+
+# To reuse secrets that already exist in this account, give their ARNs instead
+# (no secret or value is created for them; the TF_VAR_ values are not needed),
+# and the KMS keys that encrypt them if those are customer managed keys.
+# mimir_api_key_secret_arn = "arn:aws:secretsmanager:<region>:<account>:secret:<name>-<suffix>"
+# saga_api_key_secret_arn  = "arn:aws:secretsmanager:<region>:<account>:secret:<name>-<suffix>"
+# saga_api_url_secret_arn  = "arn:aws:secretsmanager:<region>:<account>:secret:<name>-<suffix>"
+# kms_key_arns             = ["arn:aws:kms:<region>:<account>:key/<key-id>"]
+
+# Set false when the Saga wire feeds run outside this deployment.
+# enable_saga_feeds = true
+
+# Bump after changing any of the TF_VAR_ API key values to write the new values.
+secret_values_version = 1
+
+# true lets terraform destroy remove non-empty buckets and delete secrets at once.
+force_destroy = false
+
+tags = {
+  Environment = "dev"
+}

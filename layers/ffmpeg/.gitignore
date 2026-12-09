@@ -1,5 +1,4 @@
-# FFmpeg static binaries — too large for git (77MB each)
-# Download from https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
-# and place ffmpeg + ffprobe in bin/
+# FFmpeg static binaries, too large for git (77MB each).
+# Fetch the pinned, SHA-256 verified build with: ./scripts/fetch-ffmpeg.sh layers/ffmpeg/bin
 bin/ffmpeg
 bin/ffprobe

@@ -14,6 +14,30 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Added
+
+- Terraform modules (`terraform/modules/artifacts`, `terraform/modules/pipeline`),
+  a standalone example, `terraform test` suites, a Terraform CI workflow and
+  `scripts/tf-parity.js`, which compares a Terraform plan with the CDK templates.
+  See [terraform/README.md](terraform/README.md). The module variable
+  `mimir_instance` follows the same rule as `MimirInstance`
+  (`lib/mimir-api-base.ts`): it sets `MIMIR_API_BASE` on the same functions
+  and runtimes, the registration and the JWT issuer lookup.
+- A "CDK/Terraform drift check" CI job (`scripts/tf-drift-check.sh`) that fails
+  a pull request changing infrastructure in `lib/` or `terraform/modules/` but
+  not both, a pull request template, and a CDK and Terraform section in
+  CONTRIBUTING.md.
+- Deploy setting `EnableSagaFeeds` (CDK context `enableSagaFeeds`, Terraform
+  variable `enable_saga_feeds`, default `true`). `false` deploys without the
+  Saga wire feeds: no `SagaFeedsStack`, feed-items table, feeds webhook
+  workflow, `/webhook/item-create` and `/webhook/item-change` endpoints or
+  xml-processor agent. The drift check compares this case too
+  (`scripts/tf-drift-check.sh --saga-feeds-off`).
+- Terraform inputs `mimir_api_key_secret_arn`, `saga_api_key_secret_arn` and
+  `saga_api_url_secret_arn` reuse existing Secrets Manager secrets instead of
+  creating them, and `kms_key_arns` grants `kms:Decrypt` for secrets encrypted
+  with a customer managed key. The artifacts module takes `exclude_images`.
+
 ### Fixed
 
 - Saga feed ingestion now completes. The XML processor agent no longer puts
@@ -44,6 +68,19 @@ upgrade to that version; a version without it needs only a redeploy. The
   instead of building a hostname from it. An exported `MIMIR_API_BASE`
   (`https://<host>`) overrides the instance for every function, as it
   already did for the token issuer lookup in `./deploy.sh`.
+
+### Security
+
+- The FFmpeg static build is pinned to 7.0.2 and checked against a SHA-256
+  before use, in `deploy.sh` (CDK), `scripts/build-artifacts.sh` (Terraform)
+  and the graphics-overlay image. Before, each build took whatever the
+  upstream "latest release" URL served, with no checksum on the CDK path.
+  `scripts/fetch-ffmpeg.sh` holds the pin; `FFMPEG_VERSION`, `FFMPEG_SHA256`,
+  `FFMPEG_URL` and `FFMPEG_TARBALL` override it. It tries the current-release
+  URL first and, on a 404 or a checksum mismatch (upstream has published a
+  newer build), falls back to upstream's `old-releases` copy of the same
+  version, so builds keep working after an upstream release. `FFMPEG_ARCH=arm64`
+  selects the arm64 build and its own pinned SHA-256.
 
 ## [1.1.4] - 2026-12-09
 

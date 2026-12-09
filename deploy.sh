@@ -42,14 +42,8 @@ fi
 # Download FFmpeg static binaries for Lambda layer (if not already present)
 echo "🎬 Checking FFmpeg Lambda layer..."
 if [ ! -f "layers/ffmpeg/bin/ffmpeg" ] || [ ! -f "layers/ffmpeg/bin/ffprobe" ]; then
-  echo "  Downloading FFmpeg static build (~150MB)..."
-  mkdir -p layers/ffmpeg/bin
-  wget -q https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz -O /tmp/ffmpeg-static.tar.xz
-  tar -xf /tmp/ffmpeg-static.tar.xz -C /tmp
-  cp /tmp/ffmpeg-*-amd64-static/ffmpeg layers/ffmpeg/bin/ffmpeg
-  cp /tmp/ffmpeg-*-amd64-static/ffprobe layers/ffmpeg/bin/ffprobe
-  chmod +x layers/ffmpeg/bin/ffmpeg layers/ffmpeg/bin/ffprobe
-  rm -rf /tmp/ffmpeg-*-amd64-static /tmp/ffmpeg-static.tar.xz
+  echo "  Downloading the pinned FFmpeg static build (~40 MB, SHA-256 verified)..."
+  ./scripts/fetch-ffmpeg.sh layers/ffmpeg/bin
   echo "  ✅ FFmpeg layer ready"
 else
   echo "  ✅ FFmpeg layer already present"
@@ -136,10 +130,17 @@ fi
 echo "📦 Deploying ${STACK_PREFIX}-AgentCoreStack (reads secret ARNs from SSM)..."
 npx cdk deploy "${STACK_PREFIX}-AgentCoreStack" --require-approval never "${MIMIR_AUTH_CONTEXT[@]}"
 
-echo "📦 Deploying ${STACK_PREFIX}-SagaFeedsStack (imports Mimir API key from SSM)..."
-npx cdk deploy "${STACK_PREFIX}-SagaFeedsStack" --require-approval never "${MIMIR_AUTH_CONTEXT[@]}"
-echo "🔑 Syncing Saga API key and URL into ${STACK_PREFIX}-SagaFeedsStack secrets..."
-sync_api_keys "${STACK_PREFIX}-SagaFeedsStack"
+# EnableSagaFeeds=false (cdk.json context or parameters.json, as bin/app.ts reads
+# it) leaves SagaFeedsStack out of the app.
+ENABLE_SAGA_FEEDS=$(node -p "const fs = require('fs'); const c = JSON.parse(fs.readFileSync('cdk.json')).context || {}; const p = JSON.parse(fs.readFileSync('parameters.json')).find(x => x.ParameterKey === 'EnableSagaFeeds'); String(c.enableSagaFeeds ?? (p && p.ParameterValue) ?? 'true')" 2>/dev/null || echo true)
+if [ "$ENABLE_SAGA_FEEDS" = "false" ]; then
+  echo "⏭️  EnableSagaFeeds=false: skipping ${STACK_PREFIX}-SagaFeedsStack"
+else
+  echo "📦 Deploying ${STACK_PREFIX}-SagaFeedsStack (imports Mimir API key from SSM)..."
+  npx cdk deploy "${STACK_PREFIX}-SagaFeedsStack" --require-approval never "${MIMIR_AUTH_CONTEXT[@]}"
+  echo "🔑 Syncing Saga API key and URL into ${STACK_PREFIX}-SagaFeedsStack secrets..."
+  sync_api_keys "${STACK_PREFIX}-SagaFeedsStack"
+fi
 
 echo "📦 Deploying ${STACK_PREFIX}-McpGatewayStack (AgentCore Gateway + Cognito auth)..."
 echo "⏳ Waiting for AgentCore runtimes to warm up..."

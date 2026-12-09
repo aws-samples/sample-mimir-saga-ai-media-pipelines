@@ -1,0 +1,458 @@
+{
+  "StartAt": "GetMimirDetailsForGraphics",
+  "States": {
+    "GetMimirDetailsForGraphics": {
+      "Next": "ClassifyCategory",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$",
+      "ResultSelector": {
+        "mimirDetails.$": "$.Payload.mimirDetails",
+        "proxyUrl.$": "$.Payload.proxyUrl",
+        "videoDurationMs.$": "$.Payload.videoDurationMs"
+      },
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${MimirDetailsHandlerArn}",
+        "Payload": {
+          "id.$": "$$.Execution.Input.itemId",
+          "itemType": "video",
+          "metadata": {}
+        }
+      }
+    },
+    "ClassifyCategory": {
+      "Next": "ProcessAspectRatios",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        }
+      ],
+      "Type": "Task",
+      "OutputPath": "$",
+      "ResultPath": "$.classification",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ClassifyCategoryHandlerArn}",
+        "Payload": {
+          "itemId.$": "$$.Execution.Input.itemId",
+          "title.$": "$.mimirDetails.title",
+          "description.$": "$$.Execution.Input.description",
+          "transcript.$": "$$.Execution.Input.transcript",
+          "mimirDetails.$": "$.mimirDetails",
+          "userMetadata.$": "$$.Execution.Input.userMetadata"
+        }
+      }
+    },
+    "ProcessAspectRatios": {
+      "Type": "Map",
+      "End": true,
+      "ItemsPath": "$$.Execution.Input.aspectRatios",
+      "ItemSelector": {
+        "aspectRatio.$": "$$.Map.Item.Value",
+        "itemDetails.$": "$$.Execution.Input.itemDetails",
+        "baseFilename.$": "$.mimirDetails.originalFileName",
+        "classification.$": "$.classification",
+        "mimirDetails.$": "$.mimirDetails",
+        "lottieTemplates.$": "$$.Execution.Input.lottieTemplates",
+        "videoDurationMs.$": "$.videoDurationMs"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "ResolveTemplate",
+        "States": {
+          "ResolveTemplate": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.aspectRatio",
+                "StringEquals": "9:16",
+                "Next": "SetTemplate916"
+              },
+              {
+                "Variable": "$.aspectRatio",
+                "StringEquals": "1:1",
+                "Next": "SetTemplate11"
+              }
+            ],
+            "Default": "SetTemplate45"
+          },
+          "SetTemplate45": {
+            "Type": "Pass",
+            "Parameters": {
+              "aspectRatio.$": "$.aspectRatio",
+              "itemDetails.$": "$.itemDetails",
+              "baseFilename.$": "$.baseFilename",
+              "classification.$": "$.classification",
+              "mimirDetails.$": "$.mimirDetails",
+              "lottieTemplates.$": "$.lottieTemplates",
+              "templateKey.$": "$.lottieTemplates['4:5']",
+              "videoDurationMs.$": "$.videoDurationMs",
+              "textYOffset": 210,
+              "textFontSize": 80
+            },
+            "Next": "RenderOverlay"
+          },
+          "RenderOverlay": {
+            "Next": "StartSmartCrop",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.overlayResult",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${GraphicsOverlayHandlerArn}",
+              "Payload": {
+                "templateBucket": "${LottieTemplatesBucketName}",
+                "templateKey.$": "$.templateKey",
+                "outputBucket": "${ReframedVideoBucketName}",
+                "itemId.$": "$$.Execution.Input.itemId",
+                "baseFilename.$": "$.baseFilename",
+                "aspectRatio.$": "$.aspectRatio",
+                "category.$": "$.classification.Payload.category",
+                "line1.$": "$.classification.Payload.line1",
+                "line2.$": "$.classification.Payload.line2",
+                "line3.$": "$.classification.Payload.line3",
+                "location.$": "$.classification.Payload.location",
+                "headline.$": "$.classification.Payload.headline",
+                "maxFrames": 240,
+                "fadeOutDurationSeconds": 2,
+                "videoDurationMs.$": "$.videoDurationMs",
+                "textYOffset.$": "$.textYOffset",
+                "textFontSize.$": "$.textFontSize"
+              }
+            }
+          },
+          "SetTemplate916": {
+            "Type": "Pass",
+            "Parameters": {
+              "aspectRatio.$": "$.aspectRatio",
+              "itemDetails.$": "$.itemDetails",
+              "baseFilename.$": "$.baseFilename",
+              "classification.$": "$.classification",
+              "mimirDetails.$": "$.mimirDetails",
+              "lottieTemplates.$": "$.lottieTemplates",
+              "templateKey.$": "$.lottieTemplates['9:16']",
+              "videoDurationMs.$": "$.videoDurationMs",
+              "textYOffset": 300,
+              "textFontSize": 80
+            },
+            "Next": "RenderOverlay"
+          },
+          "SetTemplate11": {
+            "Type": "Pass",
+            "Parameters": {
+              "aspectRatio.$": "$.aspectRatio",
+              "itemDetails.$": "$.itemDetails",
+              "baseFilename.$": "$.baseFilename",
+              "classification.$": "$.classification",
+              "mimirDetails.$": "$.mimirDetails",
+              "lottieTemplates.$": "$.lottieTemplates",
+              "templateKey.$": "$.lottieTemplates['1:1']",
+              "videoDurationMs.$": "$.videoDurationMs",
+              "textYOffset": 170,
+              "textFontSize": 80
+            },
+            "Next": "RenderOverlay"
+          },
+          "StartSmartCrop": {
+            "Next": "CheckSmartCropStarted",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.smartCropResult",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${VerticalReframeHandlerArn}",
+              "Payload": {
+                "action": "start",
+                "itemDetails.$": "$.itemDetails",
+                "mimirDetails.$": "$.mimirDetails",
+                "aspectRatio.$": "$.aspectRatio",
+                "fullCanvas": true
+              }
+            }
+          },
+          "CheckSmartCropStarted": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.smartCropResult.Payload.status",
+                "StringEquals": "error",
+                "Next": "SmartCropFailed"
+              },
+              {
+                "Variable": "$.smartCropResult.Payload.status",
+                "StringEquals": "ERROR",
+                "Next": "SmartCropFailed"
+              }
+            ],
+            "Default": "WaitForSmartCrop"
+          },
+          "WaitForSmartCrop": {
+            "Type": "Wait",
+            "Seconds": 30,
+            "Next": "PollSmartCrop"
+          },
+          "PollSmartCrop": {
+            "Next": "CheckSmartCropStatus",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.smartCropPoll",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${VerticalReframeHandlerArn}",
+              "Payload": {
+                "action": "poll",
+                "jobId.$": "$.smartCropResult.Payload.jobId",
+                "id.$": "$.smartCropResult.Payload.id",
+                "title.$": "$.smartCropResult.Payload.title",
+                "outputUri.$": "$.smartCropResult.Payload.outputUri",
+                "aspectRatio.$": "$.aspectRatio",
+                "originalFileName.$": "$.smartCropResult.Payload.originalFileName"
+              }
+            }
+          },
+          "CheckSmartCropStatus": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.smartCropPoll.Payload.status",
+                "StringEquals": "COMPLETE",
+                "Next": "ResolveVttUrl"
+              },
+              {
+                "Variable": "$.smartCropPoll.Payload.status",
+                "StringEquals": "ERROR",
+                "Next": "SmartCropFailed"
+              },
+              {
+                "Variable": "$.smartCropPoll.Payload.status",
+                "StringEquals": "error",
+                "Next": "SmartCropFailed"
+              }
+            ],
+            "Default": "WaitForSmartCrop"
+          },
+          "ResolveVttUrl": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.mimirDetails.vttUrl",
+                "IsPresent": true,
+                "Next": "SetVttFromMimir"
+              }
+            ],
+            "Default": "SetVttEmpty"
+          },
+          "SetVttEmpty": {
+            "Type": "Pass",
+            "Result": "",
+            "ResultPath": "$.vttUrlResolved",
+            "Next": "StartOverlayJob"
+          },
+          "StartOverlayJob": {
+            "Next": "WaitForComposited",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.compositedResult",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${VerticalReframeHandlerArn}",
+              "Payload": {
+                "action": "start-overlay-only",
+                "itemId.$": "$$.Execution.Input.itemId",
+                "originalFileName.$": "$.smartCropPoll.Payload.originalFileName",
+                "croppedVideoUri.$": "$.smartCropPoll.Payload.outputUri",
+                "overlayS3Uri.$": "$.overlayResult.Payload.overlayS3Uri",
+                "aspectRatio.$": "$.aspectRatio",
+                "title.$": "$.smartCropPoll.Payload.title",
+                "vttUrl.$": "$.vttUrlResolved",
+                "burnCaptions.$": "$$.Execution.Input.userMetadata.burnCaptions"
+              }
+            }
+          },
+          "SetVttFromMimir": {
+            "Type": "Pass",
+            "ResultPath": "$.vttUrlResolved",
+            "InputPath": "$.mimirDetails.vttUrl",
+            "Next": "StartOverlayJob"
+          },
+          "WaitForComposited": {
+            "Type": "Wait",
+            "Seconds": 30,
+            "Next": "PollCompositedJob"
+          },
+          "PollCompositedJob": {
+            "Next": "CheckCompositedStatus",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.compositedPoll",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${VerticalReframeHandlerArn}",
+              "Payload": {
+                "action": "poll",
+                "jobId.$": "$.compositedResult.Payload.jobId",
+                "id.$": "$.compositedResult.Payload.id",
+                "title.$": "$.compositedResult.Payload.title",
+                "outputUri.$": "$.compositedResult.Payload.outputUri",
+                "aspectRatio.$": "$.aspectRatio",
+                "originalFileName.$": "$.compositedResult.Payload.originalFileName"
+              }
+            }
+          },
+          "CheckCompositedStatus": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.compositedPoll.Payload.status",
+                "StringEquals": "COMPLETE",
+                "Next": "UploadReframeGraphicsResult"
+              },
+              {
+                "Variable": "$.compositedPoll.Payload.status",
+                "StringEquals": "ERROR",
+                "Next": "CompositedFailed"
+              },
+              {
+                "Variable": "$.compositedPoll.Payload.status",
+                "StringEquals": "error",
+                "Next": "CompositedFailed"
+              }
+            ],
+            "Default": "WaitForComposited"
+          },
+          "UploadReframeGraphicsResult": {
+            "End": true,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${VerticalReframeHandlerArn}",
+              "Payload": {
+                "action": "upload",
+                "itemId.$": "$$.Execution.Input.itemId",
+                "storyId.$": "$$.Execution.Input.storyId",
+                "title.$": "$.compositedPoll.Payload.title",
+                "outputUri.$": "$.compositedPoll.Payload.outputUri",
+                "aspectRatio.$": "$.aspectRatio"
+              }
+            }
+          },
+          "CompositedFailed": {
+            "Type": "Pass",
+            "Result": {
+              "status": "failed",
+              "reason": "Compositing job failed"
+            },
+            "End": true
+          },
+          "SmartCropFailed": {
+            "Type": "Pass",
+            "Result": {
+              "status": "failed",
+              "reason": "Smart crop job failed"
+            },
+            "End": true
+          }
+        }
+      },
+      "MaxConcurrency": 3
+    }
+  },
+  "TimeoutSeconds": 3600
+}

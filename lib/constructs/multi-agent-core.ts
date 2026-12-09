@@ -19,12 +19,22 @@ export interface AgentConfig {
    * Defaults to 'HTTP'.
    */
   readonly protocolConfiguration?: 'HTTP' | 'MCP';
+  /**
+   * false = do not deploy this agent. Its list position still fixes the
+   * construct id of every other agent, so disabling one replaces nothing else.
+   * Defaults to true.
+   */
+  readonly enabled?: boolean;
 }
 
 export interface MultiAgentCoreProps {
   readonly agents: AgentConfig[];
   readonly projectName?: string;
   readonly sharedMemoryExecutionRoleArn?: string;
+  /**
+   * Grant the shared role access to the saga-feeds-* buckets. Defaults to true.
+   */
+  readonly sagaFeedsBucketAccess?: boolean;
 }
 
 export class MultiAgentCore extends Construct {
@@ -62,7 +72,7 @@ export class MultiAgentCore extends Construct {
       }));
 
       // S3 permissions for saga-feeds buckets
-      role.addToPolicy(new iam.PolicyStatement({
+      if (props.sagaFeedsBucketAccess ?? true) role.addToPolicy(new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ['s3:GetObject', 's3:GetObjectVersion', 's3:ListBucket', 's3:PutObject'],
         resources: [
@@ -123,6 +133,7 @@ export class MultiAgentCore extends Construct {
 
     // Deploy each agent with shared memory
     props.agents.forEach((agentConfig, index) => {
+      if (agentConfig.enabled === false) return;
       const agentCore = new AgentCore(this, `Agent${index}`, {
         agentName: agentConfig.name,
         sourceCodePath: agentConfig.sourceCodePath,

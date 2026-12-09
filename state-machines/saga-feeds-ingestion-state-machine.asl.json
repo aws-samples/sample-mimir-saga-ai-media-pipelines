@@ -1,0 +1,351 @@
+{
+  "Comment": "Saga Feeds Ingestion with variables",
+  "QueryLanguage": "JSONata",
+  "StartAt": "MoveFileToProcessedBucket",
+  "States": {
+    "MoveFileToProcessedBucket": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${MoveFileToProcessedLambdaArn}",
+        "Payload": "{% $states.input %}"
+      },
+      "Assign": {
+        "processedBucket": "{% $states.result.Payload.processedFile.destinationBucket %}",
+        "processedKey": "{% $states.result.Payload.processedFile.destinationKey %}",
+        "provider": "{% $states.result.Payload.processedFile.provider %}",
+        "fileName": "{% $states.input.detail.object.key %}"
+      },
+      "Next": "CheckExistingFeed"
+    },
+    "CheckExistingFeed": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${SagaFeedItemsTableName}",
+        "Key": {
+          "title": {
+            "S": "{% $substring($fileName, 0, 9) %}"
+          }
+        },
+        "UpdateExpression": "SET processedAt = :timestamp",
+        "ExpressionAttributeValues": {
+          ":timestamp": {
+            "S": "{% $now() %}"
+          }
+        },
+        "ReturnValues": "ALL_NEW"
+      },
+      "Assign": {
+        "existingFeed": "{% $states.result.Attributes ~> $each(function($v) { $v.S ? $v.S : ($v.N ? $number($v.N) : ($v.BOOL ? $v.BOOL : $v)) }) %}"
+      },
+      "Next": "FileTypeChoice"
+    },
+    "FileTypeChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $fileName ~> $contains('.xml') %}",
+          "Next": "ParseXmlFeedData"
+        },
+        {
+          "Condition": "{% $fileName ~> $contains('.mp4') %}",
+          "Next": "UploadToMimir"
+        }
+      ],
+      "Default": "UnsupportedFileType"
+    },
+    "ParseXmlFeedData": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${ParseXmlFeedDataLambdaArn}",
+        "Payload": {
+          "processedFile": {
+            "destinationBucket": "{% $processedBucket %}",
+            "destinationKey": "{% $processedKey %}",
+            "provider": "{% $provider %}",
+            "fileName": "{% $fileName %}"
+          }
+        }
+      },
+      "Assign": {
+        "feedData": "{% $states.result.Payload.feedData %}",
+        "uri": "{% $states.result.Payload.feedData.uri %}",
+        "headline": "{% $states.result.Payload.feedData.headline %}",
+        "bodyText": "{% $states.result.Payload.feedData.body_text %}",
+        "firstCreated": "{% $states.result.Payload.feedData.firstcreated %}",
+        "versionCreated": "{% $states.result.Payload.feedData.versioncreated %}",
+        "xmlKey": "{% $states.result.Payload.feedData.xmlKey %}",
+        "destinationBucket": "{% $states.result.Payload.feedData.destinationBucket %}",
+        "processedXmlKey": "{% $states.result.Payload.feedData.processedXmlKey %}"
+      },
+      "Output": "{% $states.result.Payload %}",
+      "Next": "InvokeXmlProcessorAgent"
+    },
+    "InvokeXmlProcessorAgent": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Arguments": {
+        "FunctionName": "${InvokeXmlProcessorAgentLambdaArn}",
+        "Payload": {
+          "TaskToken": "{% $states.context.Task.Token %}",
+          "feedData": "{% $feedData %}"
+        }
+      },
+      "Assign": {
+        "agentResult": "{% $states.result %}"
+      },
+      "TimeoutSeconds": 300,
+      "Next": "SaveFeedData"
+    },
+    "SaveFeedData": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${SagaFeedItemsTableName}",
+        "Key": {
+          "title": {
+            "S": "{% $uri %}"
+          }
+        },
+        "UpdateExpression": "SET uri = :uri, provider = :provider, infosource = :infosource, versioncreated = :versioncreated, firstcreated = :firstcreated, #ver = :version, revision = :revision, pubstatus = :pubstatus, urgency = :urgency, priority = :priority, #lang = :language, slugline = :slugline, headline = :headline, description_html = :description_html, body_html = :body_html, located = :located, places = :places, people = :people, keywords = :keywords, #sec = :section, ednotes = :ednotes, copyrightnotice = :copyrightnotice, usageterms = :usageterms, #ttl = :ttl, processedAt = :processedAt, hasXml = :hasXml, hasVideo = :hasVideo, xmlProcessCount = :xmlProcessCount",
+        "ExpressionAttributeNames": {
+          "#lang": "language",
+          "#sec": "section",
+          "#ver": "version",
+          "#ttl": "ttl"
+        },
+        "ExpressionAttributeValues": {
+          ":uri": {
+            "S": "{% $agentResult.mappedFeedData.uri ? $agentResult.mappedFeedData.uri : $uri %}"
+          },
+          ":provider": {
+            "S": "{% $agentResult.mappedFeedData.provider ? $agentResult.mappedFeedData.provider : $provider %}"
+          },
+          ":infosource": {
+            "S": "{% $agentResult.mappedFeedData.infosource ? $agentResult.mappedFeedData.infosource : '' %}"
+          },
+          ":versioncreated": {
+            "S": "{% $agentResult.mappedFeedData.versioncreated ? $agentResult.mappedFeedData.versioncreated : $versionCreated %}"
+          },
+          ":firstcreated": {
+            "S": "{% $agentResult.mappedFeedData.firstcreated ? $agentResult.mappedFeedData.firstcreated : $firstCreated %}"
+          },
+          ":version": {
+            "S": "{% $agentResult.mappedFeedData.version ? $string($agentResult.mappedFeedData.version) : '' %}"
+          },
+          ":revision": {
+            "N": "{% $agentResult.mappedFeedData.revision ? $string($agentResult.mappedFeedData.revision) : '1' %}"
+          },
+          ":pubstatus": {
+            "S": "{% $agentResult.mappedFeedData.pubstatus ? $agentResult.mappedFeedData.pubstatus : '' %}"
+          },
+          ":urgency": {
+            "N": "{% $agentResult.mappedFeedData.urgency ? $string($agentResult.mappedFeedData.urgency) : '3' %}"
+          },
+          ":priority": {
+            "N": "{% $agentResult.mappedFeedData.priority ? $string($agentResult.mappedFeedData.priority) : '3' %}"
+          },
+          ":language": {
+            "S": "{% $agentResult.mappedFeedData.language ? $agentResult.mappedFeedData.language : 'en' %}"
+          },
+          ":slugline": {
+            "S": "{% $agentResult.mappedFeedData.slugline ? $agentResult.mappedFeedData.slugline : '' %}"
+          },
+          ":headline": {
+            "S": "{% $agentResult.mappedFeedData.headline ? $agentResult.mappedFeedData.headline : $headline %}"
+          },
+          ":description_html": {
+            "S": "{% $agentResult.mappedFeedData.description_html ? $agentResult.mappedFeedData.description_html : '' %}"
+          },
+          ":body_html": {
+            "S": "{% $agentResult.mappedFeedData.body_html ? $agentResult.mappedFeedData.body_html : $bodyText %}"
+          },
+          ":located": {
+            "S": "{% $agentResult.mappedFeedData.located ? $agentResult.mappedFeedData.located : '' %}"
+          },
+          ":places": {
+            "S": "{% $agentResult.mappedFeedData.places ? $string($agentResult.mappedFeedData.places) : '[]' %}"
+          },
+          ":people": {
+            "S": "{% $agentResult.mappedFeedData.people ? $string($agentResult.mappedFeedData.people) : '[]' %}"
+          },
+          ":keywords": {
+            "S": "{% $agentResult.mappedFeedData.keywords ? $string($agentResult.mappedFeedData.keywords) : '[]' %}"
+          },
+          ":section": {
+            "S": "{% $agentResult.mappedFeedData.section ? $agentResult.mappedFeedData.section : '' %}"
+          },
+          ":ednotes": {
+            "S": "{% $agentResult.mappedFeedData.ednotes ? $agentResult.mappedFeedData.ednotes : '' %}"
+          },
+          ":copyrightnotice": {
+            "S": "{% $agentResult.mappedFeedData.copyrightnotice ? $agentResult.mappedFeedData.copyrightnotice : '' %}"
+          },
+          ":usageterms": {
+            "S": "{% $agentResult.mappedFeedData.usageterms ? $agentResult.mappedFeedData.usageterms : '' %}"
+          },
+          ":ttl": {
+            "N": "{% $agentResult.mappedFeedData.ttl ? $string($agentResult.mappedFeedData.ttl) : '0' %}"
+          },
+          ":processedAt": {
+            "S": "{% $now() %}"
+          },
+          ":hasXml": {
+            "BOOL": true
+          },
+          ":hasVideo": {
+            "BOOL": "{% $existingFeed and $existingFeed.hasVideo and $existingFeed.hasVideo = true %}"
+          },
+          ":xmlProcessCount": {
+            "N": "{% $existingFeed and $existingFeed.xmlProcessCount ? $string($number($existingFeed.xmlProcessCount) + 1) : '1' %}"
+          }
+        },
+        "ReturnValues": "ALL_NEW"
+      },
+      "Assign": {
+        "hasVideo": "{% $states.result.Attributes.hasVideo %}",
+        "mimirItemId": "{% $existingFeed.mimirItemId ? $existingFeed.mimirItemId : null %}",
+        "xmlProcessCount": "{% $states.result.Attributes.xmlProcessCount %}"
+      },
+      "Next": "CheckVideoForTitleUpdate"
+    },
+    "CheckVideoForTitleUpdate": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $hasVideo and $hasVideo = true and $mimirItemId and $xmlProcessCount and $xmlProcessCount = 1 %}",
+          "Next": "UpdateMimirTitle"
+        }
+      ],
+      "Default": "CreateSagaFeed"
+    },
+    "UpdateMimirTitle": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${UpdateMimirTitleLambdaArn}",
+        "Payload": {
+          "mimirItemId": "{% $existingFeed.mimirItemId %}",
+          "newTitle": "{% $agentResult.mappedFeedData.slugline ? $agentResult.mappedFeedData.slugline : $agentResult.mappedFeedData.headline %}"
+        }
+      },
+      "Next": "CreateSagaFeed"
+    },
+    "CreateSagaFeed": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${SagaFeedLambdaArn}",
+        "Payload": {
+          "mappedFeedData": "{% $agentResult ? $agentResult.mappedFeedData : $existingFeed %}",
+          "mimirDetailsResult": "{% $mimirDetailsResult ? $mimirDetailsResult : null %}"
+        }
+      },
+      "Output": "{% $states.result.Payload %}",
+      "End": true
+    },
+    "UploadToMimir": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${MimirAssetHandlerLambdaArn}",
+        "Payload": {
+          "feedData": {
+            "actualMp4Key": "{% $processedKey %}",
+            "destinationBucket": "{% $processedBucket %}",
+            "provider": "{% $provider %}",
+            "title": "{% $substring($fileName, 0, 9) %}"
+          },
+          "mappedFeedData": {
+            "provider": "{% $existingFeed and $existingFeed.provider ? $existingFeed.provider : $provider %}",
+            "headline": "{% $existingFeed and $existingFeed.headline ? $existingFeed.headline : ($fileName ? $substring($fileName, 0, $length($fileName) - 4) : 'Video Upload') %}",
+            "slugline": "{% $existingFeed and $existingFeed.slugline ? $existingFeed.slugline : null %}"
+          }
+        }
+      },
+      "Assign": {
+        "mimirUploadResult": "{% $states.result %}"
+      },
+      "Next": "WaitForMimirProcessing"
+    },
+    "WaitForMimirProcessing": {
+      "Type": "Wait",
+      "Seconds": 15,
+      "Next": "GetMimirDetails"
+    },
+    "GetMimirDetails": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${MimirDetailsHandlerLambdaArn}",
+        "Payload": {
+          "id": "{% $mimirUploadResult.Payload.mimirItemId %}"
+        }
+      },
+      "Assign": {
+        "mimirDetailsResult": "{% $states.result %}"
+      },
+      "Next": "SaveVideoFeedData"
+    },
+    "SaveVideoFeedData": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${SagaFeedItemsTableName}",
+        "Key": {
+          "title": {
+            "S": "{% $substring($fileName, 0, 9) %}"
+          }
+        },
+        "UpdateExpression": "SET mimirItemId = :mimirItemId, highResUrl = :highResUrl, thumbnailUrl = :thumbnailUrl, processedAt = :processedAt, hasVideo = :hasVideo, mp4ProcessCount = :mp4ProcessCount",
+        "ExpressionAttributeValues": {
+          ":mimirItemId": {
+            "S": "{% $mimirUploadResult.Payload.mimirItemId %}"
+          },
+          ":highResUrl": {
+            "S": "{% $mimirDetailsResult.Payload.highResUrl ? $mimirDetailsResult.Payload.highResUrl : '' %}"
+          },
+          ":thumbnailUrl": {
+            "S": "{% $mimirDetailsResult.Payload.thumbnailUrl ? $mimirDetailsResult.Payload.thumbnailUrl : '' %}"
+          },
+          ":processedAt": {
+            "S": "{% $now() %}"
+          },
+          ":hasVideo": {
+            "BOOL": true
+          },
+          ":mp4ProcessCount": {
+            "N": "{% $existingFeed and $existingFeed.mp4ProcessCount ? $string($number($existingFeed.mp4ProcessCount) + 1) : '1' %}"
+          }
+        }
+      },
+      "Next": "CheckXmlBeforeFeedCreation"
+    },
+    "CheckXmlBeforeFeedCreation": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $existingFeed and $existingFeed.hasXml and $existingFeed.hasXml = true %}",
+          "Next": "CreateSagaFeed"
+        }
+      ],
+      "Default": "SkipFeedCreation"
+    },
+    "SkipFeedCreation": {
+      "Type": "Pass",
+      "Output": {
+        "statusCode": 200,
+        "message": "Video processed successfully, but skipping feed creation as no XML data is available",
+        "feedUri": "skipped"
+      },
+      "End": true
+    },
+    "UnsupportedFileType": {
+      "Type": "Fail",
+      "Error": "UnsupportedFileType",
+      "Cause": "Only .xml and .mp4 files are supported"
+    }
+  }
+}
