@@ -58,6 +58,14 @@ upgrade to that version; a version without it needs only a redeploy. The
   part of
   [#13](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/13),
   which also covers cuts that come out too short.
+- A talking clip (an interview, a standup or a pre-produced package, 50 or
+  more transcript words) no longer plays under the voice-over in AI VO,
+  Package and VOSOT cover. The cover pool leaves talking clips out, as the
+  live-read VO path already did. A story with fewer than three quiet clips
+  keeps the whole pool so V1 has no gap, and any talking clip that lands in
+  cover is muted. The run summary adds `coverFromTalkingClips` and a
+  `cover-from-talking-clip` warning. Refs
+  [#22](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/22).
 
 ## [1.1.2] - 2026-12-08
 

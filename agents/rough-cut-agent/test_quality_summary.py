@@ -40,7 +40,8 @@ class TestQualitySummary:
     def test_healthy_live_read_vo(self):
         q = rca._quality_summary(_asm(v1=_cover(0, 30000)), SHORT)
         assert q == {"clipCount": 8, "v1DurationMs": 30000, "soundbiteCount": 0,
-                     "soundbiteShare": 0, "a1ClipCount": 0, "targetMs": 30000, "warnings": []}
+                     "soundbiteShare": 0, "a1ClipCount": 0, "targetMs": 30000,
+                     "coverFromTalkingClips": None, "warnings": []}
 
     def test_vosot_with_a_centred_soundbite(self):
         v1 = _cover(0, 11000) + [_clip(11000, 19000, "sot")] + _cover(19000, 30000)

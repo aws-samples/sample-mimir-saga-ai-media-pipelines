@@ -2308,6 +2308,43 @@ def _ensure_soundbite(assembly: dict, source_material: dict, shot_config: dict =
     return clip
 
 
+def _is_talking_item(mimir_item_id: str) -> bool:
+    """The item's transcript has at least _TALKING_MIN_WORDS words."""
+    return (_transcript_word_count(mimir_item_id) or 0) >= _TALKING_MIN_WORDS
+
+
+def _mute_talking_cover(assembly: dict) -> int:
+    """#22: no second voice under the voice-over.
+
+    After the rebuild, every V1 cover clip from a talking item gets
+    ``muteAudio`` (the payload builder writes its audio at gain 0), and A2
+    clips from talking items that are not a V1 soundbite are dropped. A2 is
+    not written to Cutter (audio comes from V1/V2), so the A2 drop only keeps
+    the saved sequence honest. Returns the number of muted cover clips.
+    """
+    v1 = _track_clips(assembly, 1)
+    muted = 0
+    for clip in v1:
+        if clip.get("brollCover") and _is_talking_item(clip.get("mimirItemId", "")):
+            clip["muteAudio"] = True
+            muted += 1
+    soundbite_items = {c.get("mimirItemId") for c in v1 if not c.get("brollCover")}
+    for track in assembly.get("sequenceDetails", {}).get("tracks", []):
+        if track.get("id") != 4 or not track.get("clips"):
+            continue
+        keep = [c for c in track["clips"]
+                if c.get("mimirItemId") in soundbite_items
+                or not _is_talking_item(c.get("mimirItemId", ""))]
+        if len(keep) != len(track["clips"]):
+            logger.info(f"Dropped {len(track['clips']) - len(keep)} A2 clip(s) from "
+                        f"talking clips outside a soundbite (#22)")
+            track["clips"] = keep
+    if muted:
+        logger.warning(f"{muted} V1 cover clip(s) come from talking clips; their audio "
+                       f"is muted (#22)")
+    return muted
+
+
 def _clip_ms(clip: dict) -> int:
     """A clip's length: ``duration``, else outPoint - inPoint."""
     dur = clip.get("duration") or 0
@@ -2565,6 +2602,23 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
     broll_ids = [i for i in item_ids if i not in v1_item_ids]
     if not broll_ids:
         broll_ids = item_ids
+    # #22: cover plays under the voice-over (AI voice or live read), so keep
+    # talking clips (interviews, standups, a pre-produced package) out of the
+    # pool, as the per-section path does. With fewer than 3 low-speech clips
+    # the pool stays whole, so V1 can still be gapless; _mute_talking_cover
+    # then mutes any talking clip that lands in cover.
+    quiet = _broll_eligible_item_ids(enriched_assets)
+    if quiet is not None:
+        quiet_set = set(quiet)
+        quiet_ids = [i for i in broll_ids if i in quiet_set]
+        if len(quiet_ids) >= 3:
+            logger.info(f"Cover pool restricted to {len(quiet_ids)}/{len(broll_ids)} "
+                        f"low-speech clips (talking clips excluded, #22)")
+            broll_ids = quiet_ids
+        else:
+            logger.warning(f"Only {len(quiet_ids)} low-speech clip(s) (<3) for cover; "
+                           f"using all {len(broll_ids)} clips, talking clips in cover "
+                           f"will be muted (#22)")
 
     # Query for all B-roll candidates at once (top 50)
     try:
@@ -2709,6 +2763,11 @@ def _quality_summary(assembly: dict, shot_config: dict = None, include_sot: bool
     - ``soundbite-share-high``: soundbites fill more than half of V1.
     - ``no-ai-voice``: an AI-voice profile has no clip on A1.
     - ``audio-past-v1``: a track runs more than 1 s past the end of V1.
+    - ``cover-from-talking-clip``: a V1 cover clip comes from a talking clip
+      (#22; its audio is muted, but the picture is a talking head).
+
+    ``coverFromTalkingClips`` counts those cover clips; it is None when no
+    transcript staging bucket is configured, so talking clips are unknown.
     """
     tracks = assembly.get("sequenceDetails", {}).get("tracks", [])
     v1 = sorted(_track_clips(assembly, 1), key=lambda c: c.get("start", 0) or 0)
@@ -2745,6 +2804,12 @@ def _quality_summary(assembly: dict, shot_config: dict = None, include_sot: bool
         warnings.append("no-ai-voice")
     if total_end - v1_end > _MAX_PAST_V1_MS:
         warnings.append("audio-past-v1")
+    cover_talking = None
+    if os.environ.get("TRANSCRIPT_STAGING_BUCKET", ""):
+        cover_talking = sum(1 for c in v1 if c.get("brollCover")
+                            and _is_talking_item(c.get("mimirItemId", "")))
+        if cover_talking:
+            warnings.append("cover-from-talking-clip")
 
     return {
         "clipCount": sum(len(t.get("clips", [])) for t in tracks),
@@ -2753,6 +2818,7 @@ def _quality_summary(assembly: dict, shot_config: dict = None, include_sot: bool
         "soundbiteShare": share,
         "a1ClipCount": len(a1),
         "targetMs": target_ms,
+        "coverFromTalkingClips": cover_talking,
         "warnings": warnings,
     }
 
@@ -2931,6 +2997,9 @@ def run_timeline_assembly(
         except Exception as e:
             logger.warning(f"B-roll rebuild failed, using agent's original tracks: {e}")
 
+        # --- Python: no talking clip audible under the voice-over (#22) ---
+        _mute_talking_cover(assembly)
+
         # An empty program track is not a cut (V1 holds every picture clip).
         # Fail before create_timeline writes a VO-audio-only timeline.
         if not _track_clips(assembly, 1):
@@ -2996,7 +3065,8 @@ def run_timeline_assembly(
                 f"Rough cut off-spec: {', '.join(summary['warnings'])} (V1 "
                 f"{summary['v1DurationMs']}ms vs target {summary['targetMs']}ms, "
                 f"{summary['soundbiteCount']} soundbite(s), share {summary['soundbiteShare']}, "
-                f"{summary['a1ClipCount']} A1 clip(s), total {summary['totalDurationMs']}ms)")
+                f"{summary['a1ClipCount']} A1 clip(s), {summary['coverFromTalkingClips']} "
+                f"cover clip(s) from talking clips, total {summary['totalDurationMs']}ms)")
 
         final_result = {
             "timelineItemId": timeline_item_id,
