@@ -213,8 +213,12 @@ test('parseCause reads the state and error name from the failure cause', () => {
 // --- failure note (#77) ---------------------------------------------------------
 
 const NAME = 'smoke-package-1-abc';
-const note = (tag, name = NAME) => ({ title: `Rough cut failed (Generate Package) - run ${name}`,
-  description: `Rough cut failed (Generate Package): ...\nRun: ${name} [${tag}]` });
+// As GatherStoryContext passes a note on: Saga stores the first line of the
+// description as both title and description.
+const note = (tag, name = NAME) => {
+  const first = `Rough cut failed (Generate Package) - run ${name} [${tag}]`;
+  return { title: first, description: first };
+};
 const failedRun = (over = {}) => ({ name: NAME, type: 'package', status: 'FAILED', failedState: 'InvokeRoughCutAgent',
   errorName: 'RoughCutNoVideo', expectError: 'RoughCutNoVideo', videoAssets: 0,
   noteWrite: { written: true }, ...over });
@@ -232,6 +236,10 @@ test('a written note not yet read back passes, and says so', () => {
 test('a note missing from the next read, or with the wrong tag, fails', () => {
   assert.deepStrictEqual(failed(failedRun({ storyNotesAfter: [] })), ['failure-note']);
   assert.deepStrictEqual(failed(failedRun({ storyNotesAfter: [note('RoughCutNoVideo', 'another-run')] })), ['failure-note']);
+  assert.deepStrictEqual(failed(failedRun({ storyNotesAfter: [note('RoughCutNoVideo', `${NAME}-2`)] })), ['failure-note']);
+  // The pre-fix shape: Saga kept "...: the story has no usable video." and dropped the run name.
+  const old = 'Rough cut failed (Generate Package): the story has no usable video.';
+  assert.deepStrictEqual(failed(failedRun({ storyNotesAfter: [{ title: old, description: old }] })), ['failure-note']);
   assert.deepStrictEqual(failed(failedRun({ storyNotesAfter: [note('RoughCutAgentError')] })), ['failure-note']);
 });
 

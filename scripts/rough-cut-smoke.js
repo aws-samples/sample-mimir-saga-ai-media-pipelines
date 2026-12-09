@@ -51,7 +51,7 @@ const LOG_FLAGS = ['retrying once', 'failed non-fatally', 'V1 gap remains', 'poo
 // is a negative fixture.
 const NEGATIVE_ERRORS = ['RoughCutNoVideo', 'RoughCutNoSoundbite'];
 // The [tag] a failed run's note ends with (#77).
-const { classify: noteClass } = require('../lambda/story-context-handler/failure-note');
+const { classify: noteClass, namesRun } = require('../lambda/story-context-handler/failure-note');
 
 const span = (c) => Math.max(0, (c.end || 0) - (c.start || 0));
 
@@ -204,8 +204,9 @@ function expectedFailureChecks(run, add, failure) {
 }
 
 // Failure note (#77): a failed run's WriteFailureNote state writes a Saga story
-// note titled "Rough cut failed (<type>) - run <execution name>" whose text
-// ends with "[<tag>]". Graded from the run's own history (was it written?)
+// note whose first line, which Saga keeps as its title, is "Rough cut failed
+// (<type>) - run <execution name> [<tag>]"; the run name and tag are matched
+// there. Graded from the run's own history (was it written?)
 // and, when a later run on the story read its notes, from the notes endpoint
 // as that run's GatherStoryContext got them. A success writes no note.
 function failureNoteCheck(run, add) {
@@ -225,9 +226,9 @@ function failureNoteCheck(run, add) {
     add(true, 'FAIL', 'failure-note', 'written (not read back: no later run on the story)');
     return;
   }
-  const mine = notes.find((n) => String(n.title || '').endsWith(` - run ${run.name}`));
+  const mine = notes.find((n) => namesRun(n.title, run.name) || namesRun(n.description, run.name));
   const tag = noteClass(run.errorName, run.failedState)[0];
-  const ok = !!mine && String(mine.description || '').endsWith(`[${tag}]`);
+  const ok = !!mine && `${mine.title || ''}\n${mine.description || ''}`.includes(`[${tag}]`);
   // The note itself is not printed: it is read from the story.
   add(ok, 'FAIL', 'failure-note', ok ? 'note on the story matches the run'
     : mine ? `note does not end with [${tag}]` : 'written, but not in the story\'s notes on the next read');
