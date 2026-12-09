@@ -26,6 +26,96 @@ upgrade to that version; a version without it needs only a redeploy. The
   agent sends `SendTaskFailure` (`NoCallback`, `ProcessingError`) with the
   real token, and each invocation sends exactly one callback.
 
+## [1.1.4] - 2026-12-09
+
+A patch release that makes a story's first rough cut work and run faster.
+A cut no longer fails `RoughCutNoVideo` or comes out short because its clips
+were embedded in the same run
+([#82](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/82)),
+and those clips are embedded 10 at a time instead of 3
+([#83](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/83)).
+A Generate Package cut fills V1 to its length floor when B-roll runs out, a
+failed rough cut leaves a Saga story note
+([#80](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/80)),
+and fresh builds of the Mimir MCP server start again
+([#40](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/40)).
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.3 and v1.1.4. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no). The
+  redeploy rebuilds the `mimir-mcp-server` image.
+- One new optional deploy setting, `RoughCutEmbedConcurrency` (1-30,
+  default 10). Nothing to do in Mimir or Saga.
+- `ROUGH_CUT_FAILURE_NOTE` is now read by the `<prefix>-story-context-handler`
+  Lambda, not the rough-cut agent. If you set it to `false` on the agent, set
+  it on that Lambda instead.
+
+### Known issues
+
+- Producers see a failed rough cut's Saga note only when the stack's Saga key
+  is org-scoped. With a tenant-scoped key the note is written with a bare
+  `NTE-` id and does not show on the story.
+
+### Changed
+
+- A story's first rough cut embeds its clips faster. The
+  `EnsureEmbeddings` Map runs 10 clips at once instead of 3 (new optional
+  deploy setting `RoughCutEmbedConcurrency`, 1-30, default 10), and waits 35 s
+  before the first status poll instead of 30 s: Bedrock reports a Nova
+  embedding job `Completed` 30-32 s after it starts, so the 30 s poll just
+  missed it and every clip waited 60 s. Bedrock and Lambda throttling on the
+  embedding tasks is now retried with backoff instead of skipping the clip.
+  Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per
+  account and Region (shared with the Embed Video Content pipeline), so keep
+  the setting well under 30.
+
+### Fixed
+
+- A story's first rough cut no longer fails `RoughCutNoVideo` or comes out
+  short when its clips are embedded during that run. `GatherStoryContext`
+  reads `hasEmbeddings` before `EnsureEmbeddings` runs, so the agent skipped
+  the vector search for every clip embedded in the run. The Invoke Rough Cut
+  Agent Lambda now marks those clips from the embedding results, a vector
+  query that comes back short for clips embedded in the run is retried
+  briefly, and a cut with no vector hits covers V1 from the story's own clips.
+  `RoughCutNoVideo` remains for stories with no usable video.
+
+- A Generate Package cut no longer comes out short or with a gap in V1 when
+  the story's B-roll runs out
+  ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78)).
+  A Package shorter than its length floor (67.5 s for the 90 s target) gets
+  trailing B-roll cover up to 68 s. When the vector query returns fewer cover
+  segments than the cut needs, the agent adds the story's other low-speech
+  clips, then cuts unused parts of clips it already used, then repeats
+  clips, before it leaves a gap. Only a story with no usable cover still
+  leaves one. Cuts that the first pool can fill are laid out as before.
+- The rough-cut summary length matches V1. The model's soundbite audio on A2
+  no longer outlives the soundbite cap and the re-layout: A2 clips of a V1
+  soundbite are dropped (that audio plays from V1) and the rest are trimmed to
+  the end of V1. A2 is not part of the Cutter timeline, so a 92 s cut was
+  reported as 217 s with an `audio-past-v1` warning.
+- A failed rough cut now leaves a Saga story note (`/stories/{id}/notes`, as
+  story research writes) titled `Rough cut failed (<type>) - run <execution
+  name> [<reason>]`, with the reason and what to do next. Saga keeps the
+  note's first line as its title, so that line carries the run name, and a
+  retried write updates the run's note instead of adding a second one.
+  Producers see the note only when the stack's Saga key is org-scoped: a
+  tenant-scoped key writes notes with bare `NTE-` ids. It
+  also covers timeouts and story-read failures, which the agent never saw.
+  The rough-cut state machine writes it through `story-context-handler`'s
+  existing Saga access, so no new permissions or secrets; a failed write
+  never changes the run's result. The `roughCutStatus` write is removed,
+  since Saga drops that field.
+  ([#77](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/77))
+- Fresh builds of the `mimir-mcp-server` image start again. Its requirements
+  allowed mcp 2.x, which removed `mcp.server.fastmcp`, so the server exited
+  on import. It now requires `mcp>=1.30.0,<2`: capped below 2, with the floor
+  raised past the 1.x versions that have open advisories. Thanks
+  @vishalhabib99
+  ([#40](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/40)).
+
 ## [1.1.3] - 2026-12-09
 
 A patch release that makes rough cuts more reliable
@@ -559,7 +649,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.0...v1.1.1

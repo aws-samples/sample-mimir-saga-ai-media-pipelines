@@ -60,6 +60,18 @@ export class InfrastructureStack extends cdk.Stack {
     // the summary. Set to 'false' to keep summaries visual-only (avoids
     // Transcribe cost). Default: true.
     const enableTranscribeFallback = String(this.node.tryGetContext('enableTranscribeFallback') ?? 'true') !== 'false';
+    // How many clips the rough cut embeds at once when a story has clips with
+    // no embeddings (EnsureEmbeddings Map). Each clip holds one Nova 2
+    // Multimodal Embeddings async job for about 31 s. Bedrock allows 30
+    // concurrent async jobs per model per account and Region (quota
+    // L-44704E61, not adjustable), shared with the EmbedVideoContent state
+    // machine and any other rough cut running at the same time. Default 10
+    // leaves 20 for those. Integer 1-30.
+    const roughCutEmbedConcurrencyRaw = String(this.node.tryGetContext('roughCutEmbedConcurrency') ?? '').trim();
+    const roughCutEmbedConcurrency = roughCutEmbedConcurrencyRaw === '' ? 10 : Number(roughCutEmbedConcurrencyRaw);
+    if (!Number.isInteger(roughCutEmbedConcurrency) || roughCutEmbedConcurrency < 1 || roughCutEmbedConcurrency > 30) {
+      throw new Error(`RoughCutEmbedConcurrency ${JSON.stringify(roughCutEmbedConcurrencyRaw)} must be an integer from 1 to 30 (Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region).`);
+    }
     // Optional: only embed items whose Mimir metadata field `embeddingsFilterField`
     // equals one of `embeddingsFilterValues` (comma-separated, exact,
     // case-sensitive). Both unset = embed every video item.
@@ -1144,16 +1156,36 @@ export class InfrastructureStack extends cdk.Stack {
         ...(setsItemId ? { "mimirItemId": "{% $states.input.mimirItemId %}" } : {}),
       },
     }];
-    // Poll caps for the Transcribe (15 s wait) and embedding (30 s wait) loops:
-    // 10 and 20 minutes. Past the cap the asset is skipped like any other
-    // per-asset failure. The longest pre-agent phase seen is 386 s.
+    // Poll caps for the Transcribe (15 s wait) and embedding (35 s first wait,
+    // then 30 s) loops: 10 and 20 minutes. Past the cap the asset is skipped
+    // like any other per-asset failure. The longest pre-agent phase seen is 386 s.
     const transcribeMaxPolls = 40;
     const embedMaxPolls = 40;
+    // GetAsyncInvoke reports a Nova embedding job Completed 30-32 s after it
+    // was submitted (168 of 168 jobs in the Dec 2026 cold runs), so a first
+    // poll at 30 s just misses it and each clip waited 60 s. Waiting 35 s
+    // first finds it in one poll.
+    const embedFirstWaitSeconds = 35;
+    const embedPollWaitSeconds = 30;
+    // Bedrock and Lambda throttling (or the async-job quota being full) is
+    // retried with backoff instead of failing the clip into EmbedFailed.
+    // Up to 10+20+40+80+120+120 s, with jitter.
+    const embedThrottleRetry = {
+      "ErrorEquals": ["ThrottlingException", "ServiceQuotaExceededException", "TooManyRequestsException",
+        "ServiceUnavailableException", "Lambda.TooManyRequestsException"],
+      "IntervalSeconds": 10,
+      "MaxAttempts": 6,
+      "BackoffRate": 2,
+      "MaxDelaySeconds": 120,
+      "JitterStrategy": "FULL",
+    };
     const failureCatch = (state: string) => ({
       "ErrorEquals": ["States.ALL"],
-      "Next": "HandleFailure",
+      "Next": "WriteFailureNote",
       "Assign": {
         "errorMessage": `{% '${state}: ' & $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 1000) : '') %}`,
+        "failedState": state,
+        "failureError": "{% $states.errorOutput.Error %}",
       },
     });
     const roughCutDefinition = {
@@ -1556,7 +1588,7 @@ export class InfrastructureStack extends cdk.Stack {
         "EnsureEmbeddings": {
           "Type": "Map",
           "Items": "{% [$storyContext.assets[hasEmbeddings != true and itemType = 'video']] %}",
-          "MaxConcurrency": 3,
+          "MaxConcurrency": roughCutEmbedConcurrency,
           "ItemSelector": {
             "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}",
             "title": "{% $states.context.Map.Item.Value.title ? $states.context.Map.Item.Value.title : '' %}"
@@ -1710,6 +1742,7 @@ export class InfrastructureStack extends cdk.Stack {
                   }
                 },
                 "Retry": [
+                  embedThrottleRetry,
                   {
                     "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
                     "IntervalSeconds": 2,
@@ -1726,7 +1759,7 @@ export class InfrastructureStack extends cdk.Stack {
               },
               "WaitForEmbedGen": {
                 "Type": "Wait",
-                "Seconds": 30,
+                "Seconds": `{% $embedPolls = 0 ? ${embedFirstWaitSeconds} : ${embedPollWaitSeconds} %}`,
                 "Next": "PollEmbeddingStatus"
               },
               "PollEmbeddingStatus": {
@@ -1740,6 +1773,7 @@ export class InfrastructureStack extends cdk.Stack {
                   }
                 },
                 "Retry": [
+                  embedThrottleRetry,
                   {
                     "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
                     "IntervalSeconds": 2,
@@ -1787,6 +1821,7 @@ export class InfrastructureStack extends cdk.Stack {
                   }
                 },
                 "Retry": [
+                  embedThrottleRetry,
                   {
                     "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
                     "IntervalSeconds": 2,
@@ -1834,6 +1869,9 @@ export class InfrastructureStack extends cdk.Stack {
               // invoke-rough-cut-agent adds generatedTranscriptS3Uri to each asset.
               "storyContext": "{% $storyContext %}",
               "transcribeResults": "{% $exists($transcribeResults) ? $transcribeResults : [] %}",
+              // invoke-rough-cut-agent sets hasEmbeddings on the clips embedded
+              // in this run: $storyContext still has the value from before it.
+              "embeddingResults": "{% $exists($embeddingResults) ? $embeddingResults : [] %}",
               "storyId": "{% $storyId %}",
               "story": "{% $story %}",
               "triggeredByUserId": "{% $triggeredByUserId %}",
@@ -1846,6 +1884,40 @@ export class InfrastructureStack extends cdk.Stack {
         },
         "HandleSuccess": {
           "Type": "Succeed"
+        },
+        // Best effort: leave the producer a note on the story (#77), through
+        // story-context-handler's existing Saga access. Its result is
+        // discarded and any error goes on to HandleFailure, which still
+        // reports $errorMessage, so the note can never change the outcome.
+        "WriteFailureNote": {
+          "Type": "Task",
+          "Resource": "arn:aws:states:::lambda:invoke",
+          "Arguments": {
+            "FunctionName": storyContextHandler.functionArn,
+            "Payload": {
+              "action": "roughCutFailureNote",
+              // Passed explicitly, as GatherStoryContext gets them, so the
+              // note does not depend on the Lambda's environment.
+              "sagaApiKeySecretArn": sagaApiKeySecret.secretArn,
+              "sagaApiUrlSecretArn": sagaApiUrlSecret.secretArn,
+              "storyId": "{% $states.context.Execution.Input.storyId ? $states.context.Execution.Input.storyId : '' %}",
+              "roughCutType": "{% $states.context.Execution.Input.roughCutType ? $states.context.Execution.Input.roughCutType : 'ai-vo' %}",
+              "executionName": "{% $states.context.Execution.Name %}",
+              "error": "{% $failureError %}",
+              "failedState": "{% $failedState %}"
+            }
+          },
+          "TimeoutSeconds": 60,
+          "Retry": [
+            {
+              "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.TooManyRequestsException"],
+              "IntervalSeconds": 2,
+              "MaxAttempts": 2,
+              "BackoffRate": 2
+            }
+          ],
+          "Catch": [{ "ErrorEquals": ["States.ALL"], "Next": "HandleFailure" }],
+          "Next": "HandleFailure"
         },
         "HandleFailure": {
           "Type": "Fail",

@@ -100,15 +100,6 @@ def _shot_config(script_s=None, video_s=None, target_shot_s=None,
     }
 
 
-def failure_note_enabled() -> bool:
-    """Whether a failed run writes a short note to the story (default on).
-
-    ``ROUGH_CUT_FAILURE_NOTE=false`` (or ``0``, ``off``, ``no``) turns it off.
-    Read at call time so operators can flip it with an environment change.
-    """
-    value = os.environ.get("ROUGH_CUT_FAILURE_NOTE", "").strip().lower()
-    return value not in ("false", "0", "off", "no")
-
 
 # Shared editorial guidance on shot composition. Applied to VO/VOSOT/AI-VO cuts
 # so clip selection follows broadcast newsroom expectations. Kept generic (no customer

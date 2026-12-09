@@ -6,7 +6,8 @@
 //   object, and Map then fails with States.QueryEvaluationError.
 // - Each per-asset task catches into a skip state, so one asset's error does
 //   not fail the Map and drop transcripts/embeddings for every asset.
-// - HandleFailure reports the failing state and error, not a fixed string.
+// - HandleFailure reports the failing state and error, not a fixed string,
+//   after WriteFailureNote leaves the producer a note on the story (#77).
 // - TimeoutSeconds is in the definition (and in story-research's), and the
 //   Transcribe and embedding poll loops stop at a poll cap.
 // Reads the synthesized template, so it needs no AWS credentials. Set CDK_OUT
@@ -126,20 +127,47 @@ describe('rough-cut state machine resilience (synth)', () => {
       } else {
         assert.equal(choice.Default, l.skip);
       }
-      // ...and the cap keeps the loop well inside the 60-minute timeout.
+      // ...and the cap keeps the loop well inside the 60-minute timeout. A
+      // JSONata Seconds (first wait differs) counts at its largest value.
       const { n } = cap(choice.Choices.find((c) => cap(c.Condition)).Condition);
-      assert.ok(n * inner[l.wait].Seconds <= 1800, `${l.map} cap is ${n * inner[l.wait].Seconds}s`);
+      const s = inner[l.wait].Seconds;
+      const secs = typeof s === 'number' ? s : Math.max(...s.match(/\d+/g).map(Number));
+      assert.ok(n * secs <= 1800, `${l.map} cap is ${n * secs}s`);
     });
   }
 
-  it('carries the failing state and error into HandleFailure', () => {
+  it('carries the failing state and error into HandleFailure, through WriteFailureNote', () => {
     for (const name of ['GatherStoryContext', 'InvokeRoughCutAgent']) {
-      const c = states[name].Catch.find((x) => x.Next === 'HandleFailure');
-      assert.ok(c, `${name} does not catch into HandleFailure`);
+      const c = states[name].Catch.find((x) => x.Next === 'WriteFailureNote');
+      assert.ok(c, `${name} does not catch into WriteFailureNote`);
       assert.match(c.Assign.errorMessage, new RegExp(`'${name}: '`));
       assert.match(c.Assign.errorMessage, /\$states\.errorOutput\.Error/);
+      assert.equal(c.Assign.failedState, name);
+      assert.match(c.Assign.failureError, /\$states\.errorOutput\.Error/);
     }
     assert.equal(states.HandleFailure.Error, 'RoughCutPipelineError');
     assert.match(states.HandleFailure.Cause, /\$errorMessage/);
+  });
+
+  // #77: the failure note is best effort and cannot change the outcome.
+  it('writes the failure note through story-context-handler, then always fails with the original error', () => {
+    const note = states.WriteFailureNote;
+    assert.equal(note.Type, 'Task');
+    assert.equal(note.Resource, 'arn:aws:states:::lambda:invoke');
+    assert.equal(note.Arguments.FunctionName, states.GatherStoryContext.Arguments.FunctionName,
+      'same Lambda (and so the same Saga access) as GatherStoryContext');
+    const p = note.Arguments.Payload;
+    assert.equal(p.action, 'roughCutFailureNote');
+    // The Saga secret ARNs ride in the payload, not only in the Lambda's env.
+    assert.ok(p.sagaApiKeySecretArn, 'payload carries the Saga key secret ARN');
+    assert.ok(p.sagaApiUrlSecretArn, 'payload carries the Saga URL secret ARN');
+    assert.match(p.executionName, /\$states\.context\.Execution\.Name/);
+    assert.match(p.storyId, /\$states\.context\.Execution\.Input\.storyId/);
+    assert.match(p.error, /\$failureError/);
+    assert.equal(note.Next, 'HandleFailure');
+    assert.deepEqual(note.Catch, [{ ErrorEquals: ['States.ALL'], Next: 'HandleFailure' }],
+      'a failed note goes on to HandleFailure without touching $errorMessage');
+    assert.ok(!note.Assign, 'the note task assigns no variables');
+    assert.ok(note.TimeoutSeconds <= 60);
   });
 });
