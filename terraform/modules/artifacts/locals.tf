@@ -1,0 +1,63 @@
+data "aws_caller_identity" "current" {}
+data "aws_region" "current" {}
+data "aws_partition" "current" {}
+
+locals {
+  tags       = var.tags
+  account_id = data.aws_caller_identity.current.account_id
+  region     = data.aws_region.current.region
+  partition  = data.aws_partition.current.partition
+
+  bucket_name  = "${var.name_prefix}-artifacts-${local.account_id}-${local.region}"
+  project_name = "${var.name_prefix}-artifacts"
+
+  job_script = file("${path.module}/codebuild-job.sh")
+
+  # One batch job per image, one for the zips, and a final manifest job that
+  # waits for all of them.
+  image_jobs = [
+    for key in sort(keys(var.images)) : {
+      identifier = "image_${replace(key, "-", "_")}"
+      env = {
+        type            = var.images[key].architecture == "arm64" ? "ARM_CONTAINER" : "LINUX_CONTAINER"
+        image           = var.images[key].architecture == "arm64" ? var.arm_build_image : var.x86_build_image
+        compute-type    = var.images[key].architecture == "arm64" ? var.arm_compute_type : var.x86_compute_type
+        privileged-mode = true
+        variables = {
+          JOB           = "image"
+          IMAGE_KEY     = key
+          IMAGE_CONTEXT = var.images[key].context
+        }
+      }
+    }
+  ]
+  x86_env = {
+    type         = "LINUX_CONTAINER"
+    image        = var.x86_build_image
+    compute-type = var.x86_compute_type
+  }
+
+  buildspec = yamlencode({
+    version = "0.2"
+    batch = {
+      fast-fail = true
+      build-graph = concat(
+        [{ identifier = "zips", env = merge(local.x86_env, { variables = { JOB = "zips" } }) }],
+        local.image_jobs,
+        [{
+          identifier = "manifest"
+          depend-on  = concat(["zips"], [for j in local.image_jobs : j.identifier])
+          env        = merge(local.x86_env, { variables = { JOB = "manifest" } })
+        }],
+      )
+    }
+    phases = {
+      build = {
+        commands = [
+          "cat > /tmp/codebuild-job.sh <<'CODEBUILD_JOB_EOF'\n${local.job_script}\nCODEBUILD_JOB_EOF",
+          "bash /tmp/codebuild-job.sh",
+        ]
+      }
+    }
+  })
+}
