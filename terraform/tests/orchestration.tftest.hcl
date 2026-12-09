@@ -53,8 +53,8 @@ variables {
   force_destroy         = true
   secret_values_version = 1
   mimir_action_suffix   = "tftest"
-  # Placeholders: the module declares these without a default (see report),
-  # and apply needs a value even when manage_secret_values = false.
+  # Placeholders: terraform test asks for every ephemeral input on an apply run,
+  # even one with a null default and manage_secret_values = false.
   mimir_api_key = "tftest-not-a-real-key"
   saga_api_key  = "tftest-not-a-real-key"
   saga_api_url  = "https://saga.example.test"

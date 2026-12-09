@@ -1,0 +1,17 @@
+{
+  "$comment": "Known, intended differences between the CDK app and the Terraform pipeline module, for scripts/tf-parity.js --allowlist. aliases map a Terraform key to the CDK key it replaces; ignore entries are category:key[:field] ids (or category:*) that do not fail the run; notes explain each. Keep every entry explained. Resource types the script does not compare need no entry: for example the optional per-state-machine failed-executions alarms (alarm_sns_topic_arn), log deliveries and Cognito.",
+  "aliases": {
+    "iam": {
+      "role:agentcore-runtime": "role:shared-memory-execution-role",
+      "role:apigw-cloudwatch": "role:cloud-watch-role",
+      "role:bedrock-logging": "role:bedrock-logging-role",
+      "role:mcp-gateway": "role:gateway-role"
+    }
+  },
+  "ignore": [
+    "iam:role:code-build-project-role"
+  ],
+  "notes": {
+    "iam:role:code-build-project-role": "Image builds move from the CDK AgentCore stack to the artifacts module's CodeBuild projects, which the parity run does not plan."
+  }
+}

@@ -11,6 +11,7 @@ AWS CDK project that integrates Mimir (media asset management) and Saga (editori
 - [Prerequisites](#prerequisites)
 - [One-Click Deployment (CloudFormation + CodeBuild)](#one-click-deployment-cloudformation--codebuild)
 - [Local Deployment (for developers)](#local-deployment-for-developers)
+- [Terraform Deployment](#terraform-deployment)
 - [Configuration](#configuration)
 - [Graphics Templates (Bodymovin Export)](#graphics-templates-bodymovin-export)
 - [Scripts](#scripts)
@@ -226,6 +227,10 @@ Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: overri
 ```
 
 Deploys all 5 stacks in dependency order: Observability → Infrastructure → AgentCore → SagaFeeds → McpGateway.
+
+## Terraform Deployment
+
+The same pipeline is also available as Terraform modules (`terraform/modules/artifacts` and `terraform/modules/pipeline`) for accounts managed with Terraform. Code and images are built in your account by CodeBuild, API keys are written to Secrets Manager as write-only values, and account-wide settings sit behind a flag. See [terraform/README.md](terraform/README.md) for how the modules work and how to pin them to a release tag, and [terraform/examples/standalone](terraform/examples/standalone/README.md) for a complete deployment.
 
 ## Configuration
 

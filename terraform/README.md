@@ -1,0 +1,191 @@
+# Terraform
+
+Terraform modules that deploy the same pipeline as the CDK app in this
+repository, for teams that manage their AWS accounts with Terraform. The CDK app
+(`deploy.sh`) stays the primary path; both are built from the same sources and
+released under the same tags.
+
+```
+terraform/
+  modules/
+    artifacts/          artifact S3 bucket, ECR repositories, CodeBuild projects that build a release
+    pipeline/           everything the CDK app deploys (Lambdas, Step Functions, APIs, AgentCore, ...)
+  examples/standalone/  root module that deploys both into one account (start here)
+  tests/                terraform test files (mocked AWS provider) and the parity allowlist
+```
+
+## CDK or Terraform
+
+| | CDK (`deploy.sh`) | Terraform (`terraform/`) |
+|---|---|---|
+| Builds code and images | on the machine that deploys (npm, Docker, FFmpeg download) | in your account, by the `artifacts` module's CodeBuild projects; Terraform runs need no Docker or npm |
+| Secrets | filled from `parameters.json` by a script after deploy | written by Terraform as write-only values, never in state |
+| Account-wide settings | always managed | behind `manage_account_settings` |
+| Mimir registration | custom resource on every deploy | `aws_lambda_invocation`, on apply and destroy, behind `register_mimir_integrations` |
+| Naming | fixed `msai-` prefix | `name_prefix` and `ssm_prefix`, so two copies fit in one account |
+
+Both create the same resources with the same names (with `name_prefix =
+"msai"`). Do not manage one deployment with both tools.
+
+Shared sources: Lambda code (`lambda/`), agents (`agents/`), state machine
+definitions (`state-machines/*.asl.json`, read by CDK and rendered by Terraform
+with `templatefile`), Lottie templates (`graphics/templates/`) and the build
+script (`scripts/build-artifacts.sh`).
+
+## Modules
+
+### `artifacts`
+
+Creates the artifact bucket, one ECR repository per image and the CodeBuild
+projects that check out this repository at a tag and run
+`scripts/build-artifacts.sh`. A build writes:
+
+```
+s3://<artifact_bucket>/<version>/lambda/<lambda-key>.zip
+s3://<artifact_bucket>/<version>/layers/<layer-key>.zip
+s3://<artifact_bucket>/<version>/manifest.json
+<repository>:<version>   (images)
+```
+
+Outputs: `bucket_id`, `bucket_arn`, `image_repository_urls` (by image key),
+`codebuild_project_names`.
+
+### `pipeline`
+
+Main inputs (see `modules/pipeline/variables*.tf` for all of them, with
+descriptions and validation):
+
+| Input | Purpose |
+|---|---|
+| `name_prefix`, `ssm_prefix`, `tags` | naming and tags (every taggable resource gets `tags`) |
+| `artifact_bucket`, `artifact_version` | which build to deploy; the module reads `<version>/manifest.json` |
+| `artifact_manifest` | the manifest as an object instead (tests) |
+| `mimir_instance`, `mimir_allowed_tenant`, `mimir_allowed_issuer`, `mimir_allowed_audience` | Mimir API and custom-action JWT checks |
+| `manage_secret_values`, `mimir_api_key`, `saga_api_key`, `saga_api_url`, `secret_values_version` | API keys (write-only, see below) |
+| `manage_account_settings` | account-wide singletons (see below) |
+| `register_mimir_integrations`, `mimir_action_suffix` | Mimir custom actions and webhooks |
+| `enable_mcp_gateway`, `alarm_sns_topic_arn`, `force_destroy` | MCP gateway, optional failed-execution alarms, teardown |
+| `summary_field_name`, `graphics_template_prefix`, `embeddings_filter_*`, `visibility_group_map` | the same options as the CDK context keys |
+
+Outputs include `api_urls`, `lambda_function_names`, `lambda_function_arns`,
+`bucket_names`, `table_names`, `secret_arns`, `ssm_parameter_names`,
+`state_machine_arns`, `agent_runtime_arns`, the MCP gateway URL and Cognito
+client id, and `mimir_registration_result`.
+
+## Using the modules from your own root module
+
+Reference the modules with a git source pinned to a release tag. Upgrading is
+bumping `ref` in both blocks, building that tag, and setting `artifact_version`
+to it.
+
+```hcl
+module "media_pipeline_artifacts" {
+  source = "git::https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines.git//terraform/modules/artifacts?ref=vX.Y.Z"
+
+  name_prefix = "media"
+  tags        = { Team = "media-platform" }
+}
+
+module "media_pipeline" {
+  source = "git::https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines.git//terraform/modules/pipeline?ref=vX.Y.Z"
+
+  name_prefix      = "media"
+  ssm_prefix       = "/media-pipeline"
+  tags             = { Team = "media-platform" }
+  artifact_bucket  = module.media_pipeline_artifacts.bucket_id
+  artifact_version = "vX.Y.Z"
+
+  mimir_instance       = "your-instance"
+  mimir_allowed_tenant = var.mimir_tenant_id
+
+  manage_account_settings     = false # another stack owns them in this account
+  register_mimir_integrations = true
+
+  mimir_api_key = var.mimir_api_key # declare it sensitive = true, ephemeral = true
+  saga_api_key  = var.saga_api_key
+  saga_api_url  = var.saga_api_url
+}
+```
+
+The two modules can live in one workspace (apply the artifacts module first, as
+the standalone example does) or in two, with the bucket name passed between
+them.
+
+## Artifacts flow
+
+1. Apply the `artifacts` module.
+2. Build a tag: `aws codebuild start-build --project-name <project>
+   --source-version vX.Y.Z` for each project in `codebuild_project_names`, and
+   wait for the builds to succeed. `<version>/manifest.json` appears when they
+   finish.
+3. Apply the `pipeline` module with `artifact_version = "vX.Y.Z"`. Lambda
+   `source_code_hash` comes from the manifest, and images are referenced by tag
+   or digest, so only what the build changed is updated.
+
+No build runs inside `terraform apply`. The standalone example's
+[README](examples/standalone/README.md) walks through these steps.
+
+## Secrets
+
+The Mimir and Saga API keys and the Saga URL are input variables marked
+`sensitive` and `ephemeral`, and the module writes them only to
+`aws_secretsmanager_secret_version.secret_string_wo`. Write-only values are
+never stored in state or plan files (Terraform >= 1.11). Terraform sends them
+only when `secret_values_version` changes, so bump it to rotate a key. Pass the
+values from the environment (`TF_VAR_mimir_api_key`) or from your Terraform
+platform's sensitive workspace variables, never from a committed file.
+
+With `manage_secret_values = false` the secrets are created empty and you fill
+them yourself, as the CDK path does. The webhook token and the Saga actions API
+key are generated as ephemeral values and written the same way.
+
+What does reach state: the Cognito app client secret of the MCP gateway (a
+computed attribute, marked sensitive) and the registration Lambda's input and
+result, which hold ARNs and URLs only. Keep state encrypted and
+access-controlled.
+
+## Account-wide settings
+
+These exist once per account and Region, and Terraform takes over whatever is
+already configured:
+
+- API Gateway account CloudWatch Logs role
+- Bedrock model invocation logging
+- X-Ray trace segment destination and indexing rule (Transaction Search), with
+  their log group and resource policy
+
+`manage_account_settings = true` (the default) creates them. Set it to `false`
+when another stack or team owns them, including a CDK deployment of this sample
+in the same account and Region.
+
+The MediaConvert `Default` queue setting that Vertical Reframe (Smart Cropping)
+needs in us-west-2 has no Terraform attribute; `deploy.sh` shows the one-time
+CLI step.
+
+## Tests and parity
+
+- `terraform test` (from this directory) plans the example and the pipeline
+  module with a mocked AWS provider and checks invariants: every Lambda takes its
+  code from the manifest, secrets have no plaintext value, the account-settings
+  and registration flags create nothing when off, resources carry the tags.
+- `.github/workflows/terraform.yml` runs `terraform fmt`, `validate` for every
+  module and example, `tflint` and `terraform test` on pull requests, once with
+  the newest 6.x AWS provider and once with the 6.73.0 minimum.
+- `scripts/tf-parity.js` compares the synthesized CDK templates with a
+  Terraform plan or state (`terraform show -json`): Lambda settings, IAM actions
+  per role, SSM names, state machine definitions, buckets, tables, secrets, API
+  methods and AgentCore runtimes, matched by name. Known differences are listed
+  with reasons in `tests/parity-allowlist.json`:
+
+  ```bash
+  npx cdk synth --quiet
+  terraform -chdir=terraform/examples/standalone plan -out=tfplan -var artifact_version=vX.Y.Z
+  terraform -chdir=terraform/examples/standalone show -json tfplan > /tmp/plan.json
+  node scripts/tf-parity.js --cdk-out cdk.out --tf-json /tmp/plan.json \
+    --tf-prefix <name_prefix> --tf-ssm-prefix <ssm_prefix> \
+    --allowlist terraform/tests/parity-allowlist.json
+  ```
+
+  A plan leaves values that depend on new resources unknown (some IAM policies
+  and API paths); those are reported as unknown. Run it against state after an
+  apply for full coverage.

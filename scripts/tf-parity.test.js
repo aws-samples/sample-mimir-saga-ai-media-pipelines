@@ -115,11 +115,11 @@ test('CDK model: named Lambdas only, role owners, per-stack logical ids, resolve
 
 test('matching plan: no mismatches; plan-only unknowns are reported, not failed', () => {
   const r = run(tfPlan());
-  assert.deepEqual(mismatches(r), ['api:?', 'api:mimir-custom-actions-api']);
-  // The API placement is unknown in a plan: allowlisting the category passes the run.
-  const ok = run(tfPlan(), { aliases: {}, ignore: ['api:*'], notes: {} });
-  assert.equal(ok.failed, false);
-  assert.match(formatTable(ok), /0 mismatch\(es\)/);
+  assert.deepEqual(mismatches(r), []);
+  assert.equal(r.failed, false);
+  // API methods cannot be placed in a plan: reported as unknown.
+  assert.deepEqual(r.rows.filter((x) => x.status === 'unknown').map((x) => x.id), ['api:?', 'api:mimir-custom-actions-api']);
+  assert.match(formatTable(r), /0 mismatch\(es\), 0 allowed, 2 unknown at plan/);
 });
 
 test('differences are reported per field and fail the run', () => {
@@ -213,4 +213,20 @@ test('synthesized app: every state machine definition resolves without leftover 
     assert.doesNotMatch(v.definition, /<<(ref|getatt|fn)/, `${k} has an unresolved reference`);
   }
   assert.ok(UNKNOWN);
+});
+
+test('naming: AgentCore "_" names, service roles and the shipped allowlist', () => {
+  const rc = (type, after) => ({ address: `x.${type}`, mode: 'managed', type, change: { actions: ['create'], after, after_unknown: {} } });
+  const { model } = extractTf({
+    resource_changes: [
+      rc('aws_bedrockagentcore_agent_runtime', { agent_runtime_name: 'msaitf_xml_processor_agent' }),
+      rc('aws_iam_role', { name: 'msaitf-transcribe-service-role' }),
+      rc('aws_iam_role', { name: 'msaitf-summarize-content-sfn' }),
+      rc('aws_sfn_state_machine', { name: 'msaitf-summarize-content', definition: '{}' }),
+    ],
+  }, OPTS);
+  assert.deepEqual(Object.keys(model.agentcore), ['xml-processor-agent']);
+  assert.deepEqual(Object.keys(model.iam).sort(), ['role:transcribe-service-role', 'sfn:summarize-content']);
+  const allow = require('./tf-parity').loadAllowlist(path.join(__dirname, '..', 'terraform', 'tests', 'parity-allowlist.json'));
+  for (const id of allow.ignore) assert.ok(allow.notes[id], `allowlist entry ${id} needs a note`);
 });

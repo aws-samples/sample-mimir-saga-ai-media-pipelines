@@ -16,6 +16,13 @@ ssm_prefix  = "/MimirSagaAI"
 
 mimir_instance = "your-mimir-instance"
 
+# Mimir custom-action authentication. Use your tenant id, and the issuer and
+# audience from https://<mimir_instance>.mjoll.no/api/v1 (clientConfig
+# cognitoEndpoint and appClientId), as scripts/derive-mimir-auth.js does.
+mimir_allowed_tenant   = "your-mimir-tenant-id"
+mimir_allowed_issuer   = "https://cognito-idp.<region>.amazonaws.com/<user-pool-id>"
+mimir_allowed_audience = "your-app-client-id"
+
 # Set false if this account and Region already has API Gateway CloudWatch
 # logging, Bedrock model invocation logging or X-Ray Transaction Search set up by
 # something else (for example a CDK deployment of this sample).
