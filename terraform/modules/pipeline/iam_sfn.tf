@@ -532,7 +532,7 @@ locals {
           "dynamodb:UpdateItem",
         ]
         Effect   = "Allow"
-        Resource = "arn:aws:dynamodb:${local.region}:${local.account_id}:table/msai-saga-feed-items"
+        Resource = local.table_arns["saga-feed-items"]
       },
       {
         Action = [

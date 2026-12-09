@@ -274,6 +274,7 @@ export class SagaFeedsStack extends cdk.Stack {
         MimirDetailsHandlerLambdaArn: mimirDetailsHandlerLambda.functionArn,
         MoveFileToProcessedLambdaArn: moveFileToProcessedLambda.functionArn,
         ParseXmlFeedDataLambdaArn: parseXmlFeedDataLambda.functionArn,
+        SagaFeedItemsTableName: sagaFeedItemsTableName,
         SagaFeedLambdaArn: sagaFeedLambda.functionArn,
         UpdateMimirTitleLambdaArn: updateMimirTitleLambda.functionArn,
       },

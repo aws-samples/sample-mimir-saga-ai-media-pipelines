@@ -317,6 +317,11 @@
       "key": "parse-xml-feeddata",
       "attribute": "arn"
     },
+    "SagaFeedItemsTableName": {
+      "kind": "table",
+      "key": "saga-feed-items",
+      "attribute": "name"
+    },
     "SagaFeedLambdaArn": {
       "kind": "lambda",
       "key": "saga-feed-handler",

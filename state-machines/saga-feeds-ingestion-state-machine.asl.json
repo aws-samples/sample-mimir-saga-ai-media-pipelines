@@ -22,7 +22,7 @@
       "Type": "Task",
       "Resource": "arn:aws:states:::dynamodb:updateItem",
       "Arguments": {
-        "TableName": "msai-saga-feed-items",
+        "TableName": "${SagaFeedItemsTableName}",
         "Key": {
           "title": {
             "S": "{% $substring($fileName, 0, 9) %}"
@@ -103,7 +103,7 @@
       "Type": "Task",
       "Resource": "arn:aws:states:::dynamodb:updateItem",
       "Arguments": {
-        "TableName": "msai-saga-feed-items",
+        "TableName": "${SagaFeedItemsTableName}",
         "Key": {
           "title": {
             "S": "{% $uri %}"
@@ -293,7 +293,7 @@
       "Type": "Task",
       "Resource": "arn:aws:states:::dynamodb:updateItem",
       "Arguments": {
-        "TableName": "msai-saga-feed-items",
+        "TableName": "${SagaFeedItemsTableName}",
         "Key": {
           "title": {
             "S": "{% $substring($fileName, 0, 9) %}"

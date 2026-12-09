@@ -179,3 +179,29 @@ run "orchestration_variants_and_flags_off" {
     error_message = "flags"
   }
 }
+
+run "another_prefix_reaches_no_default_named_resource" {
+  command = apply
+
+  module {
+    source = "./modules/pipeline"
+  }
+  variables {
+    name_prefix                 = "msaitest"
+    ssm_prefix                  = "/msaitest"
+    manage_secret_values        = false
+    manage_account_settings     = false
+    register_mimir_integrations = false
+  }
+
+  # A literal "msai-" in a shared ASL file or a policy would point a second
+  # deployment at the first deployment's resources.
+  assert {
+    condition     = alltrue([for k, sm in aws_sfn_state_machine.this : !strcontains(sm.definition, "msai-")])
+    error_message = "A state machine definition names a msai- resource under another prefix."
+  }
+  assert {
+    condition     = alltrue([for k, p in aws_iam_role_policy.sfn : !strcontains(p.policy, "msai-")])
+    error_message = "A state machine policy names a msai- resource under another prefix."
+  }
+}
