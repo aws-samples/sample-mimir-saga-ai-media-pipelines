@@ -172,7 +172,7 @@ Deploy without a local development environment. A small CloudFormation stack cre
        ParameterKey=MimirAllowedTenant,ParameterValue='<your-mimir-tenant-id>'
    ```
 
-   The Mimir token issuer and audience are derived from `MimirInstance` at deploy time. Set `MimirAllowedTenant`, or any Mimir user in your region can trigger your custom actions; see [Mimir custom action authentication](#mimir-custom-action-authentication).
+   `MimirInstance` (default `us`) sets the Mimir API host, `https://<MimirInstance>.mjoll.no`, for every function that calls Mimir and for the registration of the custom actions and webhooks. The Mimir token issuer and audience are derived from it at deploy time. Set `MimirAllowedTenant`, or any Mimir user in your region can trigger your custom actions; see [Mimir custom action authentication](#mimir-custom-action-authentication).
 
    Or upload `scripts/deploy-pipeline.yaml` in the [CloudFormation console](https://console.aws.amazon.com/cloudformation/home#/stacks/create) and fill in the parameters.
 
@@ -272,7 +272,7 @@ Mimir uses one Cognito user pool and one app client for **all tenants in a regio
 
 Deployer steps:
 
-1. Set `MimirInstance` (e.g. `us`). `./deploy.sh` reads `https://<MimirInstance>.mjoll.no/api/v1` (public, no login) and passes the issuer and audience to CDK. Values you put in `MimirAllowedIssuer` / `MimirAllowedAudience` win. If your Mimir host is not `<instance>.mjoll.no`, export `MIMIR_API_BASE=https://<your-mimir-host>` before `./deploy.sh`.
+1. Set `MimirInstance` (e.g. `us`). `./deploy.sh` reads `https://<MimirInstance>.mjoll.no/api/v1` (public, no login) and passes the issuer and audience to CDK. Values you put in `MimirAllowedIssuer` / `MimirAllowedAudience` win. If your Mimir host is not `<instance>.mjoll.no`, export `MIMIR_API_BASE=https://<your-mimir-host>` before `./deploy.sh`; the stack then uses that host for every Mimir API call as well.
 2. Set `MimirAllowedTenant` to your Mimir tenant id. If you don't know it, either ask Mimir support, or deploy once without it, run any custom action (e.g. **Summarize**), and search the `<prefix>-mimir-handler` CloudWatch log for `MIMIR_ALLOWED_TENANT is not set; allowing tenant`. The quoted value is the tenant of the user who ran the action; confirm it is yours.
 3. Redeploy. For the CodeBuild deployment, pass `MSAI_PARAM_OVERRIDES='{"MimirAllowedTenant":"<id>"}'` to `start-build`.
 

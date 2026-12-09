@@ -2,6 +2,8 @@ const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client
 const { randomUUID } = require('crypto');
 
 const secretsClient = new SecretsManagerClient();
+// Set by the stack from MimirInstance (lib/mimir-api-base.ts); us when unset.
+const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 
 let cachedMimirApiKey = null;
 let cachedChapterFormId = null;
@@ -55,7 +57,7 @@ async function getMimirApiKey() {
   return cachedMimirApiKey;
 }
 
-async function getChapterFormId(apiKey, mimirInstance = 'us') {
+async function getChapterFormId(apiKey) {
   // Return cached value if available
   if (cachedChapterFormId) return cachedChapterFormId;
 
@@ -66,7 +68,7 @@ async function getChapterFormId(apiKey, mimirInstance = 'us') {
     return cachedChapterFormId;
   }
 
-  const base = `https://${mimirInstance}.mjoll.no/api/v1/mdfs`;
+  const base = `${MIMIR_BASE_URL}/api/v1/mdfs`;
   const headers = {
     'Content-Type': 'application/json',
     'x-mimir-cognito-id-token': `Bearer ${apiKey}`,
@@ -219,8 +221,7 @@ exports.handler = async (event) => {
     console.log('Updating Mimir with chapters:', JSON.stringify(requestBody, null, 2));
     
     // Call Mimir API to update timed metadata
-    const mimirBaseUrl = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
-    const mimirUrl = `${mimirBaseUrl}/api/v1/items/${itemId}/timedMetadata`;
+    const mimirUrl = `${MIMIR_BASE_URL}/api/v1/items/${itemId}/timedMetadata`;
     
     const response = await fetch(mimirUrl, {
       method: 'PUT',
