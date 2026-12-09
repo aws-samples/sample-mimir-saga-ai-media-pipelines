@@ -146,7 +146,7 @@ class TestPoolSoundbite:
         # The two on-topic answers (2-11 s), not the question, within the 10 s cap.
         assert sot["inPoint"] == 2000
         assert 8900 <= sot["outPoint"] <= 11000
-        assert sot["outPoint"] - sot["inPoint"] <= 10000  # 30 s target - 20 s live read
+        assert sot["outPoint"] - sot["inPoint"] <= _VOSOT_SHOT["max_soundbite_s"] * 1000
         # Gapless cover around it, to the 30 s target.
         cursor = 0
         for c in v1:

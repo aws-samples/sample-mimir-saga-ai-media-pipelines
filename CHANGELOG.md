@@ -45,6 +45,19 @@ upgrade to that version; a version without it needs only a redeploy. The
   (`v1-not-gapless`, `v1-length-off-target`, `no-soundbite`,
   `soundbite-share-high`, `no-ai-voice`, `audio-past-v1`). The other
   summary fields are unchanged.
+- Soundbites no longer run a VOSOT or Package far past its target length.
+  A VOSOT keeps one soundbite of at most 10 s (the time the 20 s live read
+  leaves in the 30 s target), so it stays at 30 s. In a Package,
+  soundbites fill at most half of V1 and V1 stays within 25% of the 90 s
+  target: the lowest-ranked soundbites (match confidence, then relevance)
+  are dropped first. Soundbites are trimmed at the end of a transcript
+  sentence, else a word, else a whole frame. The caps are in the profile
+  config (`VOSOT_MAX_SOUNDBITE_S`, `PACKAGE_MAX_SOUNDBITE_SHARE_PCT`). VO
+  and AI VO are unchanged. Fixes
+  [#29](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/29);
+  part of
+  [#13](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/13),
+  which also covers cuts that come out too short.
 
 ## [1.1.2] - 2026-12-08
 

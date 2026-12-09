@@ -2,7 +2,7 @@ from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from strands import Agent
 from strands.models import BedrockModel
 from prompts import SCRIPT_ANALYSIS_PROMPT, SOURCE_MATERIAL_PROMPT, TIMELINE_ASSEMBLY_PROMPT
-from profiles import get_profile, DEFAULT_ROUGH_CUT_TYPE, ROUGH_CUT_PROFILES
+from profiles import get_profile, DEFAULT_ROUGH_CUT_TYPE, ROUGH_CUT_PROFILES, SHORT_FORM_LENGTH_TOLERANCE, PACKAGE_LENGTH_TOLERANCE
 from tools import get_transcript, get_generated_transcript, query_embeddings, get_mimir_item_details, create_timeline, update_story_status, get_word_timing, generate_voiceover, upload_voiceover_to_mimir, create_or_update_linear_instance, _build_linear_instance_slate, sanitize_for_tts, synthesize_speech_mp3
 import json
 import logging
@@ -2308,6 +2308,119 @@ def _ensure_soundbite(assembly: dict, source_material: dict, shot_config: dict =
     return clip
 
 
+def _clip_ms(clip: dict) -> int:
+    """A clip's length: ``duration``, else outPoint - inPoint."""
+    dur = clip.get("duration") or 0
+    if dur <= 0:
+        dur = max(0, (clip.get("outPoint") or 0) - (clip.get("inPoint") or 0))
+    return int(dur)
+
+
+def _trim_soundbite(clip: dict, max_ms: int, min_ms: int) -> bool:
+    """Shorten *clip* to at most *max_ms*, keeping its in-point.
+
+    The new out-point is the last transcript sentence end that fits, else the
+    last word end, else ``in + max_ms``; ends earlier than ``in + min_ms`` are
+    not used. The length is snapped down to a whole 29.97 fps frame. Returns
+    True when the clip changed.
+    """
+    if _clip_ms(clip) <= max_ms:
+        return False
+    in_ms = int(clip.get("inPoint") or 0)
+    lo, hi = in_ms + min_ms, in_ms + max_ms
+    sentences = _transcript_sentences(clip.get("mimirItemId", ""))
+    ends = [s["endMs"] for s in sentences if lo <= s["endMs"] <= hi]
+    if not ends:
+        ends = [w["endMs"] for s in sentences for w in s["words"] if lo <= w["endMs"] <= hi]
+    dur = _frame_floor_ms((max(ends) if ends else hi) - in_ms)
+    start = clip.get("start", 0) or 0
+    clip.update({"outPoint": in_ms + dur, "duration": dur, "end": start + dur})
+    return True
+
+
+def _cap_soundbites(assembly: dict, source_material: dict, shot_config: dict = None):
+    """Apply the profile's soundbite caps to the V1 clips (#13, #29).
+
+    Runs before the re-layout, when every V1 clip is a soundbite (cover is
+    added by the rebuild). Caps come from the shot config and are off when
+    unset (VO, AI VO):
+
+    - ``max_soundbite_s``: each bite is trimmed to this length (VOSOT 10 s).
+    - ``max_soundbite_count``: only the best N bites stay (VOSOT 1).
+    - ``max_soundbite_share``: soundbites fill at most this share of V1
+      (Package 50%). V1 is the soundbites plus the A1 voice-over packed back
+      to back, so the soundbite budget is ``VO * share / (1 - share)``, and
+      also at most ``target * (1 + length_tolerance) - VO`` so V1 stays inside
+      the target tolerance. With no VO on A1 only the length limit applies.
+      Bites are kept best first; the first one over the budget is trimmed to
+      what is left when that is at least the minimum shot length, and the
+      rest are dropped. The best bite always stays.
+
+    Best = the bite's Source Material pkg_sot candidate by ``matchConfidence``,
+    then ``relevanceScore``, then script order; bites from no candidate rank
+    last, in timeline order. Returns ``(before, after)`` as (count, ms) pairs,
+    or None when no cap applies.
+    """
+    shot = shot_config or {}
+    max_count = shot.get("max_soundbite_count")
+    max_ms = int((shot.get("max_soundbite_s") or 0) * 1000)
+    share = shot.get("max_soundbite_share")
+    bites = _track_clips(assembly, 1)
+    if not bites or not (max_count or max_ms or share):
+        return None
+    min_ms = int(shot.get("min_shot_duration_s", 3) * 1000)
+
+    best_cand = {}
+    for order, _section, cand in _sot_section_candidates(source_material):
+        mid = cand.get("mimirItemId")
+        try:
+            relevance = float(cand.get("relevanceScore") or 0)
+        except (TypeError, ValueError):
+            relevance = 0.0
+        key = (_CONFIDENCE_RANK.get(cand.get("matchConfidence"), 3), -relevance, order)
+        if mid and (mid not in best_cand or key < best_cand[mid]):
+            best_cand[mid] = key
+    ranked = sorted(bites, key=lambda c: (best_cand.get(c.get("mimirItemId"), (4, 0, 0)),
+                                          c.get("start", 0) or 0))
+    before = (len(bites), sum(_clip_ms(c) for c in bites))
+
+    if max_ms:
+        for c in ranked:
+            _trim_soundbite(c, max_ms, min_ms)
+    if max_count:
+        ranked = ranked[:max_count]
+    if share:
+        vo_ms = sum(_clip_ms(c) for c in _track_clips(assembly, 3))
+        target_ms = int(shot.get("target_video_duration_s", 0) * 1000)
+        budget = (target_ms * (1 + (shot.get("length_tolerance") or 0)) - vo_ms
+                  if target_ms else float("inf"))
+        if vo_ms > 0 and share < 1:
+            budget = min(budget, vo_ms * share / (1 - share))
+        kept, left = [], budget
+        for c in ranked:
+            if _clip_ms(c) <= left:
+                kept.append(c)
+                left -= _clip_ms(c)
+            elif left >= min_ms:
+                _trim_soundbite(c, int(left), min_ms)
+                kept.append(c)
+                left -= _clip_ms(c)
+        if not kept:
+            _trim_soundbite(ranked[0], max(min_ms, int(budget)), min_ms)
+            kept = ranked[:1]
+        ranked = kept
+
+    keep = {id(c) for c in ranked}
+    _v1_track(assembly)["clips"] = [c for c in bites if id(c) in keep]
+    after = (len(ranked), sum(_clip_ms(c) for c in ranked))
+    if after != before:
+        logger.warning(
+            f"Soundbite caps: V1 soundbites {before[0]} ({before[1]}ms) -> "
+            f"{after[0]} ({after[1]}ms) (count cap {max_count}, length cap "
+            f"{max_ms or None}ms, share cap {share})")
+    return before, after
+
+
 def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis: dict,
                           shot_config: dict = None) -> None:
     """Rebuild B-roll placement across V1 and V2 (broadcast track layout).
@@ -2576,8 +2689,8 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
 # Same limits as the post-deploy smoke check: V1 within ±15% of a short-form
 # target or ±25% of a Package target, soundbites at most half of V1, and the
 # summary length within 1 s of V1.
-_SHORT_FORM_LENGTH_TOLERANCE = 0.15
-_PACKAGE_LENGTH_TOLERANCE = 0.25
+_SHORT_FORM_LENGTH_TOLERANCE = SHORT_FORM_LENGTH_TOLERANCE
+_PACKAGE_LENGTH_TOLERANCE = PACKAGE_LENGTH_TOLERANCE
 _MAX_SOUNDBITE_SHARE = 0.5
 _MAX_PAST_V1_MS = 1000
 
@@ -2615,8 +2728,9 @@ def _quality_summary(assembly: dict, shot_config: dict = None, include_sot: bool
     sot_ms = sum(span(c) for c in soundbites)
     share = round(sot_ms / v1_end, 3) if v1_end else 0
     target_ms = int((shot_config or {}).get("target_video_duration_s", 0) * 1000)
-    tolerance = (_SHORT_FORM_LENGTH_TOLERANCE if _short_form_target_ms(shot_config)
-                 else _PACKAGE_LENGTH_TOLERANCE)
+    tolerance = (shot_config or {}).get("length_tolerance") or (
+        _SHORT_FORM_LENGTH_TOLERANCE if _short_form_target_ms(shot_config)
+        else _PACKAGE_LENGTH_TOLERANCE)
 
     warnings = []
     if v1 and not gapless:
@@ -2792,6 +2906,11 @@ def run_timeline_assembly(
                 assembly, source_material, shot_config, enriched_assets,
                 " ".join([story_title] + [s.get("content", "") for s in
                                           script_analysis.get("parsedSections", [])]))
+
+        # --- Python: soundbite caps (#13, #29) ---
+        # VOSOT: one bite of at most 10 s. Package: soundbites at most half of
+        # V1 and V1 within the target tolerance. Off for VO and AI VO.
+        _cap_soundbites(assembly, source_material, shot_config)
 
         # --- Python: deterministic narrative re-layout (V1 + VO positions) ---
         # Fixes LLM arithmetic drift that overlapped VO narration (A5) with
