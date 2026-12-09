@@ -31,13 +31,16 @@ and container images are built in your account by CodeBuild, not by Terraform.
    ```bash
    VERSION=vX.Y.Z
    for p in $(terraform output -json codebuild_project_names | jq -r '.[]'); do
-     aws codebuild start-build --project-name "$p" --source-version "$VERSION" \
-       --query 'build.id' --output text
+     aws codebuild start-build-batch --project-name "$p" \
+       --environment-variables-override \
+         name=SOURCE_VERSION,value="$VERSION" name=ARTIFACT_VERSION,value="$VERSION" \
+       --query 'buildBatch.id' --output text
    done
    ```
 
-   Wait until every build has succeeded (CodeBuild console, or
-   `aws codebuild batch-get-builds --ids <id> --query 'builds[0].buildStatus'`),
+   The project is a batch build (one job per image plus the zips job). Wait
+   until the batch has succeeded (CodeBuild console, or
+   `aws codebuild batch-get-build-batches --ids <id> --query 'buildBatches[0].buildBatchStatus'`),
    then check the manifest is there:
 
    ```bash

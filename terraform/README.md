@@ -114,10 +114,12 @@ them.
 ## Artifacts flow
 
 1. Apply the `artifacts` module.
-2. Build a tag: `aws codebuild start-build --project-name <project>
-   --source-version vX.Y.Z` for each project in `codebuild_project_names`, and
-   wait for the builds to succeed. `<version>/manifest.json` appears when they
-   finish.
+2. Build a tag: the artifacts project is a batch build, so run
+   `aws codebuild start-build-batch --project-name <project>
+   --environment-variables-override name=SOURCE_VERSION,value=vX.Y.Z
+   name=ARTIFACT_VERSION,value=vX.Y.Z` for each project in
+   `codebuild_project_names` (see `modules/artifacts/README.md`), and wait for
+   the batch to succeed. `<version>/manifest.json` appears when it finishes.
 3. Apply the `pipeline` module with `artifact_version = "vX.Y.Z"`. Lambda
    `source_code_hash` comes from the manifest, and images are referenced by tag
    or digest, so only what the build changed is updated.
