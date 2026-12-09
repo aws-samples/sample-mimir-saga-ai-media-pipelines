@@ -3,7 +3,7 @@
 //
 //   node scripts/tf-parity.js --cdk-out cdk.out --tf-json plan.json \
 //     [--tf-prefix msaitf] [--cdk-prefix msai] [--tf-ssm-prefix /msaitf] \
-//     [--cdk-ssm-prefix ""] [--allowlist terraform/parity-allowlist.json] [--json]
+//     [--cdk-ssm-prefix ""] [--allowlist terraform/tests/parity-allowlist.json] [--json]
 //
 // Inputs:
 //   --cdk-out   directory with the synthesized *.template.json files (credential-free
@@ -477,10 +477,11 @@ function extractTf(doc, opts = {}) {
     if (typeof v.arn === 'string' && lambdaByRoleArn[v.arn]) owner = `lambda:${lambdaByRoleArn[v.arn]}`;
     else if (typeof v.arn === 'string' && sfnByRoleArn[v.arn]) owner = `sfn:${sfnByRoleArn[v.arn]}`;
     else {
-      const base = stripPrefix(normalizeString(name, prefix), prefix).replace(/-(service-)?role$/, '').replace(/-sfn$/, '');
+      const full = stripPrefix(normalizeString(name, prefix), prefix);
+      const base = full.replace(/-(service-)?role$/, '').replace(/-sfn$/, '');
       if (model.lambda[base]) owner = `lambda:${base}`;
       else if (model.sfn[base]) owner = `sfn:${base}`;
-      else owner = `role:${base}`;
+      else owner = `role:${full}`;
     }
     roleKey[name] = owner;
     model.iam[owner] = model.iam[owner] || [];
@@ -611,8 +612,11 @@ function compare(cdk, tf, allow = loadAllowlist()) {
     for (const key of keys) {
       const c = cdk[cat][key];
       const t = tfCat[key];
-      if (c === undefined) { push(cat, key, null, undefined, 'present', 'missing'); continue; }
-      if (t === undefined) { push(cat, key, null, 'present', undefined, 'missing'); continue; }
+      // API methods a plan cannot place (rest_api_id unknown) sit under "?":
+      // then neither "?" nor an API missing from the Terraform side is a mismatch.
+      const apiUnplaced = cat === 'api' && tfCat['?'] !== undefined;
+      if (c === undefined) { push(cat, key, null, undefined, 'present', apiUnplaced && key === '?' ? 'unknown' : 'missing'); continue; }
+      if (t === undefined) { push(cat, key, null, 'present', apiUnplaced ? UNKNOWN : undefined, apiUnplaced ? 'unknown' : 'missing'); continue; }
       if (t === UNKNOWN) { push(cat, key, null, c, t, 'unknown'); continue; }
       if (Array.isArray(c)) {
         const extra = t.filter((x) => !c.includes(x));
