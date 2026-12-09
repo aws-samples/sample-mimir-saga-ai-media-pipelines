@@ -16,11 +16,14 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ### Added
 
-- A failed rough cut now tells the producer in Saga. The agent writes a
-  short note, for example `Rough cut failed (Generate VOSOT): no soundbite
-  was found in the story's video [RoughCutNoSoundbite]`, through the same
-  story update (`PATCH /stories/{id}`) that links a finished cut, in a
-  `roughCutStatus` field. A finished cut writes `Rough cut ready (<type>)`
+- On failure, the rough-cut agent writes a short note to the story's
+  `roughCutStatus` field. Saga does not currently return or show that
+  field, so producers do not see the note yet; showing it through Saga
+  story notes is a follow-up. An example note is `Rough cut failed
+  (Generate VOSOT): no soundbite was found in the story's video
+  [RoughCutNoSoundbite]`. The agent writes it through the same story
+  update (`PATCH /stories/{id}`) that links a finished cut. A finished cut
+  writes `Rough cut ready (<type>)`
   there, so an earlier failure note does not stay. The note is fixed text
   per error and carries no ids, URLs or error details; it needs no new
   permissions. Set `ROUGH_CUT_FAILURE_NOTE=false` on the rough-cut agent to
