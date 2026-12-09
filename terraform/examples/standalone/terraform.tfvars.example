@@ -1,0 +1,37 @@
+# Copy to terraform.tfvars and edit. terraform.tfvars is git-ignored here.
+# Do NOT put API keys in this file: pass them as environment variables
+# (TF_VAR_mimir_api_key, TF_VAR_saga_api_key, TF_VAR_saga_api_url) so they never
+# reach disk. They are written to Secrets Manager as write-only values and are
+# not stored in Terraform state. Set manage_secret_values = false to leave the
+# secrets empty and fill them yourself.
+manage_secret_values = true
+
+region      = "us-east-1"
+name_prefix = "msai"
+ssm_prefix  = "/MimirSagaAI"
+
+# Leave unset for the first apply (artifacts only). After the build for a release
+# has finished, set it to that release tag and apply again.
+# artifact_version = "vX.Y.Z"
+
+mimir_instance = "your-mimir-instance"
+
+# Set false if this account and Region already has API Gateway CloudWatch
+# logging, Bedrock model invocation logging or X-Ray Transaction Search set up by
+# something else (for example a CDK deployment of this sample).
+manage_account_settings = true
+
+# Set false to deploy without touching your Mimir tenant. Use a suffix when a
+# second deployment registers into the same tenant.
+register_mimir_integrations = true
+mimir_action_suffix         = ""
+
+# Bump after changing any of the TF_VAR_ API key values to write the new values.
+secret_values_version = 1
+
+# true lets terraform destroy remove non-empty buckets and delete secrets at once.
+force_destroy = false
+
+tags = {
+  Environment = "dev"
+}

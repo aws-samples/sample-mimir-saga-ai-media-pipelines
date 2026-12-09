@@ -105,7 +105,7 @@ test('CDK model: named Lambdas only, role owners, per-stack logical ids, resolve
   assert.deepEqual(model.lambda['summarizer-handler'], { runtime: 'nodejs24.x', architecture: 'x86_64', memory: 512, timeout: 60, env_keys: ['BUCKET', 'TABLE'], layers: 1 });
   assert.deepEqual(model.iam['lambda:summarizer-handler'], ['managed:AWSLambdaBasicExecutionRole', 's3:getobject', 's3:putobject']);
   assert.deepEqual(model.iam['sfn:summarize-content'], ['lambda:invokefunction']);
-  assert.deepEqual(Object.keys(model.iam).sort(), ['lambda:summarizer-handler', 'role:sm-role', 'sfn:summarize-content'].filter((k) => k !== 'role:sm-role'), 'plumbing role is not compared');
+  assert.deepEqual(Object.keys(model.iam).sort(), ['lambda:summarizer-handler', 'sfn:summarize-content'], 'plumbing role is not compared');
   assert.deepEqual(Object.keys(model.secret).sort(), ['mimir-api-key', 'saga-feeds-mimir-api-key']);
   assert.equal(gaps.length, 1);
   assert.match(model.sfn['summarize-content'].definition, /arn:PARTITION:lambda:REGION:ACCOUNT:function:PFX-summarizer-handler/);

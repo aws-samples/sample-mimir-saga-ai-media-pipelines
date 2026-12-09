@@ -1,0 +1,297 @@
+# terraform test for modules/pipeline, planned directly with an artifact
+# manifest object and a mocked AWS provider (no AWS calls). Run it from the
+# terraform/ directory together with standalone.tftest.hcl:
+#
+#   cd terraform
+#   terraform init -backend=false
+#   terraform test
+#
+# CONTRACT-GAP: the resource addresses below are the ones this file expects the
+# pipeline module to use. The contract fixes map keys, not resource names; the
+# integrator renames these references if streams C and D chose others:
+#   aws_lambda_function.this                       for_each over Lambda keys (zip and image)
+#   aws_secretsmanager_secret.this                 for_each over secret keys
+#   aws_secretsmanager_secret_version.this         for_each over secret keys with a value
+#   aws_api_gateway_account.this                   count, manage_account_settings
+#   aws_bedrock_model_invocation_logging_configuration.this  count, manage_account_settings
+#   aws_xray_trace_segment_destination.this        count, manage_account_settings
+#   aws_xray_indexing_rule.this                    count, manage_account_settings
+#   aws_lambda_invocation.register_mimir_integrations  count, register_mimir_integrations
+#   aws_s3_bucket.this, aws_dynamodb_table.this, aws_sfn_state_machine.this,
+#   aws_ssm_parameter.this                         for_each over their keys
+
+mock_provider "aws" {
+  source          = "./tests/mocks"
+  override_during = plan
+}
+
+variables {
+  name_prefix           = "msaitest"
+  ssm_prefix            = "/msaitest"
+  tags                  = { Environment = "test" }
+  mimir_instance        = "test"
+  artifact_bucket       = "msaitest-artifacts-123456789012-us-east-1"
+  artifact_version      = "v0.0.0-test"
+  force_destroy         = true
+  secret_values_version = 1
+  mimir_action_suffix   = "tftest"
+  artifact_manifest = {
+    version = "v0.0.0-test"
+    lambdas = {
+      "mimir-details-handler-infra"           = { s3_key = "v0.0.0-test/lambda/mimir-details-handler-infra.zip", sha256_b64 = "dGVzdA==" }
+      "mimir-asset-handler-infra"             = { s3_key = "v0.0.0-test/lambda/mimir-asset-handler-infra.zip", sha256_b64 = "dGVzdA==" }
+      "summarizer-handler-infra"              = { s3_key = "v0.0.0-test/lambda/summarizer-handler-infra.zip", sha256_b64 = "dGVzdA==" }
+      "mimir-update-handler-infra"            = { s3_key = "v0.0.0-test/lambda/mimir-update-handler-infra.zip", sha256_b64 = "dGVzdA==" }
+      "chapterize-handler"                    = { s3_key = "v0.0.0-test/lambda/chapterize-handler.zip", sha256_b64 = "dGVzdA==" }
+      "mimir-logging-handler"                 = { s3_key = "v0.0.0-test/lambda/mimir-logging-handler.zip", sha256_b64 = "dGVzdA==" }
+      "video-to-s3-handler"                   = { s3_key = "v0.0.0-test/lambda/video-to-s3-handler.zip", sha256_b64 = "dGVzdA==" }
+      "transcribe-handler"                    = { s3_key = "v0.0.0-test/lambda/transcribe-handler.zip", sha256_b64 = "dGVzdA==" }
+      "mimir-handler"                         = { s3_key = "v0.0.0-test/lambda/mimir-handler.zip", sha256_b64 = "dGVzdA==" }
+      "saga-action-handler"                   = { s3_key = "v0.0.0-test/lambda/saga-action-handler.zip", sha256_b64 = "dGVzdA==" }
+      "webhook-authorizer"                    = { s3_key = "v0.0.0-test/lambda/webhook-authorizer.zip", sha256_b64 = "dGVzdA==" }
+      "item-change-webhook"                   = { s3_key = "v0.0.0-test/lambda/item-change-webhook.zip", sha256_b64 = "dGVzdA==" }
+      "item-create-webhook"                   = { s3_key = "v0.0.0-test/lambda/item-create-webhook.zip", sha256_b64 = "dGVzdA==" }
+      "story-context-handler"                 = { s3_key = "v0.0.0-test/lambda/story-context-handler.zip", sha256_b64 = "dGVzdA==" }
+      "invoke-rough-cut-agent"                = { s3_key = "v0.0.0-test/lambda/invoke-rough-cut-agent.zip", sha256_b64 = "dGVzdA==" }
+      "classify-clip-handler"                 = { s3_key = "v0.0.0-test/lambda/classify-clip-handler.zip", sha256_b64 = "dGVzdA==" }
+      "embedding-trigger-handler"             = { s3_key = "v0.0.0-test/lambda/embedding-trigger-handler.zip", sha256_b64 = "dGVzdA==" }
+      "embedding-store-handler"               = { s3_key = "v0.0.0-test/lambda/embedding-store-handler.zip", sha256_b64 = "dGVzdA==" }
+      "story-research-handler"                = { s3_key = "v0.0.0-test/lambda/story-research-handler.zip", sha256_b64 = "dGVzdA==" }
+      "stability-analysis-handler"            = { s3_key = "v0.0.0-test/lambda/stability-analysis-handler.zip", sha256_b64 = "dGVzdA==" }
+      "vertical-reframe-handler"              = { s3_key = "v0.0.0-test/lambda/vertical-reframe-handler.zip", sha256_b64 = "dGVzdA==" }
+      "classify-category-handler"             = { s3_key = "v0.0.0-test/lambda/classify-category-handler.zip", sha256_b64 = "dGVzdA==" }
+      "reframe-custom-cmaf-handler"           = { s3_key = "v0.0.0-test/lambda/reframe-custom-cmaf-handler.zip", sha256_b64 = "dGVzdA==" }
+      "reframe-custom-ei-handler"             = { s3_key = "v0.0.0-test/lambda/reframe-custom-ei-handler.zip", sha256_b64 = "dGVzdA==" }
+      "reframe-custom-scene-analysis-handler" = { s3_key = "v0.0.0-test/lambda/reframe-custom-scene-analysis-handler.zip", sha256_b64 = "dGVzdA==" }
+      "reframe-custom-mediaconvert-handler"   = { s3_key = "v0.0.0-test/lambda/reframe-custom-mediaconvert-handler.zip", sha256_b64 = "dGVzdA==" }
+      "reframe-custom-stitch-handler"         = { s3_key = "v0.0.0-test/lambda/reframe-custom-stitch-handler.zip", sha256_b64 = "dGVzdA==" }
+      "reframe-custom-tile-handler"           = { s3_key = "v0.0.0-test/lambda/reframe-custom-tile-handler.zip", sha256_b64 = "dGVzdA==" }
+      "register-mimir-integrations"           = { s3_key = "v0.0.0-test/lambda/register-mimir-integrations.zip", sha256_b64 = "dGVzdA==" }
+      "move-file-to-processed"                = { s3_key = "v0.0.0-test/lambda/move-file-to-processed.zip", sha256_b64 = "dGVzdA==" }
+      "parse-xml-feeddata"                    = { s3_key = "v0.0.0-test/lambda/parse-xml-feeddata.zip", sha256_b64 = "dGVzdA==" }
+      "get-agentcore-parameters"              = { s3_key = "v0.0.0-test/lambda/get-agentcore-parameters.zip", sha256_b64 = "dGVzdA==" }
+      "invoke-xml-processor-agent"            = { s3_key = "v0.0.0-test/lambda/invoke-xml-processor-agent.zip", sha256_b64 = "dGVzdA==" }
+      "mimir-asset-handler"                   = { s3_key = "v0.0.0-test/lambda/mimir-asset-handler.zip", sha256_b64 = "dGVzdA==" }
+      "mimir-details-handler"                 = { s3_key = "v0.0.0-test/lambda/mimir-details-handler.zip", sha256_b64 = "dGVzdA==" }
+      "update-mimir-title"                    = { s3_key = "v0.0.0-test/lambda/update-mimir-title.zip", sha256_b64 = "dGVzdA==" }
+      "saga-feed-handler"                     = { s3_key = "v0.0.0-test/lambda/saga-feed-handler.zip", sha256_b64 = "dGVzdA==" }
+    }
+    layers = {
+      "ffmpeg" = { s3_key = "v0.0.0-test/layers/ffmpeg.zip", sha256_b64 = "dGVzdA==" }
+    }
+    images = {
+      "graphics-overlay-handler" = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/msaitest-graphics-overlay-handler", tag = "v0.0.0-test", digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+      "rough-cut-agent"          = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/msaitest-rough-cut-agent", tag = "v0.0.0-test", digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+      "xml-processor-agent"      = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/msaitest-xml-processor-agent", tag = "v0.0.0-test", digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+      "mimir-mcp-server"         = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/msaitest-mimir-mcp-server", tag = "v0.0.0-test", digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+    }
+  }
+}
+
+run "lambdas_use_the_manifest" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition     = length(setsubtract(keys(var.artifact_manifest.lambdas), keys(aws_lambda_function.this))) == 0
+    error_message = "Every Lambda zip in the manifest must have a function."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, f in aws_lambda_function.this :
+      f.package_type == "Image"
+      ? startswith(f.image_uri, var.artifact_manifest.images[k].repository_url)
+      : (f.s3_bucket == var.artifact_bucket && f.s3_key == var.artifact_manifest.lambdas[k].s3_key)
+    ])
+    error_message = "Every Lambda must take its code from the manifest: s3_key from lambdas[<key>], or image_uri from images[<key>]."
+  }
+
+  assert {
+    condition     = alltrue([for k, f in aws_lambda_function.this : f.function_name == "msaitest-${k}"])
+    error_message = "Lambda names must be \"<name_prefix>-<key>\" (contract naming rule)."
+  }
+}
+
+run "secrets_hold_no_plaintext" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = true
+    mimir_api_key               = "tftest-not-a-real-key"
+    saga_api_key                = "tftest-not-a-real-key"
+    saga_api_url                = "https://saga.example.test"
+  }
+
+  assert {
+    condition     = length(aws_secretsmanager_secret_version.this) > 0
+    error_message = "manage_secret_values = true must write the secret values."
+  }
+
+  assert {
+    condition     = alltrue([for v in aws_secretsmanager_secret_version.this : v.secret_string == null && v.secret_binary == null])
+    error_message = "Secret values must only go to secret_string_wo (write-only), never to secret_string or secret_binary."
+  }
+
+  assert {
+    condition     = alltrue([for v in aws_secretsmanager_secret_version.this : v.secret_string_wo_version != null])
+    error_message = "Every write-only secret value needs secret_string_wo_version, or it is never sent."
+  }
+}
+
+run "no_secret_values_when_managed_out_of_band" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition     = length([for k, v in aws_secretsmanager_secret_version.this : k if !contains(["saga-actions-api-key", "mimir-webhook-token"], k)]) == 0
+    error_message = "manage_secret_values = false must leave the API key secrets empty (only generated secrets get a version)."
+  }
+}
+
+run "account_settings_off_creates_no_singletons" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      length(aws_api_gateway_account.this) == 0 &&
+      length(aws_bedrock_model_invocation_logging_configuration.this) == 0 &&
+      length(aws_xray_trace_segment_destination.this) == 0 &&
+      length(aws_xray_indexing_rule.this) == 0
+    )
+    error_message = "manage_account_settings = false must not create any account-wide singleton."
+  }
+}
+
+run "account_settings_on_creates_each_singleton_once" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      length(aws_api_gateway_account.this) == 1 &&
+      length(aws_bedrock_model_invocation_logging_configuration.this) == 1 &&
+      length(aws_xray_trace_segment_destination.this) == 1 &&
+      length(aws_xray_indexing_rule.this) == 1
+    )
+    error_message = "manage_account_settings = true must create each account-wide singleton exactly once."
+  }
+}
+
+run "registration_off_creates_no_invocation" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition     = length(aws_lambda_invocation.register_mimir_integrations) == 0
+    error_message = "register_mimir_integrations = false must not invoke the registration Lambda."
+  }
+}
+
+run "registration_on_invokes_once_without_secrets_in_input" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = true
+    manage_secret_values        = true
+    mimir_api_key               = "tftest-not-a-real-key"
+    saga_api_key                = "tftest-not-a-real-key"
+    saga_api_url                = "https://saga.example.test"
+  }
+
+  assert {
+    condition     = length(aws_lambda_invocation.register_mimir_integrations) == 1
+    error_message = "register_mimir_integrations = true must invoke the registration Lambda once."
+  }
+
+  assert {
+    condition     = !strcontains(aws_lambda_invocation.register_mimir_integrations[0].input, "tftest-not-a-real-key")
+    error_message = "The registration input is stored in state: it must carry ARNs, never the key."
+  }
+}
+
+run "taggable_resources_carry_the_tags" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  # A test cannot enumerate every resource, so this covers each for_each
+  # collection of taggable types. The CI parity run against a real plan checks
+  # the rest.
+  assert {
+    condition = alltrue(flatten([
+      [for r in aws_lambda_function.this : lookup(r.tags, "Environment", "") == "test"],
+      [for r in aws_s3_bucket.this : lookup(r.tags, "Environment", "") == "test"],
+      [for r in aws_dynamodb_table.this : lookup(r.tags, "Environment", "") == "test"],
+      [for r in aws_sfn_state_machine.this : lookup(r.tags, "Environment", "") == "test"],
+      [for r in aws_secretsmanager_secret.this : lookup(r.tags, "Environment", "") == "test"],
+      [for r in aws_ssm_parameter.this : lookup(r.tags, "Environment", "") == "test"],
+    ]))
+    error_message = "Every taggable resource must set tags = local.tags (from var.tags)."
+  }
+}
