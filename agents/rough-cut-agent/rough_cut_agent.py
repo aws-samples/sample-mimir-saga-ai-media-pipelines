@@ -10,6 +10,7 @@ import math
 import os
 import re
 import sys
+import time
 import boto3
 import botocore.exceptions
 
@@ -633,6 +634,7 @@ def _precompute_candidates(parsed_sections: list, enriched_assets: list, top_k: 
 
     s3vectors = boto3.client("s3vectors")
     bedrock = boto3.client("bedrock-runtime")
+    fresh_ids = _fresh_item_ids(enriched_assets)
 
     # Classify assets by transcript length to identify likely B-roll
     # B-roll clips tend to have short/no transcripts (< 100 words)
@@ -706,7 +708,8 @@ def _precompute_candidates(parsed_sections: list, enriched_assets: list, top_k: 
             query_vector = embed_body["embeddings"][0]["embedding"]
 
             # Query vector index — all assets
-            query_resp = s3vectors.query_vectors(
+            query_resp = _query_vectors(
+                s3vectors, fresh_ids,
                 vectorBucketName=vector_bucket,
                 indexName=index_name,
                 queryVector={"float32": query_vector},
@@ -821,7 +824,8 @@ def _precompute_candidates(parsed_sections: list, enriched_assets: list, top_k: 
             # so cover footage gets surfaced even when interviews rank higher
             if section.get("sectionType") in ("pkg_vo", "pkg_sot") and broll_item_ids:
                 try:
-                    broll_resp = s3vectors.query_vectors(
+                    broll_resp = _query_vectors(
+                        s3vectors, fresh_ids,
                         vectorBucketName=vector_bucket,
                         indexName=index_name,
                         queryVector={"float32": query_vector},
@@ -1956,6 +1960,65 @@ def _reset_transcript_cache() -> None:
     _transcript_cache.clear()
 
 
+# A clip embedded in this run (embeddedThisRun, set by invoke-rough-cut-agent)
+# may not be returned by its first vector query. S3 Vectors documents writes as
+# strongly consistent, so this is a guard, not an observed delay: a query whose
+# filter names fresh clips and returns fewer hits than it must is retried
+# briefly, within a per-run budget so a story with many sections stays fast.
+# shortcut: fixed delays and budget; tune if a live run shows a real lag.
+_FRESH_RETRY_DELAYS_S = (2, 4)
+_FRESH_RETRY_BUDGET_S = 12.0
+_fresh_retry_spent = [0.0]
+
+
+def _reset_vector_retry_budget() -> None:
+    _fresh_retry_spent[0] = 0.0
+
+
+def _fresh_item_ids(enriched_assets) -> set:
+    """Clips whose vectors were stored by EnsureEmbeddings in this run."""
+    return {a["mimirItemId"] for a in (enriched_assets or [])
+            if a.get("mimirItemId") and a.get("embeddedThisRun")}
+
+
+def _query_vectors(client, fresh_ids=(), sleep=None, **kwargs):
+    """``client.query_vectors(**kwargs)``, retried when it comes back short
+    for a filter that names clips embedded in this run.
+
+    Every clip in the filter has at least one vector, so a complete answer
+    holds at least ``min(topK, clips in the filter)`` hits. A shorter answer
+    is retried after each of _FRESH_RETRY_DELAYS_S while the run's budget
+    lasts, keeping the fullest answer. Queries over warm clips only are never
+    retried. Callers fall back to the story's clips when the answer stays
+    short (see _rebuild_broll_tracks).
+    """
+    resp = client.query_vectors(**kwargs)
+    ids = ((kwargs.get("filter") or {}).get("itemId") or {}).get("$in") or []
+    fresh_in_filter = set(ids) & set(fresh_ids or ())
+    if not fresh_in_filter:
+        return resp
+    expected = min(int(kwargs.get("topK") or 1), len(ids))
+    sleep = sleep or time.sleep
+    for delay in _FRESH_RETRY_DELAYS_S:
+        if len(resp.get("vectors") or []) >= expected:
+            return resp
+        if _fresh_retry_spent[0] + delay > _FRESH_RETRY_BUDGET_S:
+            break
+        logger.warning(
+            f"Vector query returned {len(resp.get('vectors') or [])} of at least {expected} "
+            f"hits for {len(fresh_in_filter)} clip(s) embedded in this run; retrying in {delay}s")
+        sleep(delay)
+        _fresh_retry_spent[0] += delay
+        again = client.query_vectors(**kwargs)
+        if len(again.get("vectors") or []) > len(resp.get("vectors") or []):
+            resp = again
+    if len(resp.get("vectors") or []) < expected:
+        logger.warning(
+            f"Vector query still short ({len(resp.get('vectors') or [])} of {expected} hits) "
+            f"after retries; the story's own clips fill the rest")
+    return resp
+
+
 def _staged_transcript(mimir_item_id: str):
     """The generated transcript for *mimir_item_id* from the staging bucket
     (``{fullTranscript, sentences: [{text, startTime, endTime, words}]}``,
@@ -2098,7 +2161,7 @@ def _pool_soundbite(enriched_assets: list, query_text: str, shot_config: dict = 
 
 def _query_broll_candidates(bedrock, s3vectors_client, vector_bucket, index_name,
                             item_ids, query_text, strict_cache, usable_cache,
-                            min_shot_s, top_k=12):
+                            min_shot_s, top_k=12, fresh_ids=()):
     """Embedding-query the vector index for *query_text* and return a
     stability-trimmed candidate pool sorted by relevance (nearest first).
 
@@ -2122,7 +2185,8 @@ def _query_broll_candidates(bedrock, s3vectors_client, vector_bucket, index_name
             }),
         )
         qv = json.loads(embed_resp["body"].read())["embeddings"][0]["embedding"]
-        resp = s3vectors_client.query_vectors(
+        resp = _query_vectors(
+            s3vectors_client, fresh_ids,
             vectorBucketName=vector_bucket, indexName=index_name,
             queryVector={"float32": qv}, topK=top_k,
             returnMetadata=True, returnDistance=True,
@@ -2196,6 +2260,7 @@ def _fill_v1_per_section(script_analysis, total_ms, enriched_assets, shot_config
 
     bedrock = boto3.client("bedrock-runtime")
     s3vectors_client = boto3.client("s3vectors")
+    fresh_ids = _fresh_item_ids(enriched_assets)
 
     raw_stab = _load_stability_cache(
         enriched_assets,
@@ -2215,7 +2280,7 @@ def _fill_v1_per_section(script_analysis, total_ms, enriched_assets, shot_config
     global_pool = _query_broll_candidates(
         bedrock, s3vectors_client, vector_bucket, index_name, item_ids,
         " ".join(s.get("content", "") for s in sections),
-        strict_cache, usable_cache, min_shot_s, top_k=50)
+        strict_cache, usable_cache, min_shot_s, top_k=50, fresh_ids=fresh_ids)
 
     weights = [max(1, int(s.get("estimatedDurationMs", 4000) or 4000)) for s in sections]
     wsum = sum(weights) or 1
@@ -2232,7 +2297,8 @@ def _fill_v1_per_section(script_analysis, total_ms, enriched_assets, shot_config
             continue
         sec_pool = _query_broll_candidates(
             bedrock, s3vectors_client, vector_bucket, index_name, item_ids,
-            sec.get("content", ""), strict_cache, usable_cache, min_shot_s, top_k=12)
+            sec.get("content", ""), strict_cache, usable_cache, min_shot_s, top_k=12,
+            fresh_ids=fresh_ids)
         # Prefer this section's matches; append global candidates (deduped) so a
         # short section pool still fills its slice without leaving a V1 gap.
         sec_keys = {(c["itemId"], c["segmentIndex"]) for c in sec_pool}
@@ -2250,6 +2316,11 @@ def _fill_v1_per_section(script_analysis, total_ms, enriched_assets, shot_config
         if seg:
             prev_item = seg[-1].get("mimirItemId")
         pos = slice_end
+    if not fillers:
+        # No query found cover: let the global fill cover V1 from the story's
+        # own clips rather than leave it empty.
+        logger.warning("Per-section cover found no clips; using the global fill")
+        return None
     return fillers
 
 
@@ -2599,12 +2670,21 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
         logger.warning("No V2 track in the assembly — skipping B-roll rebuild")
         return
 
-    # Get item IDs with embeddings
+    # Get item IDs with embeddings. Without any (every embed failed), cover
+    # V1 from the story's own video clips, as whole-clip windows from their
+    # stability maps, instead of leaving it to the model's clips: V1 empty
+    # fails the run RoughCutNoVideo although the story has video.
     item_ids = [a["mimirItemId"] for a in enriched_assets if a.get("hasEmbeddings")]
+    vector_search = bool(item_ids)
     if not item_ids:
-        logger.warning("No assets with embeddings — skipping B-roll rebuild, V1 keeps "
-                       "only the model's clips")
-        return
+        item_ids = [a["mimirItemId"] for a in enriched_assets
+                    if a.get("mimirItemId") and a.get("itemType", "video") == "video"]
+        if not item_ids:
+            logger.warning("No video clips — skipping B-roll rebuild")
+            return
+        logger.warning(f"No assets with embeddings — covering V1 from the story's "
+                       f"{len(item_ids)} video clip(s) without a vector search")
+    fresh_ids = _fresh_item_ids(enriched_assets)
 
     s3vectors_client = boto3.client("s3vectors")
     bedrock = boto3.client("bedrock-runtime")
@@ -2690,6 +2770,8 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
     broll_query_text = " ".join(broll_query_parts)[:2000] or "B-roll cover footage"
 
     try:
+        if not vector_search:
+            raise RuntimeError("no clip has embeddings")
         embed_resp = bedrock.invoke_model(
             modelId="amazon.nova-2-multimodal-embeddings-v1:0",
             contentType="application/json",
@@ -2740,7 +2822,8 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
     query_resp = {"vectors": []}
     if query_vector is not None:
         try:
-            query_resp = s3vectors_client.query_vectors(
+            query_resp = _query_vectors(
+                s3vectors_client, fresh_ids,
                 vectorBucketName=vector_bucket,
                 indexName=index_name,
                 queryVector={"float32": query_vector},
@@ -3762,6 +3845,7 @@ def invoke(payload):
         # Generate a run ID for artifact storage
         import time as _time
         run_id = str(int(_time.time()))
+        _reset_vector_retry_budget()
 
         # Extract Mimir folder ID from Saga sync providers
         mimir_folder_id = None
