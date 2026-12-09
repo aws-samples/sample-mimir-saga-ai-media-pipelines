@@ -14,6 +14,23 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Fixed
+
+- A Generate Package cut no longer comes out short or with a gap in V1 when
+  the story's B-roll runs out
+  ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78)).
+  A Package shorter than its length floor (67.5 s for the 90 s target) gets
+  trailing B-roll cover up to 68 s. When the vector query returns fewer cover
+  segments than the cut needs, the agent adds the story's other low-speech
+  clips, then cuts unused parts of clips it already used, then repeats
+  clips, before it leaves a gap. Only a story with no usable cover still
+  leaves one. Cuts that the first pool can fill are laid out as before.
+- The rough-cut summary length matches V1. The model's soundbite audio on A2
+  no longer outlives the soundbite cap and the re-layout: A2 clips of a V1
+  soundbite are dropped (that audio plays from V1) and the rest are trimmed to
+  the end of V1. A2 is not part of the Cutter timeline, so a 92 s cut was
+  reported as 217 s with an `audio-past-v1` warning.
+
 ## [1.1.3] - 2026-12-09
 
 A patch release that makes rough cuts more reliable
