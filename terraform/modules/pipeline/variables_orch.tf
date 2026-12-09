@@ -1,0 +1,73 @@
+# Inputs owned by stream D (orchestration, agents, MCP gateway, registration,
+# observability). Shared inputs (name_prefix, ssm_prefix, tags, mimir_instance,
+# log_retention_days, embeddings and Polly settings) live in variables.tf.
+
+variable "manage_account_settings" {
+  description = "Manage account-wide singletons: API Gateway CloudWatch role, Bedrock model invocation logging, X-Ray trace segment destination and indexing rule, the X-Ray Transaction Search log resource policy and log groups. Set false when another stack or team owns them in this account/region."
+  type        = bool
+  default     = true
+}
+
+variable "alarm_sns_topic_arn" {
+  description = "Optional SNS topic for CloudWatch alarms (Step Functions execution failures). Null creates no alarms."
+  type        = string
+  default     = null
+}
+
+variable "xray_indexing_sampling_percentage" {
+  description = "X-Ray Transaction Search indexing sampling percentage for the Default indexing rule (manage_account_settings only)."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.xray_indexing_sampling_percentage >= 0 && var.xray_indexing_sampling_percentage <= 100
+    error_message = "xray_indexing_sampling_percentage must be between 0 and 100."
+  }
+}
+
+variable "enable_mcp_gateway" {
+  description = "Create the AgentCore MCP gateway, its target and the Cognito user pool that authorizes it."
+  type        = bool
+  default     = true
+}
+
+variable "cognito_domain_prefix" {
+  description = "Cognito hosted domain prefix for the MCP gateway token endpoint. Null uses \"<name_prefix>-mcp-gateway-<account id>\". Must be globally unique within the region."
+  type        = string
+  default     = null
+}
+
+variable "agent_model_id" {
+  description = "Bedrock model (inference profile) id the rough-cut agent uses."
+  type        = string
+  default     = "us.anthropic.claude-sonnet-4-6"
+}
+
+variable "agent_memory_event_expiry_days" {
+  description = "Event expiry for the shared AgentCore memory, in days."
+  type        = number
+  default     = 365
+}
+
+variable "register_mimir_integrations" {
+  description = "Register the Mimir custom actions and webhooks with the registration Lambda (create/update on apply, delete on destroy). Needs the Mimir API key secret to hold a value."
+  type        = bool
+  default     = true
+}
+
+variable "mimir_action_suffix" {
+  description = "Suffix appended to the Mimir custom action externalIds and labels and to the embed webhook labels, so a second copy of this stack can register into the same Mimir tenant without overwriting the first. Empty keeps the CDK names."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^[a-z0-9-]*$", var.mimir_action_suffix))
+    error_message = "mimir_action_suffix may contain only lowercase letters, digits and hyphens."
+  }
+}
+
+variable "mimir_registration_trigger" {
+  description = "Change this value to re-run the Mimir registration without any other change (the CDK app re-registers on every deploy)."
+  type        = string
+  default     = ""
+}
