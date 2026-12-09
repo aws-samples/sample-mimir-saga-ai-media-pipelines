@@ -74,6 +74,12 @@ variable "mimir_action_suffix" {
   default     = ""
 }
 
+variable "enable_saga_feeds" {
+  description = "Deploy the Saga wire feeds (ingestion, feeds webhook, xml-processor agent and its image). Set false when feeds run elsewhere."
+  type        = bool
+  default     = true
+}
+
 variable "enable_embeddings_webhook" {
   description = "Register the Mimir item webhook that starts video embeddings. Set false for a second deployment sharing a Mimir tenant."
   type        = bool
@@ -132,6 +138,30 @@ variable "saga_api_url" {
   default     = null
   sensitive   = true
   ephemeral   = true
+}
+
+variable "mimir_api_key_secret_arn" {
+  description = "Existing Secrets Manager secret ARN for the Mimir API key, instead of a secret this deployment creates. mimir_api_key is then not used."
+  type        = string
+  default     = null
+}
+
+variable "saga_api_key_secret_arn" {
+  description = "Existing Secrets Manager secret ARN for the Saga API key, instead of the secrets this deployment creates. saga_api_key is then not used."
+  type        = string
+  default     = null
+}
+
+variable "saga_api_url_secret_arn" {
+  description = "Existing Secrets Manager secret ARN for the Saga API base URL, instead of the secrets this deployment creates. saga_api_url is then not used."
+  type        = string
+  default     = null
+}
+
+variable "kms_key_arns" {
+  description = "Customer managed KMS keys that encrypt the existing secrets above; readers get kms:Decrypt through Secrets Manager."
+  type        = list(string)
+  default     = []
 }
 
 variable "secret_values_version" {

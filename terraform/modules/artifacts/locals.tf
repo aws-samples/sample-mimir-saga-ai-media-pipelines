@@ -1,3 +1,8 @@
+locals {
+  # var.images without var.exclude_images.
+  images = { for k, v in var.images : k => v if !contains(var.exclude_images, k) }
+}
+
 data "aws_caller_identity" "current" {}
 data "aws_region" "current" {}
 data "aws_partition" "current" {}
@@ -18,17 +23,17 @@ locals {
   # One batch job per image, one for the zips, and a final manifest job that
   # waits for all of them.
   image_jobs = [
-    for key in sort(keys(var.images)) : {
+    for key in sort(keys(local.images)) : {
       identifier = "image_${replace(key, "-", "_")}"
       env = {
-        type            = var.images[key].architecture == "arm64" ? "ARM_CONTAINER" : "LINUX_CONTAINER"
-        image           = var.images[key].architecture == "arm64" ? var.arm_build_image : var.x86_build_image
-        compute-type    = var.images[key].architecture == "arm64" ? var.arm_compute_type : var.x86_compute_type
+        type            = local.images[key].architecture == "arm64" ? "ARM_CONTAINER" : "LINUX_CONTAINER"
+        image           = local.images[key].architecture == "arm64" ? var.arm_build_image : var.x86_build_image
+        compute-type    = local.images[key].architecture == "arm64" ? var.arm_compute_type : var.x86_compute_type
         privileged-mode = true
         variables = {
           JOB           = "image"
           IMAGE_KEY     = key
-          IMAGE_CONTEXT = var.images[key].context
+          IMAGE_CONTEXT = local.images[key].context
         }
       }
     }

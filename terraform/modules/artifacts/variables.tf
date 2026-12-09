@@ -79,6 +79,12 @@ variable "images" {
   }
 }
 
+variable "exclude_images" {
+  description = "Image keys of var.images not to build, for example [\"xml-processor-agent\"] when the pipeline module runs with enable_saga_feeds = false."
+  type        = list(string)
+  default     = []
+}
+
 variable "image_retention_count" {
   description = "Images kept per repository; older ones are expired."
   type        = number

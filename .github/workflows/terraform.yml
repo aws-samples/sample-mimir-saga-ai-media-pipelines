@@ -176,3 +176,6 @@ jobs:
       # The script writes empty layers/ffmpeg/bin placeholders for synth (as the
       # CI cdk-synth job does) and runs synth under env -i with a placeholder account.
       - run: scripts/tf-drift-check.sh
+      # Same comparison with the Saga feeds off (CDK enableSagaFeeds=false,
+      # Terraform enable_saga_feeds = false).
+      - run: scripts/tf-drift-check.sh --saga-feeds-off

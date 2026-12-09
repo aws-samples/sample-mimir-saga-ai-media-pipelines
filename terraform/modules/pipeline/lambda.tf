@@ -62,13 +62,13 @@ locals {
     },
     var.embeddings_filter_field_key != "" ? { EMBEDDINGS_FILTER_FIELD_KEY = var.embeddings_filter_field_key } : {
       MIMIR_API_BASE                                                      = local.mimir_api_base
-      MIMIR_API_KEY_SECRET_ARN                                            = aws_secretsmanager_secret.this["mimir-api-key"].arn
+      MIMIR_API_KEY_SECRET_ARN                                            = local.secret_arns["mimir-api-key"]
     }
   ) : {}
 
   agent_parameter_env = {
     xml = {
-      XML_PROCESSOR_RUNTIME_ARN_PARAMETER = local.agentcore_ssm_parameter_names["agentcore/xml_processor_agent/runtime-arn"]
+      XML_PROCESSOR_RUNTIME_ARN_PARAMETER = "${var.ssm_prefix}/agentcore/xml_processor_agent/runtime-arn"
       SHARED_MEMORY_ID_PARAMETER          = local.agentcore_ssm_parameter_names["agentcore/shared/memory-id"]
     }
     rough_cut = {
@@ -101,7 +101,7 @@ resource "aws_lambda_permission" "this" {
 # ---- Generated from the CDK synth of db5153b (see MAPPING.md) ----
 # Keys: physical FunctionName minus "<prefix>-".
 locals {
-  lambda_definitions = {
+  lambda_definitions_all = {
     mimir-details-handler-infra = {
       description       = null
       runtime           = "nodejs24.x"
@@ -112,7 +112,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
     mimir-asset-handler-infra = {
@@ -125,7 +125,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         OUTPUT_BUCKET_NAME       = aws_s3_bucket.this["reframed-videos"].id
         VISIBILITY_GROUP_MAP     = var.visibility_group_map
       }
@@ -140,7 +140,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         MIMIR_API_BASE           = local.mimir_api_base
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
         SUMMARIZER_MODEL_ID      = "us.amazon.nova-pro-v1:0"
@@ -156,7 +156,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         SUMMARY_FIELD_NAME       = var.summary_field_name
       }
     }
@@ -170,7 +170,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         MIMIR_API_BASE           = local.mimir_api_base
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
         CHAPTERIZE_MODEL_ID      = "us.amazon.nova-pro-v1:0"
@@ -186,7 +186,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
     video-to-s3-handler = {
@@ -200,7 +200,7 @@ locals {
       layers            = []
       environment = {
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
     transcribe-handler = {
@@ -214,7 +214,7 @@ locals {
       layers            = []
       environment = {
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         MIMIR_API_BASE           = local.mimir_api_base
       }
     }
@@ -249,9 +249,9 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        SAGA_API_KEY_SECRET_ARN          = aws_secretsmanager_secret.this["saga-api-key"].arn
-        SAGA_API_URL_SECRET_ARN          = aws_secretsmanager_secret.this["saga-api-url"].arn
-        SAGA_ACTIONS_API_KEY_SECRET_ARN  = aws_secretsmanager_secret.this["saga-actions-api-key"].arn
+        SAGA_API_KEY_SECRET_ARN          = local.secret_arns["saga-api-key"]
+        SAGA_API_URL_SECRET_ARN          = local.secret_arns["saga-api-url"]
+        SAGA_ACTIONS_API_KEY_SECRET_ARN  = local.secret_arns["saga-actions-api-key"]
         ROUGH_CUT_STATE_MACHINE_ARN      = local.state_machine_arns["rough-cut-timeline"]
         STORY_RESEARCH_STATE_MACHINE_ARN = local.state_machine_arns["story-research"]
       }
@@ -266,7 +266,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        WEBHOOK_TOKEN_SECRET_ARN = aws_secretsmanager_secret.this["mimir-webhook-token"].arn
+        WEBHOOK_TOKEN_SECRET_ARN = local.secret_arns["mimir-webhook-token"]
       }
     }
     item-change-webhook = {
@@ -279,7 +279,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
     item-create-webhook = {
@@ -292,7 +292,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
     story-context-handler = {
@@ -305,9 +305,9 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        SAGA_API_KEY_SECRET_ARN  = aws_secretsmanager_secret.this["saga-api-key"].arn
-        SAGA_API_URL_SECRET_ARN  = aws_secretsmanager_secret.this["saga-api-url"].arn
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        SAGA_API_KEY_SECRET_ARN  = local.secret_arns["saga-api-key"]
+        SAGA_API_URL_SECRET_ARN  = local.secret_arns["saga-api-url"]
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         VECTOR_BUCKET_NAME       = local.vector_bucket_name
         VECTOR_INDEX_NAME        = "video-embeddings-index"
       }
@@ -334,7 +334,7 @@ locals {
       layers            = []
       environment = {
         TRANSCRIPT_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
-        MIMIR_API_KEY_SECRET_ARN  = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN  = local.secret_arns["mimir-api-key"]
       }
     }
     embedding-trigger-handler = {
@@ -374,9 +374,9 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN  = aws_secretsmanager_secret.this["mimir-api-key"].arn
-        SAGA_API_KEY_SECRET_ARN   = aws_secretsmanager_secret.this["saga-api-key"].arn
-        SAGA_API_URL_SECRET_ARN   = aws_secretsmanager_secret.this["saga-api-url"].arn
+        MIMIR_API_KEY_SECRET_ARN  = local.secret_arns["mimir-api-key"]
+        SAGA_API_KEY_SECRET_ARN   = local.secret_arns["saga-api-key"]
+        SAGA_API_URL_SECRET_ARN   = local.secret_arns["saga-api-url"]
         TRANSCRIPT_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
         BEDROCK_MODEL_ID          = "us.amazon.nova-pro-v1:0"
         BEDROCK_REGION            = local.region
@@ -408,7 +408,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
         OUTPUT_BUCKET            = aws_s3_bucket.this["reframed-videos"].id
         MEDIACONVERT_ROLE_ARN    = aws_iam_role.service["media-convert-role"].arn
@@ -427,7 +427,7 @@ locals {
       environment = {
         CLASSIFY_MODEL_ID         = "us.amazon.nova-pro-v1:0"
         TRANSCRIPT_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
-        MIMIR_API_KEY_SECRET_ARN  = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN  = local.secret_arns["mimir-api-key"]
       }
     }
     graphics-overlay-handler = {
@@ -542,7 +542,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["mimir-api-key"].arn
+        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
     move-file-to-processed = {
@@ -555,7 +555,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        DESTINATION_BUCKET = aws_s3_bucket.this["saga-feeds-processed"].id
+        DESTINATION_BUCKET = local.feeds_bucket_names["saga-feeds-processed"]
       }
     }
     parse-xml-feeddata = {
@@ -568,7 +568,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        DESTINATION_BUCKET = aws_s3_bucket.this["saga-feeds-processed"].id
+        DESTINATION_BUCKET = local.feeds_bucket_names["saga-feeds-processed"]
       }
     }
     get-agentcore-parameters = {
@@ -607,7 +607,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        OUTPUT_BUCKET_NAME       = aws_s3_bucket.this["saga-feeds-processed"].id
+        OUTPUT_BUCKET_NAME       = local.feeds_bucket_names["saga-feeds-processed"]
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         VISIBILITY_GROUP_MAP     = var.visibility_group_map
       }
@@ -648,8 +648,8 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        SAGA_API_KEY_SECRET_ARN = aws_secretsmanager_secret.this["saga-feeds-saga-api-key"].arn
-        SAGA_API_URL_SECRET_ARN = aws_secretsmanager_secret.this["saga-feeds-saga-api-url"].arn
+        SAGA_API_KEY_SECRET_ARN = local.feeds_secret_arns["saga-feeds-saga-api-key"]
+        SAGA_API_URL_SECRET_ARN = local.feeds_secret_arns["saga-feeds-saga-api-url"]
       }
     }
   }
@@ -657,7 +657,7 @@ locals {
 
 locals {
   # CDK Lambda::Permission resources for app Lambdas
-  lambda_permissions = {
+  lambda_permissions_all = {
     "mimir-details-handler-infra/states" = {
       function   = "mimir-details-handler-infra"
       principal  = "states.amazonaws.com"

@@ -19,7 +19,11 @@ locals {
   table_names = { for k, t in aws_dynamodb_table.this : k => t.name }
   table_arns  = { for k, t in aws_dynamodb_table.this : k => t.arn }
 
-  secret_arns = { for k, s in aws_secretsmanager_secret.this : k => s.arn }
+  # Created secrets plus the existing ones given by ARN (feeds.tf).
+  secret_arns = merge(
+    { for k, s in aws_secretsmanager_secret.this : k => s.arn },
+    local.existing_secret_arns,
+  )
 
   ssm_parameter_names = { for k, p in aws_ssm_parameter.this : k => p.name }
 

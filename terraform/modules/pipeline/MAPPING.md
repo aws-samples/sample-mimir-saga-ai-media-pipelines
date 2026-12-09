@@ -2,6 +2,8 @@
 
 Generated from the credential-free `cdk synth` of `db5153b`. Keys follow the contract: a Lambda key is its FunctionName minus `msai-`; buckets are the CDK bucket name minus `msai-` and `-<account>-<region>`; secrets, log groups, APIs, authorizers and service roles are the kebab-case CDK construct id (SagaFeedsStack secrets get a `saga-feeds-` prefix because both stacks use the same construct ids); SSM parameters are the path without the leading `/`.
 
+The generated maps are named `<name>_all` in the module and filtered by `enable_saga_feeds` in `feeds.tf`; the keys below are unchanged.
+
 ## Translated (stream C)
 
 | Stack | CDK logical id | CloudFormation type | Terraform address |

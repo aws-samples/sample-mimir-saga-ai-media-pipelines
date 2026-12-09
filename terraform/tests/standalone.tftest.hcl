@@ -132,6 +132,85 @@ run "pipeline_from_a_manifest" {
   }
 }
 
+# Same plan with the Saga feeds off: scripts/tf-drift-check.sh --saga-feeds-off
+# compares it with a CDK synth run with -c enableSagaFeeds=false.
+run "pipeline_without_saga_feeds" {
+  command = plan
+
+  module {
+    source = "./examples/standalone"
+  }
+
+  variables {
+    artifact_version            = "v0.0.0-test"
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    enable_saga_feeds           = false
+    artifact_manifest = {
+      version = "v0.0.0-test"
+      lambdas = {
+        "mimir-details-handler-infra"           = { s3_key = "v0.0.0-test/lambda/mimir-details-handler-infra.zip", sha256_b64 = "dGVzdA==" }
+        "mimir-asset-handler-infra"             = { s3_key = "v0.0.0-test/lambda/mimir-asset-handler-infra.zip", sha256_b64 = "dGVzdA==" }
+        "summarizer-handler-infra"              = { s3_key = "v0.0.0-test/lambda/summarizer-handler-infra.zip", sha256_b64 = "dGVzdA==" }
+        "mimir-update-handler-infra"            = { s3_key = "v0.0.0-test/lambda/mimir-update-handler-infra.zip", sha256_b64 = "dGVzdA==" }
+        "chapterize-handler"                    = { s3_key = "v0.0.0-test/lambda/chapterize-handler.zip", sha256_b64 = "dGVzdA==" }
+        "mimir-logging-handler"                 = { s3_key = "v0.0.0-test/lambda/mimir-logging-handler.zip", sha256_b64 = "dGVzdA==" }
+        "video-to-s3-handler"                   = { s3_key = "v0.0.0-test/lambda/video-to-s3-handler.zip", sha256_b64 = "dGVzdA==" }
+        "transcribe-handler"                    = { s3_key = "v0.0.0-test/lambda/transcribe-handler.zip", sha256_b64 = "dGVzdA==" }
+        "mimir-handler"                         = { s3_key = "v0.0.0-test/lambda/mimir-handler.zip", sha256_b64 = "dGVzdA==" }
+        "saga-action-handler"                   = { s3_key = "v0.0.0-test/lambda/saga-action-handler.zip", sha256_b64 = "dGVzdA==" }
+        "webhook-authorizer"                    = { s3_key = "v0.0.0-test/lambda/webhook-authorizer.zip", sha256_b64 = "dGVzdA==" }
+        "item-change-webhook"                   = { s3_key = "v0.0.0-test/lambda/item-change-webhook.zip", sha256_b64 = "dGVzdA==" }
+        "item-create-webhook"                   = { s3_key = "v0.0.0-test/lambda/item-create-webhook.zip", sha256_b64 = "dGVzdA==" }
+        "story-context-handler"                 = { s3_key = "v0.0.0-test/lambda/story-context-handler.zip", sha256_b64 = "dGVzdA==" }
+        "invoke-rough-cut-agent"                = { s3_key = "v0.0.0-test/lambda/invoke-rough-cut-agent.zip", sha256_b64 = "dGVzdA==" }
+        "classify-clip-handler"                 = { s3_key = "v0.0.0-test/lambda/classify-clip-handler.zip", sha256_b64 = "dGVzdA==" }
+        "embedding-trigger-handler"             = { s3_key = "v0.0.0-test/lambda/embedding-trigger-handler.zip", sha256_b64 = "dGVzdA==" }
+        "embedding-store-handler"               = { s3_key = "v0.0.0-test/lambda/embedding-store-handler.zip", sha256_b64 = "dGVzdA==" }
+        "story-research-handler"                = { s3_key = "v0.0.0-test/lambda/story-research-handler.zip", sha256_b64 = "dGVzdA==" }
+        "stability-analysis-handler"            = { s3_key = "v0.0.0-test/lambda/stability-analysis-handler.zip", sha256_b64 = "dGVzdA==" }
+        "vertical-reframe-handler"              = { s3_key = "v0.0.0-test/lambda/vertical-reframe-handler.zip", sha256_b64 = "dGVzdA==" }
+        "classify-category-handler"             = { s3_key = "v0.0.0-test/lambda/classify-category-handler.zip", sha256_b64 = "dGVzdA==" }
+        "reframe-custom-cmaf-handler"           = { s3_key = "v0.0.0-test/lambda/reframe-custom-cmaf-handler.zip", sha256_b64 = "dGVzdA==" }
+        "reframe-custom-ei-handler"             = { s3_key = "v0.0.0-test/lambda/reframe-custom-ei-handler.zip", sha256_b64 = "dGVzdA==" }
+        "reframe-custom-scene-analysis-handler" = { s3_key = "v0.0.0-test/lambda/reframe-custom-scene-analysis-handler.zip", sha256_b64 = "dGVzdA==" }
+        "reframe-custom-mediaconvert-handler"   = { s3_key = "v0.0.0-test/lambda/reframe-custom-mediaconvert-handler.zip", sha256_b64 = "dGVzdA==" }
+        "reframe-custom-stitch-handler"         = { s3_key = "v0.0.0-test/lambda/reframe-custom-stitch-handler.zip", sha256_b64 = "dGVzdA==" }
+        "reframe-custom-tile-handler"           = { s3_key = "v0.0.0-test/lambda/reframe-custom-tile-handler.zip", sha256_b64 = "dGVzdA==" }
+        "register-mimir-integrations"           = { s3_key = "v0.0.0-test/lambda/register-mimir-integrations.zip", sha256_b64 = "dGVzdA==" }
+        "move-file-to-processed"                = { s3_key = "v0.0.0-test/lambda/move-file-to-processed.zip", sha256_b64 = "dGVzdA==" }
+        "parse-xml-feeddata"                    = { s3_key = "v0.0.0-test/lambda/parse-xml-feeddata.zip", sha256_b64 = "dGVzdA==" }
+        "get-agentcore-parameters"              = { s3_key = "v0.0.0-test/lambda/get-agentcore-parameters.zip", sha256_b64 = "dGVzdA==" }
+        "invoke-xml-processor-agent"            = { s3_key = "v0.0.0-test/lambda/invoke-xml-processor-agent.zip", sha256_b64 = "dGVzdA==" }
+        "mimir-asset-handler"                   = { s3_key = "v0.0.0-test/lambda/mimir-asset-handler.zip", sha256_b64 = "dGVzdA==" }
+        "mimir-details-handler"                 = { s3_key = "v0.0.0-test/lambda/mimir-details-handler.zip", sha256_b64 = "dGVzdA==" }
+        "update-mimir-title"                    = { s3_key = "v0.0.0-test/lambda/update-mimir-title.zip", sha256_b64 = "dGVzdA==" }
+        "saga-feed-handler"                     = { s3_key = "v0.0.0-test/lambda/saga-feed-handler.zip", sha256_b64 = "dGVzdA==" }
+      }
+      layers = {
+        "ffmpeg-layer" = { s3_key = "v0.0.0-test/layers/ffmpeg-layer.zip", sha256_b64 = "dGVzdA==" }
+      }
+      images = {
+        "graphics-overlay-handler" = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/msaitest-graphics-overlay-handler", tag = "v0.0.0-test", digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+        "rough-cut-agent"          = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/msaitest-rough-cut-agent", tag = "v0.0.0-test", digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+        "xml-processor-agent"      = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/msaitest-xml-processor-agent", tag = "v0.0.0-test", digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+        "mimir-mcp-server"         = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/msaitest-mimir-mcp-server", tag = "v0.0.0-test", digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(module.pipeline) == 1
+    error_message = "Setting artifact_version must plan the pipeline module."
+  }
+
+  assert {
+    condition     = !contains(keys(output.image_repository_urls), "xml-processor-agent")
+    error_message = "With enable_saga_feeds = false the xml-processor-agent image must not be built."
+  }
+}
+
 run "artifacts_bucket_name_fits_with_a_32_character_prefix" {
   command = plan
 

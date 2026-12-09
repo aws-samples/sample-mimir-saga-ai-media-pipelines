@@ -53,14 +53,27 @@ locals {
   embedding_trigger_mimir_read = local.embeddings_filter_enabled && var.embeddings_filter_field_key == "" ? [{
     Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
     Effect   = "Allow"
-    Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+    Resource = local.secret_arns["mimir-api-key"]
   }] : []
 
-  lambda_policy_documents_final = merge(local.lambda_policy_documents, {
+  lambda_policy_documents_with_filter = merge(local.lambda_policy_documents, {
     "embedding-trigger-handler" = merge(local.lambda_policy_documents["embedding-trigger-handler"], {
       Statement = concat(local.lambda_policy_documents["embedding-trigger-handler"].Statement, local.embedding_trigger_mimir_read)
     })
   })
+
+  # Roles whose policy names an existing secret also get kms:Decrypt on
+  # var.kms_key_arns (secrets.tf). Nothing changes while kms_key_arns is empty.
+  existing_secret_arn_list = distinct(values(local.existing_secret_arns))
+  lambda_policy_documents_final = {
+    for k, doc in local.lambda_policy_documents_with_filter : k => merge(doc, {
+      # slice, not a conditional: the two branches would be tuples of different lengths.
+      Statement = concat(doc.Statement, slice(local.existing_secret_kms_statements, 0, (
+        length(setintersection(toset(local.existing_secret_arn_list), toset(flatten([for st in doc.Statement : try(tolist(st.Resource), [st.Resource])])))) > 0
+        ? length(local.existing_secret_kms_statements) : 0
+      )))
+    })
+  }
 
   service_role_policies = merge([
     for k, r in local.service_roles : { for n, doc in r.policies : "${k}/${n}" => { role = k, name = n, doc = doc } }
@@ -97,7 +110,7 @@ resource "aws_iam_role_policy_attachment" "service" {
 # ---- Generated from the CDK synth of db5153b (see MAPPING.md) ----
 locals {
   # AWS managed policies attached to each Lambda role (CDK: ServiceRole ManagedPolicyArns)
-  lambda_managed_policies = {
+  lambda_managed_policies_all = {
     mimir-details-handler-infra           = ["arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
     mimir-asset-handler-infra             = ["arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
     summarizer-handler-infra              = ["arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
@@ -139,14 +152,14 @@ locals {
   }
 
   # CDK DefaultPolicy statements per Lambda role
-  lambda_policy_documents = {
+  lambda_policy_documents_all = {
     mimir-details-handler-infra = {
       Version = "2012-10-17"
       Statement = [
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
       ]
     }
@@ -156,7 +169,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
         {
           Action   = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
@@ -171,7 +184,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
         {
           Action = [
@@ -205,7 +218,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
       ]
     }
@@ -215,7 +228,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
         {
           Action = [
@@ -249,7 +262,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
       ]
     }
@@ -275,7 +288,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
       ]
     }
@@ -313,7 +326,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
       ]
     }
@@ -353,7 +366,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["saga-actions-api-key"].arn
+          Resource = local.secret_arns["saga-actions-api-key"]
         },
         {
           Action   = "states:StartExecution"
@@ -373,7 +386,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-webhook-token"].arn
+          Resource = local.secret_arns["mimir-webhook-token"]
         },
       ]
     }
@@ -383,7 +396,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
       ]
     }
@@ -393,7 +406,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
       ]
     }
@@ -403,17 +416,17 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["saga-api-key"].arn
+          Resource = local.secret_arns["saga-api-key"]
         },
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["saga-api-url"].arn
+          Resource = local.secret_arns["saga-api-url"]
         },
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
         {
           Action   = ["s3vectors:QueryVectors", "s3vectors:ListVectors", "s3vectors:GetVectors"]
@@ -456,7 +469,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
       ]
     }
@@ -513,17 +526,17 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["saga-api-key"].arn
+          Resource = local.secret_arns["saga-api-key"]
         },
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["saga-api-url"].arn
+          Resource = local.secret_arns["saga-api-url"]
         },
         {
           Action = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
@@ -591,7 +604,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
         {
           Action = [
@@ -659,7 +672,7 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
       ]
     }
@@ -879,12 +892,12 @@ locals {
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-api-key"].arn
+          Resource = local.secret_arns["mimir-api-key"]
         },
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["mimir-webhook-token"].arn
+          Resource = local.secret_arns["mimir-webhook-token"]
         },
       ]
     }
@@ -895,27 +908,27 @@ locals {
           Action = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
           Effect = "Allow"
           Resource = [
-            aws_s3_bucket.this["saga-feeds-abc-source"].arn,
-            "${aws_s3_bucket.this["saga-feeds-abc-source"].arn}/*",
+            local.feeds_bucket_arns["saga-feeds-abc-source"],
+            "${local.feeds_bucket_arns["saga-feeds-abc-source"]}/*",
           ]
         },
         {
           Action = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
           Effect = "Allow"
           Resource = [
-            aws_s3_bucket.this["saga-feeds-fox-source"].arn,
-            "${aws_s3_bucket.this["saga-feeds-fox-source"].arn}/*",
+            local.feeds_bucket_arns["saga-feeds-fox-source"],
+            "${local.feeds_bucket_arns["saga-feeds-fox-source"]}/*",
           ]
         },
         {
           Action   = "s3:DeleteObject*"
           Effect   = "Allow"
-          Resource = "${aws_s3_bucket.this["saga-feeds-abc-source"].arn}/*"
+          Resource = "${local.feeds_bucket_arns["saga-feeds-abc-source"]}/*"
         },
         {
           Action   = "s3:DeleteObject*"
           Effect   = "Allow"
-          Resource = "${aws_s3_bucket.this["saga-feeds-fox-source"].arn}/*"
+          Resource = "${local.feeds_bucket_arns["saga-feeds-fox-source"]}/*"
         },
         {
           Action = [
@@ -928,7 +941,7 @@ locals {
             "s3:Abort*",
           ]
           Effect   = "Allow"
-          Resource = [aws_s3_bucket.this["saga-feeds-processed"].arn, "${aws_s3_bucket.this["saga-feeds-processed"].arn}/*"]
+          Resource = [local.feeds_bucket_arns["saga-feeds-processed"], "${local.feeds_bucket_arns["saga-feeds-processed"]}/*"]
         },
       ]
     }
@@ -939,22 +952,22 @@ locals {
           Action = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
           Effect = "Allow"
           Resource = [
-            aws_s3_bucket.this["saga-feeds-abc-source"].arn,
-            "${aws_s3_bucket.this["saga-feeds-abc-source"].arn}/*",
+            local.feeds_bucket_arns["saga-feeds-abc-source"],
+            "${local.feeds_bucket_arns["saga-feeds-abc-source"]}/*",
           ]
         },
         {
           Action = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
           Effect = "Allow"
           Resource = [
-            aws_s3_bucket.this["saga-feeds-fox-source"].arn,
-            "${aws_s3_bucket.this["saga-feeds-fox-source"].arn}/*",
+            local.feeds_bucket_arns["saga-feeds-fox-source"],
+            "${local.feeds_bucket_arns["saga-feeds-fox-source"]}/*",
           ]
         },
         {
           Action   = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
           Effect   = "Allow"
-          Resource = [aws_s3_bucket.this["saga-feeds-processed"].arn, "${aws_s3_bucket.this["saga-feeds-processed"].arn}/*"]
+          Resource = [local.feeds_bucket_arns["saga-feeds-processed"], "${local.feeds_bucket_arns["saga-feeds-processed"]}/*"]
         },
       ]
     }
@@ -978,22 +991,22 @@ locals {
           Action = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
           Effect = "Allow"
           Resource = [
-            aws_s3_bucket.this["saga-feeds-abc-source"].arn,
-            "${aws_s3_bucket.this["saga-feeds-abc-source"].arn}/*",
+            local.feeds_bucket_arns["saga-feeds-abc-source"],
+            "${local.feeds_bucket_arns["saga-feeds-abc-source"]}/*",
           ]
         },
         {
           Action = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
           Effect = "Allow"
           Resource = [
-            aws_s3_bucket.this["saga-feeds-fox-source"].arn,
-            "${aws_s3_bucket.this["saga-feeds-fox-source"].arn}/*",
+            local.feeds_bucket_arns["saga-feeds-fox-source"],
+            "${local.feeds_bucket_arns["saga-feeds-fox-source"]}/*",
           ]
         },
         {
           Action   = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
           Effect   = "Allow"
-          Resource = [aws_s3_bucket.this["saga-feeds-processed"].arn, "${aws_s3_bucket.this["saga-feeds-processed"].arn}/*"]
+          Resource = [local.feeds_bucket_arns["saga-feeds-processed"], "${local.feeds_bucket_arns["saga-feeds-processed"]}/*"]
         },
         {
           Action = [
@@ -1024,7 +1037,7 @@ locals {
             "s3:Abort*",
           ]
           Effect   = "Allow"
-          Resource = [aws_s3_bucket.this["saga-feeds-processed"].arn, "${aws_s3_bucket.this["saga-feeds-processed"].arn}/*"]
+          Resource = [local.feeds_bucket_arns["saga-feeds-processed"], "${local.feeds_bucket_arns["saga-feeds-processed"]}/*"]
         },
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
@@ -1059,17 +1072,17 @@ locals {
         {
           Action   = ["s3:GetObject*", "s3:GetBucket*", "s3:List*"]
           Effect   = "Allow"
-          Resource = [aws_s3_bucket.this["saga-feeds-processed"].arn, "${aws_s3_bucket.this["saga-feeds-processed"].arn}/*"]
+          Resource = [local.feeds_bucket_arns["saga-feeds-processed"], "${local.feeds_bucket_arns["saga-feeds-processed"]}/*"]
         },
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["saga-feeds-saga-api-key"].arn
+          Resource = local.feeds_secret_arns["saga-feeds-saga-api-key"]
         },
         {
           Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
           Effect   = "Allow"
-          Resource = aws_secretsmanager_secret.this["saga-feeds-saga-api-url"].arn
+          Resource = local.feeds_secret_arns["saga-feeds-saga-api-url"]
         },
       ]
     }
@@ -1078,7 +1091,7 @@ locals {
 
 locals {
   # Roles assumed by services other than Lambda and Step Functions
-  service_roles = {
+  service_roles_all = {
     transcribe-service-role = {
       service          = "transcribe.amazonaws.com"
       managed_policies = []

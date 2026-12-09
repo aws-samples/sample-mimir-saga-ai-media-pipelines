@@ -630,3 +630,219 @@ run "rough_cut_embed_concurrency_fraction_is_refused" {
 
   expect_failures = [var.rough_cut_embed_concurrency]
 }
+
+# ---------------------------------------------------------------- Saga feeds switch
+
+run "saga_feeds_on_by_default" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = alltrue([
+      contains(keys(aws_lambda_function.this), "saga-feed-handler"),
+      contains(keys(aws_lambda_function.this), "item-create-webhook"),
+      contains(keys(aws_s3_bucket.this), "saga-feeds-processed"),
+      contains(keys(aws_dynamodb_table.this), "saga-feed-items"),
+      contains(keys(aws_sfn_state_machine.this), "saga-feeds-ingestion-state-machine"),
+      contains(keys(aws_sfn_state_machine.this), "saga-feeds-webhook"),
+      contains(keys(aws_bedrockagentcore_agent_runtime.this), "xml-processor-agent"),
+      contains(keys(aws_secretsmanager_secret.this), "saga-feeds-saga-api-key"),
+      length(aws_cloudwatch_event_rule.this) == 1,
+      contains(keys(aws_api_gateway_method.this), "item-change-webhook-api:/webhook/item-create:POST"),
+    ])
+    error_message = "enable_saga_feeds defaults to true and must plan every Saga feeds resource."
+  }
+}
+
+run "saga_feeds_off_plans_no_feeds_resources" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = true
+    manage_secret_values        = true
+    mimir_api_key               = "tftest-not-a-real-key"
+    saga_api_key                = "tftest-not-a-real-key"
+    saga_api_url                = "https://saga.example.test"
+    enable_saga_feeds           = false
+  }
+
+  assert {
+    condition     = length(setintersection(keys(aws_lambda_function.this), local.saga_feeds_keys.lambda)) == 0 && length(setintersection(keys(aws_iam_role.lambda), local.saga_feeds_keys.lambda)) == 0
+    error_message = "With enable_saga_feeds = false no feeds Lambda or Lambda role may be planned."
+  }
+
+  assert {
+    condition = alltrue([
+      length(setintersection(keys(aws_s3_bucket.this), local.saga_feeds_keys.bucket)) == 0,
+      length(aws_dynamodb_table.this) == 0,
+      length(setintersection(keys(aws_sfn_state_machine.this), local.saga_feeds_keys.state_machine)) == 0,
+      length(setintersection(keys(aws_iam_role.sfn), local.saga_feeds_keys.state_machine)) == 0,
+      length(setintersection(keys(aws_iam_role.service), local.saga_feeds_keys.service_role)) == 0,
+      length(aws_cloudwatch_event_rule.this) == 0,
+      length(aws_cloudwatch_event_target.this) == 0,
+      length(setintersection(keys(aws_secretsmanager_secret.this), local.saga_feeds_keys.secret)) == 0,
+      length(aws_secretsmanager_secret_version.saga_feeds_saga_api_key) == 0,
+      length(aws_secretsmanager_secret_version.saga_feeds_saga_api_url) == 0,
+      !contains(keys(aws_ssm_parameter.this), "saga-feeds/dynamodb/table-name"),
+      !contains(keys(aws_bedrockagentcore_agent_runtime.this), "xml-processor-agent"),
+      length([for k in keys(aws_ssm_parameter.agentcore) : k if strcontains(k, "xml_processor_agent")]) == 0,
+      length(setintersection(keys(aws_api_gateway_resource.l2), local.saga_feeds_keys.api_resource)) == 0,
+      length([for k in keys(aws_api_gateway_method.this) : k if strcontains(k, "item-create") || strcontains(k, "item-change:")]) == 0,
+      length([for k, p in aws_lambda_permission.this : k if contains(local.saga_feeds_keys.lambda, p.function_name)]) == 0,
+      !strcontains(aws_iam_role_policy.agentcore_runtime.policy, "saga-feeds"),
+    ])
+    error_message = "With enable_saga_feeds = false the feeds buckets, table, state machines, roles, rule, secrets, SSM parameters, xml-processor agent and feed webhook endpoints must not be planned."
+  }
+
+  assert {
+    condition = alltrue([
+      contains(keys(aws_lambda_function.this), "mimir-asset-handler-infra"),
+      contains(keys(aws_lambda_function.this), "story-context-handler"),
+      contains(keys(aws_sfn_state_machine.this), "rough-cut-timeline"),
+      contains(keys(aws_api_gateway_method.this), "item-change-webhook-api:/webhook/item-embed:POST"),
+      contains(keys(aws_bedrockagentcore_agent_runtime.this), "rough-cut-agent"),
+      contains(keys(aws_bedrockagentcore_agent_runtime.this), "mimir-mcp-server"),
+      contains(keys(aws_secretsmanager_secret.this), "saga-api-key"),
+      length(aws_secretsmanager_secret_version.saga_api_key) == 1,
+      length(aws_lambda_invocation.register_mimir_integrations) == 1,
+    ])
+    error_message = "Shared resources (webhook API, Saga secrets, rough cut, other agents, registration) must stay with enable_saga_feeds = false."
+  }
+}
+
+# ---------------------------------------------------------------- existing secrets
+
+run "existing_secret_arns_replace_the_module_secrets" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = true
+    manage_secret_values        = true
+    mimir_api_key_secret_arn    = "arn:aws:secretsmanager:us-east-1:123456789012:secret:existing/mimir-api-key-AbCdEf"
+    saga_api_key_secret_arn     = "arn:aws:secretsmanager:us-east-1:123456789012:secret:existing/saga-api-key-AbCdEf"
+    saga_api_url_secret_arn     = "arn:aws:secretsmanager:us-east-1:123456789012:secret:existing/saga-api-url-AbCdEf"
+    kms_key_arns                = ["arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555"]
+  }
+
+  assert {
+    condition     = toset(keys(aws_secretsmanager_secret.this)) == toset(["mimir-webhook-token", "saga-actions-api-key"])
+    error_message = "With all three ARNs set only the generated secrets (webhook token, Saga actions key) may be created."
+  }
+
+  assert {
+    condition = length(concat(
+      aws_secretsmanager_secret_version.mimir_api_key,
+      aws_secretsmanager_secret_version.saga_api_key,
+      aws_secretsmanager_secret_version.saga_api_url,
+      aws_secretsmanager_secret_version.saga_feeds_saga_api_key,
+      aws_secretsmanager_secret_version.saga_feeds_saga_api_url,
+    )) == 0
+    error_message = "No value may be written into an existing secret."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, f in aws_lambda_function.this : [
+        for name, want in {
+          MIMIR_API_KEY_SECRET_ARN = var.mimir_api_key_secret_arn
+          SAGA_API_KEY_SECRET_ARN  = var.saga_api_key_secret_arn
+          SAGA_API_URL_SECRET_ARN  = var.saga_api_url_secret_arn
+        } : try(f.environment[0].variables[name], want) == want
+      ]
+    ]))
+    error_message = "Every Lambda (the feeds Lambdas included) must read the given ARNs."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, r in aws_bedrockagentcore_agent_runtime.this : [
+        try(r.environment_variables.MIMIR_API_KEY_SECRET_ARN, var.mimir_api_key_secret_arn) == var.mimir_api_key_secret_arn,
+        try(r.environment_variables.SAGA_API_KEY_SECRET_ARN, var.saga_api_key_secret_arn) == var.saga_api_key_secret_arn,
+      ]
+    ]))
+    error_message = "The agent runtimes must read the given ARNs."
+  }
+
+  assert {
+    condition = alltrue([
+      aws_ssm_parameter.this["infrastructure/mimir-api-key-arn"].value == var.mimir_api_key_secret_arn,
+      aws_ssm_parameter.this["infrastructure/saga-api-key-arn"].value == var.saga_api_key_secret_arn,
+      aws_ssm_parameter.this["infrastructure/saga-api-url-arn"].value == var.saga_api_url_secret_arn,
+      jsondecode(aws_lambda_invocation.register_mimir_integrations[0].input).MimirApiKeySecretArn == var.mimir_api_key_secret_arn,
+      strcontains(aws_sfn_state_machine.this["rough-cut-timeline"].definition, var.saga_api_key_secret_arn),
+    ])
+    error_message = "The SSM *-arn parameters, the registration input and the state machine substitutions must carry the given ARNs."
+  }
+
+  assert {
+    condition = alltrue([
+      for k in ["mimir-details-handler-infra", "story-context-handler", "saga-feed-handler", "register-mimir-integrations"] :
+      strcontains(aws_iam_role_policy.lambda[k].policy, var.mimir_api_key_secret_arn) || strcontains(aws_iam_role_policy.lambda[k].policy, var.saga_api_key_secret_arn)
+    ])
+    error_message = "secretsmanager:GetSecretValue must name the given ARNs."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, p in aws_iam_role_policy.lambda : strcontains(p.policy, "kms:Decrypt") == (
+        strcontains(p.policy, var.mimir_api_key_secret_arn) || strcontains(p.policy, var.saga_api_key_secret_arn) || strcontains(p.policy, var.saga_api_url_secret_arn)
+      )
+    ]) && strcontains(aws_iam_role_policy.agentcore_runtime.policy, "kms:Decrypt")
+    error_message = "Exactly the roles that read an existing secret must get kms:Decrypt on kms_key_arns."
+  }
+}
+
+run "no_kms_statement_by_default" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition     = alltrue([for p in aws_iam_role_policy.lambda : !strcontains(p.policy, "kms:Decrypt")]) && !strcontains(aws_iam_role_policy.agentcore_runtime.policy, "kms:Decrypt")
+    error_message = "Without existing secrets and KMS keys no role gets kms:Decrypt."
+  }
+}
+
+run "existing_secret_arn_must_be_a_secrets_manager_arn" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    mimir_api_key_secret_arn    = "arn:aws:ssm:us-east-1:123456789012:parameter/mimir-api-key"
+    kms_key_arns                = ["alias/aws/secretsmanager"]
+  }
+
+  expect_failures = [var.mimir_api_key_secret_arn, var.kms_key_arns]
+}

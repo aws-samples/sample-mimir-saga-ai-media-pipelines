@@ -51,7 +51,7 @@ resource "aws_codebuild_project" "artifacts" {
     }
     environment_variable {
       name  = "IMAGE_KEYS"
-      value = jsonencode(sort(keys(var.images)))
+      value = jsonencode(sort(keys(local.images)))
     }
     environment_variable {
       name  = "PRE_PUSH_SCAN_COMMAND"
@@ -63,7 +63,7 @@ resource "aws_codebuild_project" "artifacts" {
     service_role    = aws_iam_role.codebuild.arn
     timeout_in_mins = var.build_timeout_minutes * 2
     restrictions {
-      maximum_builds_allowed = length(var.images) + 2
+      maximum_builds_allowed = length(local.images) + 2
       compute_types_allowed  = distinct([var.x86_compute_type, var.arm_compute_type])
     }
   }

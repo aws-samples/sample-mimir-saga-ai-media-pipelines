@@ -27,7 +27,7 @@ Five CDK stacks deployed to a single AWS account:
 - **InfrastructureStack** — API Gateway, Lambda functions, Step Functions state machines, S3 buckets, DynamoDB, S3 Vectors
 - **AgentCoreStack** — Bedrock AgentCore runtimes for AI agents (rough-cut-agent, xml-processor-agent, mimir-mcp-server)
 - **McpGatewayStack** — AgentCore Gateway with Cognito JWT auth for the MCP server
-- **SagaFeedsStack** — Wire feed ingestion pipeline (AP, Reuters → Saga stories)
+- **SagaFeedsStack** — Wire feed ingestion pipeline (AP, Reuters → Saga stories). Optional: set `EnableSagaFeeds` to `false` in `parameters.json` when feeds run elsewhere; the deploy then also leaves out the feed-items table, the feeds webhook workflow, the `/webhook/item-create` and `/webhook/item-change` endpoints and the xml-processor agent. An existing `SagaFeedsStack` is not deleted by the switch (delete it in CloudFormation).
 - **ObservabilityStack** — Bedrock model invocation logging
 
 ### State Machines
@@ -214,7 +214,7 @@ Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: overri
      { "ParameterKey": "MimirAllowedTenant", "ParameterValue": "<your-mimir-tenant-id>" }
    ]
    ```
-   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `EmbeddingsFilterFieldKey`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
+   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `EmbeddingsFilterFieldKey`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
 3. Install dependencies:
    ```bash
    npm install

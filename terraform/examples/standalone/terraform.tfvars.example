@@ -33,6 +33,17 @@ manage_account_settings = true
 register_mimir_integrations = true
 mimir_action_suffix         = ""
 
+# To reuse secrets that already exist in this account, give their ARNs instead
+# (no secret or value is created for them; the TF_VAR_ values are not needed),
+# and the KMS keys that encrypt them if those are customer managed keys.
+# mimir_api_key_secret_arn = "arn:aws:secretsmanager:<region>:<account>:secret:<name>-<suffix>"
+# saga_api_key_secret_arn  = "arn:aws:secretsmanager:<region>:<account>:secret:<name>-<suffix>"
+# saga_api_url_secret_arn  = "arn:aws:secretsmanager:<region>:<account>:secret:<name>-<suffix>"
+# kms_key_arns             = ["arn:aws:kms:<region>:<account>:key/<key-id>"]
+
+# Set false when the Saga wire feeds run outside this deployment.
+# enable_saga_feeds = true
+
 # Bump after changing any of the TF_VAR_ API key values to write the new values.
 secret_values_version = 1
 

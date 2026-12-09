@@ -180,6 +180,50 @@ variable "secret_values_version" {
   default     = 1
 }
 
+variable "mimir_api_key_secret_arn" {
+  description = "ARN of an existing Secrets Manager secret holding the Mimir API key. When set, the module creates no mimir-api-key secret or value (mimir_api_key is ignored) and every consumer reads this ARN."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.mimir_api_key_secret_arn == null || can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$", var.mimir_api_key_secret_arn))
+    error_message = "mimir_api_key_secret_arn must be a Secrets Manager secret ARN (arn:<partition>:secretsmanager:<region>:<account>:secret:<name>-<suffix>)."
+  }
+}
+
+variable "saga_api_key_secret_arn" {
+  description = "ARN of an existing Secrets Manager secret holding the Saga API key. When set, the module creates no saga-api-key secret (nor the saga-feeds-saga-api-key copy) or value, and every consumer, the Saga feeds included, reads this ARN."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.saga_api_key_secret_arn == null || can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$", var.saga_api_key_secret_arn))
+    error_message = "saga_api_key_secret_arn must be a Secrets Manager secret ARN (arn:<partition>:secretsmanager:<region>:<account>:secret:<name>-<suffix>)."
+  }
+}
+
+variable "saga_api_url_secret_arn" {
+  description = "ARN of an existing Secrets Manager secret holding the Saga API base URL. When set, the module creates no saga-api-url secret (nor the saga-feeds-saga-api-url copy) or value, and every consumer, the Saga feeds included, reads this ARN."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.saga_api_url_secret_arn == null || can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$", var.saga_api_url_secret_arn))
+    error_message = "saga_api_url_secret_arn must be a Secrets Manager secret ARN (arn:<partition>:secretsmanager:<region>:<account>:secret:<name>-<suffix>)."
+  }
+}
+
+variable "kms_key_arns" {
+  description = "Customer managed KMS keys that encrypt the existing secrets given by *_secret_arn. Every role that reads one of those secrets gets kms:Decrypt on these keys, through Secrets Manager only (kms:ViaService). Not needed for secrets encrypted with the AWS managed key aws/secretsmanager."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for k in var.kms_key_arns : can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$", k))])
+    error_message = "kms_key_arns must hold KMS key ARNs (arn:<partition>:kms:<region>:<account>:key/<key id>)."
+  }
+}
+
 variable "generated_secrets_version" {
   description = "Bump to rotate the generated Saga actions API key and Mimir webhook token."
   type        = number
@@ -206,6 +250,12 @@ variable "log_retention_days" {
 
 variable "enable_embeddings_webhook" {
   description = "Register the Mimir embeddings webhook (CDK enableEmbeddingsWebhook)."
+  type        = bool
+  default     = true
+}
+
+variable "enable_saga_feeds" {
+  description = "Deploy the Saga wire feeds (CDK enableSagaFeeds): feed buckets, ingestion and feeds webhook state machines, their Lambdas, the feed-items table, /webhook/item-create and /webhook/item-change, and the xml-processor-agent runtime. false for accounts that run feeds separately; see feeds.tf for what stays."
   type        = bool
   default     = true
 }

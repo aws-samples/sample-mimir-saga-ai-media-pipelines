@@ -17,7 +17,7 @@ locals {
     },
   ]
 
-  sfn_role_statements = {
+  sfn_role_statements_all = {
     "summarize-content" = [
       {
         Action = "lambda:InvokeFunction"
@@ -190,14 +190,14 @@ locals {
       {
         Action   = "dynamodb:GetItem"
         Effect   = "Allow"
-        Resource = "arn:${local.partition}:dynamodb:${local.region}:${local.account_id}:table/${local.table_names["saga-feed-items"]}"
+        Resource = "arn:${local.partition}:dynamodb:${local.region}:${local.account_id}:table/${local.feeds_table_names["saga-feed-items"]}"
       },
       {
         Action = "lambda:InvokeFunction"
         Effect = "Allow"
         Resource = [
-          local.lambda_arns["item-create-webhook"],
-          "${local.lambda_arns["item-create-webhook"]}:*",
+          local.feeds_lambda_arns["item-create-webhook"],
+          "${local.feeds_lambda_arns["item-create-webhook"]}:*",
         ]
       },
     ]
@@ -422,64 +422,64 @@ locals {
         Action = "lambda:InvokeFunction"
         Effect = "Allow"
         Resource = [
-          local.lambda_arns["move-file-to-processed"],
-          "${local.lambda_arns["move-file-to-processed"]}:*",
+          local.feeds_lambda_arns["move-file-to-processed"],
+          "${local.feeds_lambda_arns["move-file-to-processed"]}:*",
         ]
       },
       {
         Action = "lambda:InvokeFunction"
         Effect = "Allow"
         Resource = [
-          local.lambda_arns["parse-xml-feeddata"],
-          "${local.lambda_arns["parse-xml-feeddata"]}:*",
+          local.feeds_lambda_arns["parse-xml-feeddata"],
+          "${local.feeds_lambda_arns["parse-xml-feeddata"]}:*",
         ]
       },
       {
         Action = "lambda:InvokeFunction"
         Effect = "Allow"
         Resource = [
-          local.lambda_arns["get-agentcore-parameters"],
-          "${local.lambda_arns["get-agentcore-parameters"]}:*",
+          local.feeds_lambda_arns["get-agentcore-parameters"],
+          "${local.feeds_lambda_arns["get-agentcore-parameters"]}:*",
         ]
       },
       {
         Action = "lambda:InvokeFunction"
         Effect = "Allow"
         Resource = [
-          local.lambda_arns["invoke-xml-processor-agent"],
-          "${local.lambda_arns["invoke-xml-processor-agent"]}:*",
+          local.feeds_lambda_arns["invoke-xml-processor-agent"],
+          "${local.feeds_lambda_arns["invoke-xml-processor-agent"]}:*",
         ]
       },
       {
         Action = "lambda:InvokeFunction"
         Effect = "Allow"
         Resource = [
-          local.lambda_arns["mimir-asset-handler"],
-          "${local.lambda_arns["mimir-asset-handler"]}:*",
+          local.feeds_lambda_arns["mimir-asset-handler"],
+          "${local.feeds_lambda_arns["mimir-asset-handler"]}:*",
         ]
       },
       {
         Action = "lambda:InvokeFunction"
         Effect = "Allow"
         Resource = [
-          local.lambda_arns["mimir-details-handler"],
-          "${local.lambda_arns["mimir-details-handler"]}:*",
+          local.feeds_lambda_arns["mimir-details-handler"],
+          "${local.feeds_lambda_arns["mimir-details-handler"]}:*",
         ]
       },
       {
         Action = "lambda:InvokeFunction"
         Effect = "Allow"
         Resource = [
-          local.lambda_arns["saga-feed-handler"],
-          "${local.lambda_arns["saga-feed-handler"]}:*",
+          local.feeds_lambda_arns["saga-feed-handler"],
+          "${local.feeds_lambda_arns["saga-feed-handler"]}:*",
         ]
       },
       {
         Action = "lambda:InvokeFunction"
         Effect = "Allow"
         Resource = [
-          local.lambda_arns["update-mimir-title"],
-          "${local.lambda_arns["update-mimir-title"]}:*",
+          local.feeds_lambda_arns["update-mimir-title"],
+          "${local.feeds_lambda_arns["update-mimir-title"]}:*",
         ]
       },
       {
@@ -490,8 +490,8 @@ locals {
         ]
         Effect = "Allow"
         Resource = [
-          local.bucket_arns["saga-feeds-abc-source"],
-          "${local.bucket_arns["saga-feeds-abc-source"]}/*",
+          local.feeds_bucket_arns["saga-feeds-abc-source"],
+          "${local.feeds_bucket_arns["saga-feeds-abc-source"]}/*",
         ]
       },
       {
@@ -502,8 +502,8 @@ locals {
         ]
         Effect = "Allow"
         Resource = [
-          local.bucket_arns["saga-feeds-fox-source"],
-          "${local.bucket_arns["saga-feeds-fox-source"]}/*",
+          local.feeds_bucket_arns["saga-feeds-fox-source"],
+          "${local.feeds_bucket_arns["saga-feeds-fox-source"]}/*",
         ]
       },
       {
@@ -521,8 +521,8 @@ locals {
         ]
         Effect = "Allow"
         Resource = [
-          local.bucket_arns["saga-feeds-processed"],
-          "${local.bucket_arns["saga-feeds-processed"]}/*",
+          local.feeds_bucket_arns["saga-feeds-processed"],
+          "${local.feeds_bucket_arns["saga-feeds-processed"]}/*",
         ]
       },
       {
@@ -532,7 +532,7 @@ locals {
           "dynamodb:UpdateItem",
         ]
         Effect   = "Allow"
-        Resource = local.table_arns["saga-feed-items"]
+        Resource = local.feeds_table_arns["saga-feed-items"]
       },
       {
         Action = [
@@ -543,9 +543,9 @@ locals {
         ]
         Effect = "Allow"
         Resource = [
-          "${local.bucket_arns["saga-feeds-abc-source"]}/*",
-          "${local.bucket_arns["saga-feeds-fox-source"]}/*",
-          "${local.bucket_arns["saga-feeds-processed"]}/*",
+          "${local.feeds_bucket_arns["saga-feeds-abc-source"]}/*",
+          "${local.feeds_bucket_arns["saga-feeds-fox-source"]}/*",
+          "${local.feeds_bucket_arns["saga-feeds-processed"]}/*",
         ]
       },
     ]

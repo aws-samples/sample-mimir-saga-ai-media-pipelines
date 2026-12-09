@@ -10,7 +10,7 @@ locals {
   agentcore_name_prefix = replace(var.name_prefix, "-", "_")
 
   # Keyed by runtime key (= agents/<dir> = image key).
-  agent_runtimes = {
+  agent_runtimes_all = {
     "xml-processor-agent" = {
       protocol = "HTTP"
       env      = {}
@@ -78,15 +78,15 @@ resource "aws_iam_role_policy" "agentcore_runtime" {
   role = aws_iam_role.agentcore_runtime.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect   = "Allow"
         Action   = ["ecr:GetAuthorizationToken", "ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"]
         Resource = "*"
       },
-      {
+      ], slice([{
         # Same unprefixed names the CDK construct grants (no such buckets are
-        # created; kept for parity).
+        # created; kept for parity). Left out with the feeds.
         Effect = "Allow"
         Action = ["s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:PutObject"]
         Resource = [
@@ -95,7 +95,7 @@ resource "aws_iam_role_policy" "agentcore_runtime" {
           "arn:${local.partition}:s3:::saga-feeds-processed-${local.account_id}-${local.region}",
           "arn:${local.partition}:s3:::saga-feeds-processed-${local.account_id}-${local.region}/*",
         ]
-      },
+      }], 0, var.enable_saga_feeds ? 1 : 0), [
       {
         Effect   = "Allow"
         Action   = ["xray:PutTraceSegments", "xray:PutTelemetryRecords", "logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents", "cloudwatch:PutMetricData"]
@@ -136,7 +136,7 @@ resource "aws_iam_role_policy" "agentcore_runtime" {
         Action   = "s3:PutObject"
         Resource = "${local.bucket_arns["video-embedding-staging"]}/*"
       },
-    ]
+    ], slice(local.existing_secret_kms_statements, 0, length(local.existing_secret_arns) > 0 ? length(local.existing_secret_kms_statements) : 0))
   })
 }
 

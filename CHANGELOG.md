@@ -30,6 +30,16 @@ upgrade to that version; a version without it needs only a redeploy. The
   a pull request changing infrastructure in `lib/` or `terraform/modules/` but
   not both, a pull request template, and a CDK and Terraform section in
   CONTRIBUTING.md.
+- Deploy setting `EnableSagaFeeds` (CDK context `enableSagaFeeds`, Terraform
+  variable `enable_saga_feeds`, default `true`). `false` deploys without the
+  Saga wire feeds: no `SagaFeedsStack`, feed-items table, feeds webhook
+  workflow, `/webhook/item-create` and `/webhook/item-change` endpoints or
+  xml-processor agent. The drift check compares this case too
+  (`scripts/tf-drift-check.sh --saga-feeds-off`).
+- Terraform inputs `mimir_api_key_secret_arn`, `saga_api_key_secret_arn` and
+  `saga_api_url_secret_arn` reuse existing Secrets Manager secrets instead of
+  creating them, and `kms_key_arns` grants `kms:Decrypt` for secrets encrypted
+  with a customer managed key. The artifacts module takes `exclude_images`.
 
 ### Changed
 

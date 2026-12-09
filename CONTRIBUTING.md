@@ -54,6 +54,7 @@ The **CDK/Terraform drift check** CI job catches a change made on one side only.
 
 ```bash
 scripts/tf-drift-check.sh
+scripts/tf-drift-check.sh --saga-feeds-off   # the same with enableSagaFeeds=false / enable_saga_feeds = false
 ```
 
 It synthesizes the CDK app with a placeholder account, plans `terraform/examples/standalone` with `terraform test` against a mocked AWS provider, and runs `scripts/tf-parity.js`. A failure names each item, for example:

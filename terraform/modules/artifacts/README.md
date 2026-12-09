@@ -59,6 +59,7 @@ already pushed (tags are immutable).
 | `log_bucket_id` / `log_prefix` | `null` / `s3-access/artifacts/` | S3 access logging |
 | `noncurrent_version_expiration_days` | `90` | Expiry of overwritten objects |
 | `images` | the four images | Image key -> `{context, architecture}` |
+| `exclude_images` | `[]` | Image keys of `images` not to build (for example `["xml-processor-agent"]` with `enable_saga_feeds = false`) |
 | `image_retention_count` | `10` | Images kept per repository |
 | `pre_push_scan_command` | `""` | Shell command run before each push with `IMAGE_REF` set; non-zero stops the build. Shell code: set it only from trusted configuration |
 | `x86_compute_type` / `arm_compute_type` | `BUILD_GENERAL1_MEDIUM` / `BUILD_GENERAL1_LARGE` | CodeBuild compute |

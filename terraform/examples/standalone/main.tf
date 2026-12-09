@@ -18,6 +18,9 @@ module "artifacts" {
   # can override SOURCE_VERSION / ARTIFACT_VERSION when started).
   source_repository_url = var.source_repository_url
   source_version        = var.source_version
+
+  # Only the Saga feeds use the xml-processor agent.
+  exclude_images = var.enable_saga_feeds ? [] : ["xml-processor-agent"]
 }
 
 module "pipeline" {
@@ -43,6 +46,7 @@ module "pipeline" {
   register_mimir_integrations = var.register_mimir_integrations
   mimir_action_suffix         = var.mimir_action_suffix
   enable_embeddings_webhook   = var.enable_embeddings_webhook
+  enable_saga_feeds           = var.enable_saga_feeds
   rough_cut_embed_concurrency = var.rough_cut_embed_concurrency
 
   # Secret inputs are `sensitive = true, ephemeral = true` (an ephemeral root variable can
@@ -56,6 +60,12 @@ module "pipeline" {
   saga_api_key          = var.saga_api_key
   saga_api_url          = var.saga_api_url
   secret_values_version = var.secret_values_version
+
+  # Existing secrets by ARN replace the ones above (none created, values unused).
+  mimir_api_key_secret_arn = var.mimir_api_key_secret_arn
+  saga_api_key_secret_arn  = var.saga_api_key_secret_arn
+  saga_api_url_secret_arn  = var.saga_api_url_secret_arn
+  kms_key_arns             = var.kms_key_arns
 
   # force_destroy also empties buckets and ECR and deletes secrets at once.
   force_destroy = var.force_destroy

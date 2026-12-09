@@ -5,7 +5,7 @@
 locals {
   # Keyed by state-machine key (CDK StateMachineName minus "<prefix>-", or the
   # kebab construct id when CDK sets no name).
-  state_machine_keys = [
+  state_machine_keys_all = [
     "summarize-content",
     "chapterize-content",
     "rough-cut-timeline",
@@ -18,7 +18,7 @@ locals {
     "saga-feeds-ingestion-state-machine",
   ]
 
-  state_machine_names = { for k in local.state_machine_keys : k => (length("${var.name_prefix}-${k}") <= 80 ? "${var.name_prefix}-${k}" : "${substr("${var.name_prefix}-${k}", 0, 71)}-${substr(sha1("${var.name_prefix}-${k}"), 0, 8)}") }
+  state_machine_names = { for k in local.state_machine_keys_all : k => (length("${var.name_prefix}-${k}") <= 80 ? "${var.name_prefix}-${k}" : "${substr("${var.name_prefix}-${k}", 0, 71)}-${substr(sha1("${var.name_prefix}-${k}"), 0, 8)}") }
 
   state_machine_arns = {
     for k, n in local.state_machine_names :
@@ -42,7 +42,7 @@ locals {
 
 output "state_machine_arns" {
   description = "Step Functions state machine ARNs by key."
-  value       = local.state_machine_arns
+  value       = { for k in local.state_machine_keys : k => local.state_machine_arns[k] }
 }
 
 output "agent_runtime_arns" {

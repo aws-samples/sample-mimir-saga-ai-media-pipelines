@@ -1,5 +1,5 @@
 resource "aws_ecr_repository" "images" {
-  for_each = var.images
+  for_each = local.images
 
   name                 = "${var.name_prefix}-${each.key}"
   image_tag_mutability = "IMMUTABLE"

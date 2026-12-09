@@ -47,14 +47,19 @@ export class AgentCoreStack extends cdk.Stack {
       throw new Error(`PollyEngine must be standard, neural, long-form or generative (got '${pollyEngine}')`);
     }
 
+    // 'false' = no xml-processor agent: only the Saga feeds ingestion uses it.
+    const enableSagaFeeds = String(this.node.tryGetContext('enableSagaFeeds') ?? 'true') !== 'false';
+
     // Deploy agents on AgentCore Runtime
     this.multiAgentCore = new MultiAgentCore(this, 'MultiAgentCore', {
       projectName: 'fonn-group-custom-actions',
+      sagaFeedsBucketAccess: enableSagaFeeds,
       agents: [
         {
           name: 'xml-processor-agent',
           sourceCodePath: './agents/xml-processor-agent',
-          enableLongTermMemory: true
+          enableLongTermMemory: true,
+          enabled: enableSagaFeeds,
         },
         {
           name: 'rough-cut-agent',
@@ -136,10 +141,12 @@ export class AgentCoreStack extends cdk.Stack {
       description: 'List of deployed agent names'
     });
 
-    new cdk.CfnOutput(this, 'XmlProcessorAgentRuntimeArn', {
-      value: this.multiAgentCore.getRuntimeArn('xml-processor-agent') || '',
-      description: 'XML Processor Agent Runtime ARN for XML processing'
-    });
+    if (enableSagaFeeds) {
+      new cdk.CfnOutput(this, 'XmlProcessorAgentRuntimeArn', {
+        value: this.multiAgentCore.getRuntimeArn('xml-processor-agent') || '',
+        description: 'XML Processor Agent Runtime ARN for XML processing'
+      });
+    }
 
     new cdk.CfnOutput(this, 'RoughCutAgentRuntimeArn', {
       value: this.multiAgentCore.getRuntimeArn('rough-cut-agent') || '',

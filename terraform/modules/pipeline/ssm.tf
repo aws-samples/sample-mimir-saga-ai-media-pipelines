@@ -15,10 +15,10 @@ resource "aws_ssm_parameter" "this" {
 # ---- Generated from the CDK synth of db5153b (see MAPPING.md) ----
 # 10 String parameters, same paths as CDK under var.ssm_prefix. Keys: path without the leading "/".
 locals {
-  ssm_parameters = {
+  ssm_parameters_all = {
     "saga-feeds/dynamodb/table-name" = {
       description = "DynamoDB table name for Saga feed items"
-      value       = aws_dynamodb_table.this["saga-feed-items"].name
+      value       = local.feeds_table_names["saga-feed-items"]
     }
     "fonn-custom-actions/reframe-custom/state-machine-arn" = {
       description = "ARN of the ReframeCustom Step Functions state machine"
@@ -26,15 +26,15 @@ locals {
     }
     "infrastructure/mimir-api-key-arn" = {
       description = "ARN of the Mimir API key secret (for cross-stack reference)"
-      value       = aws_secretsmanager_secret.this["mimir-api-key"].arn
+      value       = local.secret_arns["mimir-api-key"]
     }
     "infrastructure/saga-api-key-arn" = {
       description = "ARN of the Saga API key secret (for cross-stack reference)"
-      value       = aws_secretsmanager_secret.this["saga-api-key"].arn
+      value       = local.secret_arns["saga-api-key"]
     }
     "infrastructure/saga-api-url-arn" = {
       description = "ARN of the Saga API URL secret (for cross-stack reference)"
-      value       = aws_secretsmanager_secret.this["saga-api-url"].arn
+      value       = local.secret_arns["saga-api-url"]
     }
     "infrastructure/vector-bucket-name" = {
       description = "S3 Vector Bucket name (for cross-stack reference)"
@@ -54,7 +54,7 @@ locals {
     }
     "infrastructure/webhook-token-secret-arn" = {
       description = "ARN of the secret Mimir sends in the x-mimir-webhook-token header"
-      value       = aws_secretsmanager_secret.this["mimir-webhook-token"].arn
+      value       = local.secret_arns["mimir-webhook-token"]
     }
   }
 }

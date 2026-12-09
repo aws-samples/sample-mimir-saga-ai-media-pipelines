@@ -177,7 +177,7 @@ locals {
     }
   }
 
-  api_resources = {
+  api_resources_all = {
     "mimir-custom-actions-api:/actions" = {
       api       = "mimir-custom-actions-api"
       path      = "/actions"
@@ -350,7 +350,7 @@ locals {
     }
   }
 
-  api_methods = {
+  api_methods_all = {
     "mimir-custom-actions-api:/:OPTIONS" = {
       api              = "mimir-custom-actions-api"
       resource         = "mimir-custom-actions-api:"
@@ -1165,7 +1165,7 @@ locals {
       integration = {
         type                    = "AWS_PROXY"
         integration_http_method = "POST"
-        uri                     = "arn:${local.partition}:apigateway:${local.region}:lambda:path/2015-03-31/functions/${local.lambda_arns["item-change-webhook"]}/invocations"
+        uri                     = "arn:${local.partition}:apigateway:${local.region}:lambda:path/2015-03-31/functions/${local.feeds_lambda_arns["item-change-webhook"]}/invocations"
         credentials             = null
         request_templates       = {}
         passthrough_behavior    = null
@@ -1184,7 +1184,7 @@ locals {
         type                    = "AWS"
         integration_http_method = "POST"
         uri                     = "arn:${local.partition}:apigateway:${local.region}:states:action/StartSyncExecution"
-        credentials             = aws_iam_role.service["api-gateway-step-functions-role"].arn
+        credentials             = try(aws_iam_role.service["api-gateway-step-functions-role"].arn, "")
         request_templates = {
           "application/json" = "{\"stateMachineArn\":\"${local.state_machine_arns["saga-feeds-webhook"]}\",\"input\":\"$util.escapeJavaScript($input.json('$'))\"}"
         }

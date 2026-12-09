@@ -71,9 +71,7 @@ resource "aws_s3_object" "lottie_template" {
 }
 
 resource "aws_dynamodb_table" "this" {
-  for_each = {
-    "saga-feed-items" = { hash_key = "title" }
-  }
+  for_each = local.table_definitions
 
   name         = "${var.name_prefix}-${each.key}"
   billing_mode = "PAY_PER_REQUEST"
@@ -114,7 +112,7 @@ resource "aws_s3vectors_index" "this" {
 
 # ---- Generated from the CDK synth of db5153b (see MAPPING.md) ----
 locals {
-  bucket_definitions = {
+  bucket_definitions_all = {
     reframed-videos = {
       versioning          = true
       auto_delete_objects = false
@@ -159,7 +157,7 @@ locals {
     }
   }
 
-  bucket_policy_statements = {
+  bucket_policy_statements_all = {
     reframed-videos = [
       {
         Action = "s3:*"
@@ -236,8 +234,8 @@ locals {
           AWS = "*"
         }
         Resource = [
-          aws_s3_bucket.this["saga-feeds-abc-source"].arn,
-          "${aws_s3_bucket.this["saga-feeds-abc-source"].arn}/*",
+          local.feeds_bucket_arns["saga-feeds-abc-source"],
+          "${local.feeds_bucket_arns["saga-feeds-abc-source"]}/*",
         ]
       },
     ]
@@ -254,8 +252,8 @@ locals {
           AWS = "*"
         }
         Resource = [
-          aws_s3_bucket.this["saga-feeds-fox-source"].arn,
-          "${aws_s3_bucket.this["saga-feeds-fox-source"].arn}/*",
+          local.feeds_bucket_arns["saga-feeds-fox-source"],
+          "${local.feeds_bucket_arns["saga-feeds-fox-source"]}/*",
         ]
       },
     ]
@@ -271,7 +269,7 @@ locals {
         Principal = {
           AWS = "*"
         }
-        Resource = [aws_s3_bucket.this["saga-feeds-processed"].arn, "${aws_s3_bucket.this["saga-feeds-processed"].arn}/*"]
+        Resource = [local.feeds_bucket_arns["saga-feeds-processed"], "${local.feeds_bucket_arns["saga-feeds-processed"]}/*"]
       },
     ]
   }

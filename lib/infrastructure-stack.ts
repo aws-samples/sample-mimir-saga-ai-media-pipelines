@@ -97,6 +97,11 @@ export class InfrastructureStack extends cdk.Stack {
     // 'false' = register no embed webhook in Mimir (removes an existing one).
     // The embedding state machine stays deployed for scripts and Rough Cut.
     const enableEmbeddingsWebhook = String(this.node.tryGetContext('enableEmbeddingsWebhook') ?? 'true') !== 'false';
+    // 'false' = no Saga wire feeds resources here: the feed-items table and its
+    // SSM parameter, the feeds webhook workflow and the /webhook/item-create and
+    // /webhook/item-change endpoints with their Lambdas (bin/app.ts also skips
+    // SagaFeedsStack). For accounts that run feeds separately.
+    const enableSagaFeeds = String(this.node.tryGetContext('enableSagaFeeds') ?? 'true') !== 'false';
     // Base name of the Reframe + Graphics Lottie templates in the templates
     // bucket (`templates/<prefix>-<w>x<h>-<aspect>.json`). Default
     // 'graphics-overlay' is the reference template the bucket deployment
@@ -574,49 +579,58 @@ export class InfrastructureStack extends cdk.Stack {
     // mocks and still serves them; salting the logical id forces a clean one.
     webhookApi.latestDeployment?.addToLogicalId({ snapshot: 'no-options-mocks-f1' });
 
-    // Create Lambda for item change webhook
-    const itemChangeHandler = new lambda.Function(this, 'ItemChangeWebhookHandler', {
-      functionName: `${resourcePrefix}-item-change-webhook`,
-      runtime: lambda.Runtime.NODEJS_24_X,
-      handler: 'index.handler',
-      code: lambda.Code.fromAsset(path.join(__dirname, '../lambda/item-change-webhook')),
-      environment: {
-        MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
-      },
-      timeout: cdk.Duration.seconds(30),
-    });
+    // Saga feeds webhooks: item-change copies media onto feed placeholder items,
+    // item-create (through the feeds webhook workflow) handles new feed items.
+    let itemChangeHandler: lambda.Function | undefined;
+    let itemCreateHandler: lambda.Function | undefined;
+    if (enableSagaFeeds) {
+      // Create Lambda for item change webhook
+      itemChangeHandler = new lambda.Function(this, 'ItemChangeWebhookHandler', {
+        functionName: `${resourcePrefix}-item-change-webhook`,
+        runtime: lambda.Runtime.NODEJS_24_X,
+        handler: 'index.handler',
+        code: lambda.Code.fromAsset(path.join(__dirname, '../lambda/item-change-webhook')),
+        environment: {
+          MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        },
+        timeout: cdk.Duration.seconds(30),
+      });
 
-    // Create Lambda for item create webhook
-    const itemCreateHandler = new lambda.Function(this, 'ItemCreateWebhookHandler', {
-      functionName: `${resourcePrefix}-item-create-webhook`,
-      runtime: lambda.Runtime.NODEJS_24_X,
-      handler: 'index.handler',
-      code: lambda.Code.fromAsset(path.join(__dirname, '../lambda/item-create-webhook')),
-      environment: {
-        MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
-      },
-      timeout: cdk.Duration.seconds(30),
-    });
+      // Create Lambda for item create webhook
+      itemCreateHandler = new lambda.Function(this, 'ItemCreateWebhookHandler', {
+        functionName: `${resourcePrefix}-item-create-webhook`,
+        runtime: lambda.Runtime.NODEJS_24_X,
+        handler: 'index.handler',
+        code: lambda.Code.fromAsset(path.join(__dirname, '../lambda/item-create-webhook')),
+        environment: {
+          MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        },
+        timeout: cdk.Duration.seconds(30),
+      });
 
-    // Grant permissions to read Mimir API key
-    mimirApiKeySecret.grantRead(itemChangeHandler);
-    mimirApiKeySecret.grantRead(itemCreateHandler);
+      // Grant permissions to read Mimir API key
+      mimirApiKeySecret.grantRead(itemChangeHandler);
+      mimirApiKeySecret.grantRead(itemCreateHandler);
+    }
 
-    // DynamoDB table for Saga feed items lookup
-    const sagaFeedItemsTable = new dynamodb.Table(this, 'SagaFeedItemsTable', {
-      tableName: `${resourcePrefix}-saga-feed-items`,
-      partitionKey: { name: 'title', type: dynamodb.AttributeType.STRING },
-      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
-      removalPolicy: cdk.RemovalPolicy.RETAIN,
-      pointInTimeRecovery: true,
-    });
+    let sagaFeedItemsTable: dynamodb.Table | undefined;
+    if (enableSagaFeeds) {
+      // DynamoDB table for Saga feed items lookup
+      sagaFeedItemsTable = new dynamodb.Table(this, 'SagaFeedItemsTable', {
+        tableName: `${resourcePrefix}-saga-feed-items`,
+        partitionKey: { name: 'title', type: dynamodb.AttributeType.STRING },
+        billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+        removalPolicy: cdk.RemovalPolicy.RETAIN,
+        pointInTimeRecovery: true,
+      });
 
-    // Store table name in SSM Parameter Store
-    new ssm.StringParameter(this, 'SagaFeedItemsTableNameParameter', {
-      parameterName: '/saga-feeds/dynamodb/table-name',
-      stringValue: sagaFeedItemsTable.tableName,
-      description: 'DynamoDB table name for Saga feed items'
-    });
+      // Store table name in SSM Parameter Store
+      new ssm.StringParameter(this, 'SagaFeedItemsTableNameParameter', {
+        parameterName: '/saga-feeds/dynamodb/table-name',
+        stringValue: sagaFeedItemsTable.tableName,
+        description: 'DynamoDB table name for Saga feed items'
+      });
+    }
     // S3 Vector Bucket and Index for video embeddings
     const vectorBucket = new s3vectors.CfnVectorBucket(this, 'VideoEmbeddingsVectorBucket', {
       vectorBucketName: `${resourcePrefix}-video-embeddings-${this.account}`,
@@ -866,45 +880,48 @@ export class InfrastructureStack extends cdk.Stack {
       description: 'ARN of the Story Research state machine',
     });
 
-    // Step Functions role
-    const stepFunctionsRole = new iam.Role(this, 'WebhookStepFunctionsRole', {
-      assumedBy: new iam.ServicePrincipal('states.amazonaws.com'),
-      managedPolicies: [
-        iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AWSLambdaRole')
-      ]
-    });
+    let sagaFeedsWebhookProcessor: stepfunctions.StateMachine | undefined;
+    if (enableSagaFeeds && sagaFeedItemsTable && itemCreateHandler) {
+      // Step Functions role
+      const stepFunctionsRole = new iam.Role(this, 'WebhookStepFunctionsRole', {
+        assumedBy: new iam.ServicePrincipal('states.amazonaws.com'),
+        managedPolicies: [
+          iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AWSLambdaRole')
+        ]
+      });
 
-    sagaFeedItemsTable.grantReadData(stepFunctionsRole);
-    itemCreateHandler.grantInvoke(stepFunctionsRole);
+      sagaFeedItemsTable.grantReadData(stepFunctionsRole);
+      itemCreateHandler.grantInvoke(stepFunctionsRole);
 
-    // Saga feeds webhook workflow
-    // Definition: state-machines/saga-feeds-webhook*.asl.json (shared with the Terraform module).
+      // Saga feeds webhook workflow
+      // Definition: state-machines/saga-feeds-webhook*.asl.json (shared with the Terraform module).
 
-    // Express State Machine
-    const logGroup = new logs.LogGroup(this, 'SagaFeedsWebhookLogGroup');
-    
-    const sagaFeedsWebhookProcessor = new stepfunctions.StateMachine(this, 'SagaFeedsWebhookProcessor', {
-      stateMachineName: `${resourcePrefix}-saga-feeds-webhook`,
-      definitionBody: stateMachineDefinition('saga-feeds-webhook'),
-      definitionSubstitutions: {
-        ItemCreateWebhookHandlerArn: itemCreateHandler.functionArn,
-        Partition: cdk.Aws.PARTITION,
-        SagaFeedItemsTableName: sagaFeedItemsTable.tableName,
-      },
-      stateMachineType: stepfunctions.StateMachineType.EXPRESS,
-      logs: {
-        destination: logGroup,
-        level: stepfunctions.LogLevel.ALL,
-        includeExecutionData: true
-      },
-      tracingEnabled: true
-    });
-    // The definition is not a fromChainable graph, so grant what it calls.
-    itemCreateHandler.grantInvoke(sagaFeedsWebhookProcessor);
-    sagaFeedsWebhookProcessor.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:GetItem'],
-      resources: [this.formatArn({ service: 'dynamodb', resource: 'table', resourceName: sagaFeedItemsTable.tableName })],
-    }));
+      // Express State Machine
+      const logGroup = new logs.LogGroup(this, 'SagaFeedsWebhookLogGroup');
+      
+      sagaFeedsWebhookProcessor = new stepfunctions.StateMachine(this, 'SagaFeedsWebhookProcessor', {
+        stateMachineName: `${resourcePrefix}-saga-feeds-webhook`,
+        definitionBody: stateMachineDefinition('saga-feeds-webhook'),
+        definitionSubstitutions: {
+          ItemCreateWebhookHandlerArn: itemCreateHandler.functionArn,
+          Partition: cdk.Aws.PARTITION,
+          SagaFeedItemsTableName: sagaFeedItemsTable.tableName,
+        },
+        stateMachineType: stepfunctions.StateMachineType.EXPRESS,
+        logs: {
+          destination: logGroup,
+          level: stepfunctions.LogLevel.ALL,
+          includeExecutionData: true
+        },
+        tracingEnabled: true
+      });
+      // The definition is not a fromChainable graph, so grant what it calls.
+      itemCreateHandler.grantInvoke(sagaFeedsWebhookProcessor);
+      sagaFeedsWebhookProcessor.addToRolePolicy(new iam.PolicyStatement({
+        actions: ['dynamodb:GetItem'],
+        resources: [this.formatArn({ service: 'dynamodb', resource: 'table', resourceName: sagaFeedItemsTable.tableName })],
+      }));
+    }
 
     // FFmpeg Lambda layer — provides /opt/bin/ffmpeg and /opt/bin/ffprobe
     // Binaries are in layers/ffmpeg/bin/ (gitignored, download separately).
@@ -991,39 +1008,42 @@ export class InfrastructureStack extends cdk.Stack {
     // The definition is not a fromChainable graph, so grant what it calls. The other Lambdas are granted below.
     stabilityAnalysisHandler.grantInvoke(embeddingStateMachine);
 
-    // API Gateway role for Step Functions
-    const apiGatewayStepFunctionsRole = new iam.Role(this, 'ApiGatewayStepFunctionsRole', {
-      assumedBy: new iam.ServicePrincipal('apigateway.amazonaws.com'),
-      inlinePolicies: {
-        StepFunctionsAccess: new iam.PolicyDocument({
-          statements: [new iam.PolicyStatement({
-            actions: ['states:StartSyncExecution'],
-            resources: [sagaFeedsWebhookProcessor.stateMachineArn]
-          })]
-        })
-      }
-    });
-
-    // Step Functions integration
-    const stepFunctionsIntegration = new apigateway.AwsIntegration({
-      service: 'states',
-      action: 'StartSyncExecution',
-      options: {
-        credentialsRole: apiGatewayStepFunctionsRole,
-        requestTemplates: {
-          'application/json': JSON.stringify({
-            stateMachineArn: sagaFeedsWebhookProcessor.stateMachineArn,
-            input: "$util.escapeJavaScript($input.json('$'))"
+    let stepFunctionsIntegration: apigateway.AwsIntegration | undefined;
+    if (sagaFeedsWebhookProcessor) {
+      // API Gateway role for Step Functions
+      const apiGatewayStepFunctionsRole = new iam.Role(this, 'ApiGatewayStepFunctionsRole', {
+        assumedBy: new iam.ServicePrincipal('apigateway.amazonaws.com'),
+        inlinePolicies: {
+          StepFunctionsAccess: new iam.PolicyDocument({
+            statements: [new iam.PolicyStatement({
+              actions: ['states:StartSyncExecution'],
+              resources: [sagaFeedsWebhookProcessor.stateMachineArn]
+            })]
           })
-        },
-        integrationResponses: [{
-          statusCode: '200',
-          responseTemplates: {
-            'application/json': '$input.path("$.output")'
-          }
-        }]
-      }
-    });
+        }
+      });
+
+      // Step Functions integration
+      stepFunctionsIntegration = new apigateway.AwsIntegration({
+        service: 'states',
+        action: 'StartSyncExecution',
+        options: {
+          credentialsRole: apiGatewayStepFunctionsRole,
+          requestTemplates: {
+            'application/json': JSON.stringify({
+              stateMachineArn: sagaFeedsWebhookProcessor.stateMachineArn,
+              input: "$util.escapeJavaScript($input.json('$'))"
+            })
+          },
+          integrationResponses: [{
+            statusCode: '200',
+            responseTemplates: {
+              'application/json': '$input.path("$.output")'
+            }
+          }]
+        }
+      });
+    }
 
     // API Gateway role for Embedding State Machine (async StartExecution)
     const embeddingApiGatewayRole = new iam.Role(this, 'EmbeddingApiGatewayRole', {
@@ -1061,18 +1081,20 @@ export class InfrastructureStack extends cdk.Stack {
 
     // Webhook endpoints
     const webhookResource = webhookApi.root.addResource('webhook');
-    const itemChangeResource = webhookResource.addResource('item-change');
-    const itemCreateResource = webhookResource.addResource('item-create');
-    
-    itemChangeResource.addMethod('POST', new apigateway.LambdaIntegration(itemChangeHandler));
-    itemCreateResource.addMethod('POST', stepFunctionsIntegration, {
-      methodResponses: [{
-        statusCode: '200',
-        responseModels: {
-          'application/json': apigateway.Model.EMPTY_MODEL
-        }
-      }]
-    });
+    if (itemChangeHandler && stepFunctionsIntegration) {
+      const itemChangeResource = webhookResource.addResource('item-change');
+      const itemCreateResource = webhookResource.addResource('item-create');
+
+      itemChangeResource.addMethod('POST', new apigateway.LambdaIntegration(itemChangeHandler));
+      itemCreateResource.addMethod('POST', stepFunctionsIntegration, {
+        methodResponses: [{
+          statusCode: '200',
+          responseModels: {
+            'application/json': apigateway.Model.EMPTY_MODEL
+          }
+        }]
+      });
+    }
 
     // Embedding webhook endpoint (async)
     const itemEmbedResource = webhookResource.addResource('item-embed');
@@ -1644,15 +1666,17 @@ export class InfrastructureStack extends cdk.Stack {
       description: 'Mimir Chapterize Custom Action Endpoint URL',
     });
 
-    new cdk.CfnOutput(this, 'ItemChangeWebhookEndpoint', {
-      value: webhookApi.url + 'webhook/item-change',
-      description: 'Item Change Webhook Endpoint URL',
-    });
+    if (enableSagaFeeds) {
+      new cdk.CfnOutput(this, 'ItemChangeWebhookEndpoint', {
+        value: webhookApi.url + 'webhook/item-change',
+        description: 'Item Change Webhook Endpoint URL',
+      });
 
-    new cdk.CfnOutput(this, 'ItemCreateWebhookEndpoint', {
-      value: webhookApi.url + 'webhook/item-create',
-      description: 'Item Create Webhook Endpoint URL',
-    });
+      new cdk.CfnOutput(this, 'ItemCreateWebhookEndpoint', {
+        value: webhookApi.url + 'webhook/item-create',
+        description: 'Item Create Webhook Endpoint URL',
+      });
+    }
 
     new cdk.CfnOutput(this, 'SagaActionsApiKeyArn', {
       value: sagaActionsApiKeySecret.secretArn,
@@ -1772,15 +1796,17 @@ export class InfrastructureStack extends cdk.Stack {
       description: 'Generate Package custom action (full rough cut: B-roll + SOT + AI voice)',
     });
 
-    new cdk.CfnOutput(this, 'SagaFeedItemsTableName', {
-      value: sagaFeedItemsTable.tableName,
-      description: 'DynamoDB table for Saga feed items lookup',
-    });
+    if (sagaFeedItemsTable && sagaFeedsWebhookProcessor) {
+      new cdk.CfnOutput(this, 'SagaFeedItemsTableName', {
+        value: sagaFeedItemsTable.tableName,
+        description: 'DynamoDB table for Saga feed items lookup',
+      });
 
-    new cdk.CfnOutput(this, 'SagaFeedsWebhookProcessorArn', {
-      value: sagaFeedsWebhookProcessor.stateMachineArn,
-      description: 'Step Functions Express workflow for Saga feeds webhook processing',
-    });
+      new cdk.CfnOutput(this, 'SagaFeedsWebhookProcessorArn', {
+        value: sagaFeedsWebhookProcessor.stateMachineArn,
+        description: 'Step Functions Express workflow for Saga feeds webhook processing',
+      });
+    }
 
     new cdk.CfnOutput(this, 'ItemEmbedWebhookEndpoint', {
       value: webhookApi.url + 'webhook/item-embed',

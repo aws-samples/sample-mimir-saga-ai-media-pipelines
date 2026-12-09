@@ -62,6 +62,8 @@ descriptions and validation):
 | `artifact_manifest` | the manifest as an object instead (tests) |
 | `mimir_instance`, `mimir_allowed_tenant`, `mimir_allowed_issuer`, `mimir_allowed_audience` | Mimir API and custom-action JWT checks |
 | `manage_secret_values`, `mimir_api_key`, `saga_api_key`, `saga_api_url`, `secret_values_version` | API keys (write-only, see below) |
+| `mimir_api_key_secret_arn`, `saga_api_key_secret_arn`, `saga_api_url_secret_arn`, `kms_key_arns` | reuse secrets that already exist instead (see [Existing secrets](#existing-secrets)) |
+| `enable_saga_feeds` | deploy the Saga wire feeds (default `true`, CDK `enableSagaFeeds`; see [Saga feeds](#saga-feeds)) |
 | `manage_account_settings` | account-wide singletons (see below) |
 | `register_mimir_integrations`, `mimir_action_suffix` | Mimir custom actions and webhooks |
 | `enable_mcp_gateway`, `mcp_gateway_target_name`, `alarm_sns_topic_arn`, `force_destroy` | MCP gateway (the target name prefixes every tool name; the default matches CDK), optional failed-execution alarms, teardown |
@@ -155,10 +157,86 @@ With `manage_secret_values = false` the secrets are created empty and you fill
 them yourself, as the CDK path does. The webhook token and the Saga actions API
 key are generated as ephemeral values and written the same way.
 
+### Existing secrets
+
+To reuse secrets that already exist in the account, give their ARNs:
+`mimir_api_key_secret_arn`, `saga_api_key_secret_arn`,
+`saga_api_url_secret_arn` (each optional, each a Secrets Manager secret ARN).
+For each ARN set, the module creates neither that secret nor its value (the
+matching `mimir_api_key` / `saga_api_key` / `saga_api_url` input is not used),
+and every consumer reads the given ARN: Lambda environment variables,
+`secretsmanager:GetSecretValue` in the IAM policies, the agent runtimes, the
+state machine substitutions, the Mimir registration and the SSM
+`infrastructure/*-arn` parameters. The Saga ARNs also replace the copy of the
+Saga key and URL the feeds use (`saga-feeds-saga-api-*`). The generated
+secrets, the Mimir webhook token and the Saga actions API key, are always
+created by the module.
+
+If a secret is encrypted with a customer managed KMS key, list the key ARNs in
+`kms_key_arns`: every role that reads one of the given secrets gets
+`kms:Decrypt` on them, limited to calls through Secrets Manager
+(`kms:ViaService`). The key policy must also allow those roles (or the
+account) to use the key. Secrets encrypted with `aws/secretsmanager` need no
+`kms_key_arns`.
+
+This is Terraform only: the CDK app always creates its secrets.
+
 What does reach state: the Cognito app client secret of the MCP gateway (a
 computed attribute, marked sensitive) and the registration Lambda's input and
 result, which hold ARNs and URLs only. Keep state encrypted and
 access-controlled.
+
+## Saga feeds
+
+`enable_saga_feeds = false` (CDK: `-c enableSagaFeeds=false` or
+`EnableSagaFeeds` in `parameters.json`) deploys without the Saga wire feeds,
+for accounts that run feeds separately. Left out:
+
+- the feed source and processed buckets, the ingestion state machine and its
+  EventBridge rule (CDK `SagaFeedsStack`, which is not synthesized at all)
+- the feeds Lambdas: `move-file-to-processed`, `parse-xml-feeddata`,
+  `get-agentcore-parameters`, `invoke-xml-processor-agent`,
+  `mimir-asset-handler`, `mimir-details-handler`, `update-mimir-title`,
+  `saga-feed-handler`, `item-create-webhook`, `item-change-webhook`
+- the `saga-feeds-saga-api-key` / `-url` secrets and the feed-items table with
+  its SSM parameter
+- the feeds webhook state machine and the `/webhook/item-create` and
+  `/webhook/item-change` endpoints
+- the `xml-processor-agent` runtime, its SSM parameters and (in the standalone
+  example, through the artifacts module's `exclude_images`) its image build
+
+Everything else stays, including the Mimir webhook API (`/webhook/item-embed`),
+the Mimir and Saga secrets, the AgentCore memory and the other agents.
+Switching an existing Terraform deployment to `false` destroys those
+resources, the feed-items table and the feed buckets' contents included (a
+bucket that still holds objects fails to delete unless `force_destroy`): back
+up anything you need first. In CDK the switch drops `SagaFeedsStack` from the
+app but does not delete it (delete the stack yourself), and the feed-items
+table is kept (`RETAIN`).
+
+A deployment that reuses existing secrets and runs feeds elsewhere:
+
+```hcl
+module "media_pipeline" {
+  source = "git::https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines.git//terraform/modules/pipeline?ref=vX.Y.Z"
+
+  name_prefix      = "media"
+  ssm_prefix       = "/media-pipeline"
+  artifact_bucket  = module.media_pipeline_artifacts.bucket_id
+  artifact_version = "vX.Y.Z"
+  mimir_instance   = "your-instance"
+
+  enable_saga_feeds = false
+
+  mimir_api_key_secret_arn = "arn:aws:secretsmanager:us-east-1:111122223333:secret:mimir/api-key-AbCdEf"
+  saga_api_key_secret_arn  = "arn:aws:secretsmanager:us-east-1:111122223333:secret:saga/api-key-AbCdEf"
+  saga_api_url_secret_arn  = "arn:aws:secretsmanager:us-east-1:111122223333:secret:saga/api-url-AbCdEf"
+  kms_key_arns             = ["arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"]
+}
+```
+
+Build the artifacts with `exclude_images = ["xml-processor-agent"]` on the
+artifacts module to skip the feeds image.
 
 ## Account-wide settings
 
@@ -209,8 +287,10 @@ CLI step.
   same comparison with no AWS account: credential-free `cdk synth`, then the
   `pipeline_from_a_manifest` plan of `tests/standalone.tftest.hcl` (mocked
   provider) from `terraform test -json -verbose`, then `tf-parity.js
-  --mocked-plan --fail-on-unknown`. What it covers and leaves out is in
-  [CONTRIBUTING.md](../CONTRIBUTING.md#cdk-and-terraform).
+  --mocked-plan --fail-on-unknown`. With `--saga-feeds-off` it synthesizes with
+  `-c enableSagaFeeds=false` and compares the `pipeline_without_saga_feeds`
+  plan (`enable_saga_feeds = false`); CI runs both. What it covers and leaves
+  out is in [CONTRIBUTING.md](../CONTRIBUTING.md#cdk-and-terraform).
 
 ## Tested
 
