@@ -63,7 +63,11 @@ upgrade to that version; a version without it needs only a redeploy. The
   and the graphics-overlay image. Before, each build took whatever the
   upstream "latest release" URL served, with no checksum on the CDK path.
   `scripts/fetch-ffmpeg.sh` holds the pin; `FFMPEG_VERSION`, `FFMPEG_SHA256`,
-  `FFMPEG_URL` and `FFMPEG_TARBALL` override it.
+  `FFMPEG_URL` and `FFMPEG_TARBALL` override it. It tries the current-release
+  URL first and, on a 404 or a checksum mismatch (upstream has published a
+  newer build), falls back to upstream's `old-releases` copy of the same
+  version, so builds keep working after an upstream release. `FFMPEG_ARCH=arm64`
+  selects the arm64 build and its own pinned SHA-256.
 
 ## [1.1.3] - 2026-12-09
 

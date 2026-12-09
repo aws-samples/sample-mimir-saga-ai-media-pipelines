@@ -8,22 +8,36 @@
 # (Terraform artifacts: ffmpeg-layer). lambda/graphics-overlay-handler/Dockerfile
 # pins the same version and hash (test/ffmpeg-pin.test.js keeps them in sync).
 #
-# The pinned build is John Van Sickle's amd64 static release FFMPEG_VERSION.
-# It is fetched from its versioned old-releases path first, then from the
-# current-release path. Both are checked against FFMPEG_SHA256, so a newer
-# upstream release fails the build instead of shipping a different FFmpeg.
+# The pinned build is John Van Sickle's static release FFMPEG_VERSION. It is
+# fetched from the current-release path first; on a download error (404) or a
+# SHA-256 mismatch (upstream has moved on to a newer release) it falls back to
+# the versioned old-releases path, where upstream keeps superseded builds as
+# old-releases/ffmpeg-<version>-<arch>-static.tar.xz. Every download is checked
+# against the same FFMPEG_SHA256, so nothing but the pinned build is installed.
 #
 # Environment (all optional):
 #   FFMPEG_VERSION   pinned version (default below).
-#   FFMPEG_SHA256    expected SHA-256 of the .tar.xz (default below). Set it
-#                    together with FFMPEG_VERSION or FFMPEG_URL to move the pin.
-#   FFMPEG_URL       download only this URL instead of the default locations.
+#   FFMPEG_ARCH      amd64 (default, the Lambda layer is x86_64) or arm64.
+#   FFMPEG_SHA256    expected SHA-256 of the .tar.xz (default: the pin for
+#                    FFMPEG_ARCH below). Set it together with FFMPEG_VERSION or
+#                    FFMPEG_URL to move the pin.
+#   FFMPEG_URL       try this URL first, before the default locations.
 #   FFMPEG_TARBALL   use this local .tar.xz instead of downloading (still
 #                    checked against FFMPEG_SHA256).
 set -euo pipefail
 
 FFMPEG_VERSION="${FFMPEG_VERSION:-7.0.2}"
-FFMPEG_SHA256="${FFMPEG_SHA256:-abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67}"
+FFMPEG_ARCH="${FFMPEG_ARCH:-amd64}"
+# SHA-256 of the 7.0.2 tarballs (upstream publishes only MD5; these were
+# computed from downloads whose MD5 matched the published .md5 files).
+FFMPEG_SHA256_AMD64=abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67
+FFMPEG_SHA256_ARM64=f4149bb2b0784e30e99bdda85471c9b5930d3402014e934a5098b41d0f7201b1
+case "$FFMPEG_ARCH" in
+  amd64) default_sha="$FFMPEG_SHA256_AMD64" ;;
+  arm64) default_sha="$FFMPEG_SHA256_ARM64" ;;
+  *) echo "error: FFMPEG_ARCH must be amd64 or arm64" >&2; exit 2 ;;
+esac
+FFMPEG_SHA256="${FFMPEG_SHA256:-$default_sha}"
 
 if [ $# -ne 1 ]; then
   echo "usage: $0 <bin-dir>" >&2
@@ -48,14 +62,12 @@ if [ -n "$tarball" ]; then
     exit 1
   fi
 else
-  if [ -n "${FFMPEG_URL:-}" ]; then
-    urls=("$FFMPEG_URL")
-  else
-    urls=(
-      "https://johnvansickle.com/ffmpeg/old-releases/ffmpeg-${FFMPEG_VERSION}-amd64-static.tar.xz"
-      "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
-    )
-  fi
+  urls=()
+  [ -n "${FFMPEG_URL:-}" ] && urls+=("$FFMPEG_URL")
+  urls+=(
+    "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-${FFMPEG_ARCH}-static.tar.xz"
+    "https://johnvansickle.com/ffmpeg/old-releases/ffmpeg-${FFMPEG_VERSION}-${FFMPEG_ARCH}-static.tar.xz"
+  )
   tarball="$WORK/ffmpeg.tar.xz"
   ok=""
   for url in "${urls[@]}"; do

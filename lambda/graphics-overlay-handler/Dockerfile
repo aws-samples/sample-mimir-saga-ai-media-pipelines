@@ -33,11 +33,12 @@ RUN dnf install -y \
 
 # Install the pinned static FFmpeg build (same version and SHA-256 as
 # scripts/fetch-ffmpeg.sh; test/ffmpeg-pin.test.js keeps them in sync).
+# Current release first, then upstream's old-releases copy of the same version.
 ARG FFMPEG_VERSION=7.0.2
 ARG FFMPEG_SHA256=abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67
-RUN ( wget -q -O ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/old-releases/ffmpeg-${FFMPEG_VERSION}-amd64-static.tar.xz \
+RUN ( wget -q -O ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
       && echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c - ) \
-    || ( wget -q -O ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
+    || ( wget -q -O ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/old-releases/ffmpeg-${FFMPEG_VERSION}-amd64-static.tar.xz \
       && echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c - ) \
     && tar -xf ffmpeg.tar.xz \
     && mv ffmpeg-*-amd64-static/ffmpeg /usr/local/bin/ffmpeg \

@@ -24,7 +24,7 @@
 # file order, so an unchanged source gives the same hash.
 #
 # Environment:
-#   FFMPEG_VERSION, FFMPEG_SHA256, FFMPEG_URL, FFMPEG_TARBALL
+#   FFMPEG_VERSION, FFMPEG_ARCH, FFMPEG_SHA256, FFMPEG_URL, FFMPEG_TARBALL
 #                    passed to scripts/fetch-ffmpeg.sh, which downloads the
 #                    pinned FFmpeg static build (the one deploy.sh uses) and
 #                    verifies its SHA-256. See that script for the defaults.
