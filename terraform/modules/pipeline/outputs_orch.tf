@@ -31,8 +31,7 @@ locals {
   # where no cycle arises.
   # Lambdas therefore read runtime ARNs from SSM (parameter names in env vars)
   # and are granted bedrock-agentcore:InvokeAgentRuntime on runtime/*, as in CDK.
-  agent_runtime_arns        = { for k, r in aws_bedrockagentcore_agent_runtime.this : k => r.agent_runtime_arn }
-  agent_runtime_arn_pattern = "arn:${local.partition}:bedrock-agentcore:${local.region}:${local.account_id}:runtime/${local.agentcore_name_prefix}_*"
+  agent_runtime_arns = { for k, r in aws_bedrockagentcore_agent_runtime.this : k => r.agent_runtime_arn }
 
   # Full SSM names, keyed by the CDK path without its leading "/".
   agentcore_ssm_parameter_names = merge(

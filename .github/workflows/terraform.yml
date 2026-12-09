@@ -109,18 +109,20 @@ jobs:
           }
           EOF
           done
+      # -upgrade: the example's committed lock file pins the latest provider;
+      # this job must be allowed to select 6.73.0 instead.
       - name: terraform validate (6.73.0)
         run: |
           set -euo pipefail
           for dir in terraform/modules/*/ terraform/examples/*/; do
             [ -d "$dir" ] || continue
-            terraform -chdir="$dir" init -backend=false -input=false -no-color >/dev/null
+            terraform -chdir="$dir" init -upgrade -backend=false -input=false -no-color >/dev/null
             terraform -chdir="$dir" validate -no-color
           done
       - name: terraform test (6.73.0)
         working-directory: terraform
         run: |
-          terraform init -backend=false -input=false -no-color >/dev/null
+          terraform init -upgrade -backend=false -input=false -no-color >/dev/null
           terraform test -no-color
 
   parity-script:
