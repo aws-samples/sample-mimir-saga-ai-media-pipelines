@@ -127,6 +127,14 @@ describe('writeFailureNote', () => {
     assert.equal((await writeFailureNote(event(), { getSecret, fetch: saga.fetch })).updated, true);
   });
 
+  it('dedupes on the shape read live after this fix: title kept, description = second line', async () => {
+    const { title, description } = failureNoteText(event());
+    const saga = fakeSaga({ notes: [stored('NTE-mine', RUN, { title, description: description.split('\n')[1] })] });
+    const r = await writeFailureNote(event(), { getSecret, fetch: saga.fetch });
+    assert.equal(r.updated, true);
+    assert.deepEqual(saga.calls.map((c) => c.method), ['GET', 'PATCH']);
+  });
+
   it('a different run on the same story gets its own note, also when its name extends this one', async () => {
     const saga = fakeSaga({ notes: [stored('NTE-old', 'generate-vosot-1-old'), stored('NTE-longer', `${RUN}-2`)] });
     await writeFailureNote(event(), { getSecret, fetch: saga.fetch });
