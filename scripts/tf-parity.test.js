@@ -262,8 +262,8 @@ test('plan-time unknowns: whole env maps, unplaced inline policies and secret ve
 
 test('secret ARNs inside a JSONata expression normalize to the secret key', () => {
   const cdk = normalizeString("{% $merge([$states.input, {'k': 'arn:aws:secretsmanager:us-east-1:123456789012:secret:MimirApiKey796A9903'}]) %}", 'msai');
-  const tf = normalizeString("{% $merge([$states.input, {'k': 'arn:aws:secretsmanager:us-east-1:123456789012:secret:msaitf-mimir-api-key-dAd22j'}]) %}", 'msaitf');
+  const tf = normalizeString("{% $merge([$states.input, {'k': 'arn:aws:secretsmanager:us-east-1:123456789012:secret:msaitf-mimir-api-key-Xy12Zq'}]) %}", 'msaitf');
   assert.match(tf, /<<secret:mimir-api-key>>/);
-  assert.doesNotMatch(tf, /dAd22j/);
+  assert.doesNotMatch(tf, /Xy12Zq/);
   assert.ok(cdk.includes('<<secret:'), cdk);
 });
