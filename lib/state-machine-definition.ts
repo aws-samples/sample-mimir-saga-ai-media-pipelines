@@ -12,7 +12,16 @@ import * as stepfunctions from 'aws-cdk-lib/aws-stepfunctions';
 // deploy time. A definition that is not a fromChainable graph also gets no
 // automatic IAM grants, so each stack grants its state machine role what the
 // definition calls.
+//
+// A placeholder with "type": "number" in substitutions.json stands for a JSON
+// number. The file writes it as a string ("${Name}") so it stays valid JSON;
+// the quotes are dropped here, so the substituted value renders as a number.
 export function stateMachineDefinition(key: string): stepfunctions.DefinitionBody {
-  const file = path.join(__dirname, '..', 'state-machines', `${key}.asl.json`);
-  return stepfunctions.DefinitionBody.fromString(JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8'))));
+  const dir = path.join(__dirname, '..', 'state-machines');
+  const substitutions = JSON.parse(fs.readFileSync(path.join(dir, 'substitutions.json'), 'utf8'));
+  let text = JSON.stringify(JSON.parse(fs.readFileSync(path.join(dir, `${key}.asl.json`), 'utf8')));
+  for (const [name, ref] of Object.entries<{ type?: string }>(substitutions[key] ?? {})) {
+    if (ref.type === 'number') text = text.split(`"\${${name}}"`).join(`\${${name}}`);
+  }
+  return stepfunctions.DefinitionBody.fromString(text);
 }

@@ -265,6 +265,11 @@
       "key": "mimir-details-handler-infra",
       "attribute": "arn"
     },
+    "RoughCutEmbedConcurrency": {
+      "kind": "literal",
+      "key": "rough_cut_embed_concurrency",
+      "type": "number"
+    },
     "SagaApiKeySecretArn": {
       "kind": "secret",
       "key": "saga-api-key",

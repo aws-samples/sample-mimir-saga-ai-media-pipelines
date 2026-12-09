@@ -61,6 +61,18 @@ export class InfrastructureStack extends cdk.Stack {
     // the summary. Set to 'false' to keep summaries visual-only (avoids
     // Transcribe cost). Default: true.
     const enableTranscribeFallback = String(this.node.tryGetContext('enableTranscribeFallback') ?? 'true') !== 'false';
+    // How many clips the rough cut embeds at once when a story has clips with
+    // no embeddings (EnsureEmbeddings Map). Each clip holds one Nova 2
+    // Multimodal Embeddings async job for about 31 s. Bedrock allows 30
+    // concurrent async jobs per model per account and Region (quota
+    // L-44704E61, not adjustable), shared with the EmbedVideoContent state
+    // machine and any other rough cut running at the same time. Default 10
+    // leaves 20 for those. Integer 1-30.
+    const roughCutEmbedConcurrencyRaw = String(this.node.tryGetContext('roughCutEmbedConcurrency') ?? '').trim();
+    const roughCutEmbedConcurrency = roughCutEmbedConcurrencyRaw === '' ? 10 : Number(roughCutEmbedConcurrencyRaw);
+    if (!Number.isInteger(roughCutEmbedConcurrency) || roughCutEmbedConcurrency < 1 || roughCutEmbedConcurrency > 30) {
+      throw new Error(`RoughCutEmbedConcurrency ${JSON.stringify(roughCutEmbedConcurrencyRaw)} must be an integer from 1 to 30 (Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region).`);
+    }
     // Optional: only embed items whose Mimir metadata field `embeddingsFilterField`
     // equals one of `embeddingsFilterValues` (comma-separated, exact,
     // case-sensitive). Both unset = embed every video item.
@@ -743,6 +755,7 @@ export class InfrastructureStack extends cdk.Stack {
         InvokeRoughCutAgentArn: invokeRoughCutAgent.functionArn,
         MimirApiKeyArn: mimirApiKeySecret.secretArn,
         MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
+        RoughCutEmbedConcurrency: String(roughCutEmbedConcurrency),
         // WriteFailureNote passes these explicitly, as GatherStoryContext gets
         // them, so the note does not depend on the Lambda's environment.
         SagaApiKeySecretArn: sagaApiKeySecret.secretArn,

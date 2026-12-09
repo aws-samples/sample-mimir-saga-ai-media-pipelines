@@ -214,7 +214,7 @@ Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: overri
      { "ParameterKey": "MimirAllowedTenant", "ParameterValue": "<your-mimir-tenant-id>" }
    ]
    ```
-   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `EmbeddingsFilterFieldKey`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
+   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `EmbeddingsFilterFieldKey`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
 3. Install dependencies:
    ```bash
    npm install

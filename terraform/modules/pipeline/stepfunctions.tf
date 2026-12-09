@@ -44,10 +44,11 @@ locals {
     "sfn/arn"     = local.state_machine_arns
     "sfn/name"    = local.state_machine_names
     "literal/" = {
-      partition                = local.partition
-      region                   = local.region
-      account_id               = local.account_id
-      graphics_template_prefix = var.graphics_template_prefix
+      partition                   = local.partition
+      region                      = local.region
+      account_id                  = local.account_id
+      graphics_template_prefix    = var.graphics_template_prefix
+      rough_cut_embed_concurrency = var.rough_cut_embed_concurrency
     }
   }
 
@@ -56,6 +57,27 @@ locals {
       for ph, ref in local.sfn_substitutions[f] :
       ph => local.sfn_resolvers["${ref.kind}/${ref.kind == "literal" ? "" : try(ref.attribute, "")}"][ref.key]
     }
+  }
+
+  # A placeholder with "type": "number" is written in the file as a JSON string
+  # ("${Name}") so the file stays valid JSON. Drop the quotes before rendering
+  # so the value lands as a number, as lib/state-machine-definition.ts does.
+  sfn_number_placeholders = {
+    for k, f in local.sfn_definition_files : k => [
+      for ph, ref in local.sfn_substitutions[f] : ph if try(ref.type, "") == "number"
+    ]
+  }
+
+  sfn_sources = {
+    for k, f in local.sfn_definition_files : k => (
+      length(local.sfn_number_placeholders[k]) == 0
+      ? file("${local.state_machines_dir}/${f}.asl.json")
+      : replace(
+        file("${local.state_machines_dir}/${f}.asl.json"),
+        "/\"(\\$\\{(?:${join("|", local.sfn_number_placeholders[k])})\\})\"/",
+        "$1",
+      )
+    )
   }
 }
 
@@ -76,8 +98,8 @@ resource "aws_sfn_state_machine" "this" {
 
   # Round-trip through jsondecode so formatting changes in the file do not
   # show as a diff, and a broken file fails at plan time.
-  definition = jsonencode(jsondecode(templatefile(
-    "${local.state_machines_dir}/${local.sfn_definition_files[each.key]}.asl.json",
+  definition = jsonencode(jsondecode(templatestring(
+    local.sfn_sources[each.key],
     local.sfn_template_vars[each.key],
   )))
 

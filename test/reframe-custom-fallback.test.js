@@ -15,10 +15,15 @@ const CDK_OUT = process.env.CDK_OUT || path.join(__dirname, '..', 'cdk.out');
 const TEMPLATE = path.join(CDK_OUT, 'MSAI-CoreStack.template.json');
 
 // DefinitionString is a plain string or an Fn::Join whose tokens all sit
-// inside JSON string values, so a placeholder keeps the JSON valid.
-function renderDefinition(def) {
-  if (typeof def === 'string') return def;
-  return def['Fn::Join'][1].map((p) => (typeof p === 'string' ? p : 'TOKEN')).join('');
+// inside JSON string values, so a placeholder keeps the JSON valid. The
+// ${Placeholder}s from state-machines/*.asl.json are filled from
+// DefinitionSubstitutions: a number placeholder (RoughCutEmbedConcurrency)
+// sits outside quotes, so it must be filled to parse.
+function renderDefinition({ DefinitionString: def, DefinitionSubstitutions: subs = {} }) {
+  let s = typeof def === 'string' ? def
+    : def['Fn::Join'][1].map((p) => (typeof p === 'string' ? p : 'TOKEN')).join('');
+  for (const [k, v] of Object.entries(subs)) s = s.split(`\${${k}}`).join(typeof v === 'string' ? v : 'TOKEN');
+  return s;
 }
 
 function findState(states, name) {
@@ -40,7 +45,7 @@ before(() => {
   machines = Object.entries(template.Resources)
     .filter(([, r]) => r.Type === 'AWS::StepFunctions::StateMachine')
     .map(([id, r]) => {
-      const text = renderDefinition(r.Properties.DefinitionString);
+      const text = renderDefinition(r.Properties);
       return { id, text, definition: JSON.parse(text) };
     });
 });

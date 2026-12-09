@@ -518,7 +518,7 @@
     "EnsureEmbeddings": {
       "Type": "Map",
       "Items": "{% [$storyContext.assets[hasEmbeddings != true and itemType = 'video']] %}",
-      "MaxConcurrency": 3,
+      "MaxConcurrency": "${RoughCutEmbedConcurrency}",
       "ItemSelector": {
         "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}",
         "title": "{% $states.context.Map.Item.Value.title ? $states.context.Map.Item.Value.title : '' %}"
@@ -727,6 +727,20 @@
             "Retry": [
               {
                 "ErrorEquals": [
+                  "ThrottlingException",
+                  "ServiceQuotaExceededException",
+                  "TooManyRequestsException",
+                  "ServiceUnavailableException",
+                  "Lambda.TooManyRequestsException"
+                ],
+                "IntervalSeconds": 10,
+                "MaxAttempts": 6,
+                "BackoffRate": 2,
+                "MaxDelaySeconds": 120,
+                "JitterStrategy": "FULL"
+              },
+              {
+                "ErrorEquals": [
                   "Lambda.ServiceException",
                   "Lambda.AWSLambdaException"
                 ],
@@ -754,7 +768,7 @@
           },
           "WaitForEmbedGen": {
             "Type": "Wait",
-            "Seconds": 30,
+            "Seconds": "{% $embedPolls = 0 ? 35 : 30 %}",
             "Next": "PollEmbeddingStatus"
           },
           "PollEmbeddingStatus": {
@@ -768,6 +782,20 @@
               }
             },
             "Retry": [
+              {
+                "ErrorEquals": [
+                  "ThrottlingException",
+                  "ServiceQuotaExceededException",
+                  "TooManyRequestsException",
+                  "ServiceUnavailableException",
+                  "Lambda.TooManyRequestsException"
+                ],
+                "IntervalSeconds": 10,
+                "MaxAttempts": 6,
+                "BackoffRate": 2,
+                "MaxDelaySeconds": 120,
+                "JitterStrategy": "FULL"
+              },
               {
                 "ErrorEquals": [
                   "Lambda.ServiceException",
@@ -827,6 +855,20 @@
               }
             },
             "Retry": [
+              {
+                "ErrorEquals": [
+                  "ThrottlingException",
+                  "ServiceQuotaExceededException",
+                  "TooManyRequestsException",
+                  "ServiceUnavailableException",
+                  "Lambda.TooManyRequestsException"
+                ],
+                "IntervalSeconds": 10,
+                "MaxAttempts": 6,
+                "BackoffRate": 2,
+                "MaxDelaySeconds": 120,
+                "JitterStrategy": "FULL"
+              },
               {
                 "ErrorEquals": [
                   "Lambda.ServiceException",

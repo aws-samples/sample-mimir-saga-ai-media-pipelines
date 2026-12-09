@@ -96,6 +96,17 @@ variable "graphics_template_prefix" {
   }
 }
 
+variable "rough_cut_embed_concurrency" {
+  description = "How many clips the rough cut embeds at once when a story has clips with no embeddings (EnsureEmbeddings Map MaxConcurrency; CDK roughCutEmbedConcurrency). Each clip holds one Nova 2 Multimodal Embeddings async job for about 31 s. Bedrock allows 30 such jobs per account and Region, shared with the embed-video-content state machine, so keep it well under 30."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.rough_cut_embed_concurrency == floor(var.rough_cut_embed_concurrency) && var.rough_cut_embed_concurrency >= 1 && var.rough_cut_embed_concurrency <= 30
+    error_message = "rough_cut_embed_concurrency must be an integer from 1 to 30 (Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region)."
+  }
+}
+
 variable "visibility_group_map" {
   description = "JSON string mapping Saga visibility values to Mimir groups, passed as VISIBILITY_GROUP_MAP (CDK visibilityGroupMap)."
   type        = string

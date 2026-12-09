@@ -32,6 +32,12 @@ describe('state-machines/', () => {
       for (const [name, ref] of Object.entries(substitutions[key])) {
         assert.ok(kinds.has(ref.kind), `${name}: unknown kind ${ref.kind}`);
         assert.ok(ref.key, `${name}: no key`);
+        if (ref.type !== undefined) {
+          assert.equal(ref.type, 'number', `${name}: unknown type ${ref.type}`);
+          // Written as "${Name}" so the file is JSON; the loaders drop the quotes.
+          assert.equal(text.split(`\${${name}}`).length, text.split(`"\${${name}}"`).length,
+            `${name} is a number placeholder: write it only as "\${${name}}"`);
+        }
       }
     });
   }

@@ -43,6 +43,7 @@ module "pipeline" {
   register_mimir_integrations = var.register_mimir_integrations
   mimir_action_suffix         = var.mimir_action_suffix
   enable_embeddings_webhook   = var.enable_embeddings_webhook
+  rough_cut_embed_concurrency = var.rough_cut_embed_concurrency
 
   # Secret inputs are `sensitive = true, ephemeral = true` (an ephemeral root variable can
   # only be passed to an ephemeral module variable) and feed only

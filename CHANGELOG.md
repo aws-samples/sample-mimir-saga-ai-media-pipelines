@@ -31,6 +31,20 @@ upgrade to that version; a version without it needs only a redeploy. The
   not both, a pull request template, and a CDK and Terraform section in
   CONTRIBUTING.md.
 
+### Changed
+
+- A story's first rough cut embeds its clips faster. The
+  `EnsureEmbeddings` Map runs 10 clips at once instead of 3 (new optional
+  deploy setting `RoughCutEmbedConcurrency`, 1-30, default 10; Terraform
+  variable `rough_cut_embed_concurrency`), and waits 35 s
+  before the first status poll instead of 30 s: Bedrock reports a Nova
+  embedding job `Completed` 30-32 s after it starts, so the 30 s poll just
+  missed it and every clip waited 60 s. Bedrock and Lambda throttling on the
+  embedding tasks is now retried with backoff instead of skipping the clip.
+  Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per
+  account and Region (shared with the Embed Video Content pipeline), so keep
+  the setting well under 30.
+
 ### Fixed
 
 - The Mimir MCP server image builds again: `mcp` is pinned below 2.0, which

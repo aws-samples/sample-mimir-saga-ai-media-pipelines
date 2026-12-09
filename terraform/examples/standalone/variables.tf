@@ -145,3 +145,9 @@ variable "force_destroy" {
   type        = bool
   default     = false
 }
+
+variable "rough_cut_embed_concurrency" {
+  description = "How many clips the rough cut embeds at once (1-30, default 10). Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region, shared with the embed-video-content state machine."
+  type        = number
+  default     = 10
+}

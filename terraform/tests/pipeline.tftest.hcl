@@ -557,3 +557,76 @@ run "name_prefix_of_32_characters" {
     error_message = "Names within the limit are unchanged; longer ones keep their start and end in 8 hex of the full name's SHA-1."
   }
 }
+
+run "rough_cut_embed_concurrency_defaults_to_10" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition     = jsondecode(aws_sfn_state_machine.this["rough-cut-timeline"].definition).States.EnsureEmbeddings.MaxConcurrency == 10
+    error_message = "EnsureEmbeddings MaxConcurrency is not the number 10 by default."
+  }
+}
+
+run "rough_cut_embed_concurrency_is_passed_through" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    rough_cut_embed_concurrency = 7
+  }
+
+  assert {
+    condition     = jsondecode(aws_sfn_state_machine.this["rough-cut-timeline"].definition).States.EnsureEmbeddings.MaxConcurrency == 7
+    error_message = "EnsureEmbeddings MaxConcurrency does not follow rough_cut_embed_concurrency."
+  }
+}
+
+run "rough_cut_embed_concurrency_over_30_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    rough_cut_embed_concurrency = 31
+  }
+
+  expect_failures = [var.rough_cut_embed_concurrency]
+}
+
+run "rough_cut_embed_concurrency_fraction_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    rough_cut_embed_concurrency = 2.5
+  }
+
+  expect_failures = [var.rough_cut_embed_concurrency]
+}

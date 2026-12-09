@@ -21,8 +21,15 @@ refers to:
 - `{"kind": "literal", "key": "partition"}`: the AWS partition.
 - `{"kind": "literal", "key": "graphics_template_prefix"}`: the
   GraphicsTemplatePrefix setting (default `graphics-overlay`).
+- `{"kind": "literal", "key": "rough_cut_embed_concurrency", "type": "number"}`:
+  the RoughCutEmbedConcurrency setting (default 10).
 
-The files contain no other `${` and no `%{`, so `templatefile` needs no
+A placeholder with `"type": "number"` stands for a JSON number. The file
+writes it as a string, `"${Name}"`, so it stays valid JSON; the CDK loader and
+the Terraform module drop the quotes before substituting, so it renders as a
+number.
+
+The files contain no other `${` and no `%{`, so Terraform templates need no
 escaping.
 
 ## Variants
