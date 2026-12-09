@@ -67,8 +67,15 @@ describe('synthesized CoreStack', () => {
   });
 
   it(`RCRenderOverlay reads templates/${expected}-1080x1920-9x16.json`, { skip }, () => {
-    const raw = fs.readFileSync(template, 'utf-8');
-    assert.ok(raw.includes(`\\"templateKey\\":\\"templates/${expected}-1080x1920-9x16.json\\"`),
+    // The definition comes from state-machines/reframe-custom.asl.json, with
+    // the prefix passed in as the GraphicsTemplatePrefix substitution.
+    const resources = Object.values(JSON.parse(fs.readFileSync(template, 'utf-8')).Resources);
+    const sm = resources.find((r) => r.Type === 'AWS::StepFunctions::StateMachine'
+      && r.Properties.StateMachineName === 'msai-reframe-custom');
+    assert.ok(sm, 'msai-reframe-custom not found');
+    const prefix = sm.Properties.DefinitionSubstitutions.GraphicsTemplatePrefix;
+    const definition = sm.Properties.DefinitionString.split('${GraphicsTemplatePrefix}').join(prefix);
+    assert.ok(definition.includes(`"templateKey":"templates/${expected}-1080x1920-9x16.json"`),
       'RCRenderOverlay templateKey not built from the prefix');
   });
 });

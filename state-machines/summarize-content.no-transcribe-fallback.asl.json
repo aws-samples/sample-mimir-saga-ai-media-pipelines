@@ -1,0 +1,155 @@
+{
+  "StartAt": "StoreVariablesSummarizer",
+  "States": {
+    "StoreVariablesSummarizer": {
+      "Type": "Pass",
+      "Parameters": {
+        "items.$": "$.items",
+        "actionData.$": "$.actionData",
+        "userId.$": "$.userId",
+        "userEmail.$": "$.userEmail",
+        "actionType.$": "$.actionType"
+      },
+      "Next": "ProcessItemsSummarizer"
+    },
+    "ProcessItemsSummarizer": {
+      "Type": "Map",
+      "End": true,
+      "ItemsPath": "$.items",
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "CheckItemTypeSummarizer",
+        "States": {
+          "CheckItemTypeSummarizer": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Or": [
+                  {
+                    "Variable": "$.itemType",
+                    "StringEquals": "video"
+                  },
+                  {
+                    "Variable": "$.itemType",
+                    "StringEquals": "audio"
+                  },
+                  {
+                    "Variable": "$.itemType",
+                    "StringEquals": "text"
+                  }
+                ],
+                "Next": "GetMimirDetailsSummarizer"
+              }
+            ],
+            "Default": "SkipItemSummarizer"
+          },
+          "SkipItemSummarizer": {
+            "Type": "Pass",
+            "Result": {
+              "status": "skipped",
+              "reason": "Item type not supported for summarization"
+            },
+            "End": true
+          },
+          "GetMimirDetailsSummarizer": {
+            "Next": "SummarizeContent",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirDetailsHandlerArn}",
+              "Payload": {
+                "id.$": "$.id",
+                "itemType.$": "$.itemType",
+                "metadata.$": "$.metadata"
+              }
+            }
+          },
+          "SummarizeContent": {
+            "Next": "UpdateMimirWithSummary",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "SummaryFailed"
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${SummarizerHandlerArn}",
+              "Payload": {
+                "itemDetails.$": "$"
+              }
+            }
+          },
+          "UpdateMimirWithSummary": {
+            "End": true,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirUpdateHandlerArn}",
+              "Payload": {
+                "itemId.$": "$.id",
+                "summary.$": "$.summary"
+              }
+            }
+          },
+          "SummaryFailed": {
+            "Type": "Pass",
+            "Result": {
+              "status": "failed",
+              "reason": "Summarization failed"
+            },
+            "End": true
+          }
+        }
+      },
+      "MaxConcurrency": 3
+    }
+  },
+  "TimeoutSeconds": 900
+}

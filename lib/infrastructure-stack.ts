@@ -15,6 +15,7 @@ import { Construct } from 'constructs';
 import * as path from 'path';
 import { valueLessSecret } from './constructs/value-less-secret';
 import { resolveGraphicsTemplatePrefix } from './graphics-template-prefix';
+import { stateMachineDefinition } from './state-machine-definition';
 
 export interface InfrastructureStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -322,469 +323,67 @@ export class InfrastructureStack extends cdk.Stack {
     videoStagingBucket.grantRead(transcribeServiceRole);
     videoStagingBucket.grantWrite(transcribeServiceRole);
 
-    // Summarizer State Machine
-    const storeVariablesSummarizer = new stepfunctions.Pass(this, 'StoreVariablesSummarizer', {
-      parameters: {
-        'items.$': '$.items',
-        'actionData.$': '$.actionData',
-        'userId.$': '$.userId',
-        'userEmail.$': '$.userEmail',
-        'actionType.$': '$.actionType'
-      }
-    });
-
-    const getMimirDetailsSummarizer = new stepfunctionsTasks.LambdaInvoke(this, 'GetMimirDetailsSummarizer', {
-      lambdaFunction: mimirDetailsHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'id.$': '$.id',
-        'itemType.$': '$.itemType',
-        'metadata.$': '$.metadata',
-      }),
-      outputPath: '$.Payload'
-    });
-
-    const summarizeContent = new stepfunctionsTasks.LambdaInvoke(this, 'SummarizeContent', {
-      lambdaFunction: summarizerHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'itemDetails.$': '$',
-      }),
-      outputPath: '$.Payload'
-    });
-
-    const updateMimirWithSummary = new stepfunctionsTasks.LambdaInvoke(this, 'UpdateMimirWithSummary', {
-      lambdaFunction: mimirUpdateHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'itemId.$': '$.id',
-        'summary.$': '$.summary',
-      })
-    });
-
-    const summaryFailed = new stepfunctions.Pass(this, 'SummaryFailed', {
-      result: stepfunctions.Result.fromObject({ status: 'failed', reason: 'Summarization failed' })
-    });
-
-    const skipItemSummarizer = new stepfunctions.Pass(this, 'SkipItemSummarizer', {
-      result: stepfunctions.Result.fromObject({ status: 'skipped', reason: 'Item type not supported for summarization' })
-    });
-
-    // Establish the summarize tail once. Several predecessors (the "already has a
-    // transcript" path, the post-Transcribe path, and the "Transcribe failed"
-    // fallback) all transition into SummarizeContent.
-    summarizeContent.addCatch(summaryFailed);
-    summarizeContent.next(updateMimirWithSummary);
-
-    // The node that GetMimirDetails flows into. With the fallback enabled this is
-    // a Choice that runs Transcribe when the item has no Mimir transcript;
-    // otherwise it is simply SummarizeContent.
-    let postDetailsSummarizer: stepfunctions.IChainable = summarizeContent;
-
-    if (enableTranscribeFallback) {
-      // ---- Transcribe fallback branch (runs when an item has no Mimir transcript) ----
-      // Every task uses resultPath so the enriched item (id, proxyUrl,
-      // mimirDetails, ...) stays at the root. After the transcript is published to
-      // Mimir, SummarizeContent re-fetches it from Mimir by item id (decoupled
-      // from the state's now-stale mimirDetails snapshot).
-      const checkVideoForTranscript = new stepfunctionsTasks.LambdaInvoke(this, 'CheckVideoForTranscript', {
-        lambdaFunction: transcribeHandler,
-        payload: stepfunctions.TaskInput.fromObject({
-          action: 'check-video',
-          'itemId.$': '$.id',
-        }),
-        payloadResponseOnly: true,
-        resultPath: '$.videoCheck',
-      });
-
-      const downloadVideoForTranscript = new stepfunctionsTasks.LambdaInvoke(this, 'DownloadVideoForTranscript', {
-        lambdaFunction: videoToS3Handler,
-        payload: stepfunctions.TaskInput.fromObject({
-          'proxyUrl.$': '$.proxyUrl',
-          'id.$': '$.id',
-        }),
-        payloadResponseOnly: true,
-        resultPath: '$.videoStaging',
-      });
-
-      // Normalize the staged video URI (from either check-video or the fresh
-      // download) into a single path the start-transcribe task reads.
-      const useStagedVideoUri = new stepfunctions.Pass(this, 'UseStagedVideoUri', {
-        parameters: { 'value.$': '$.videoCheck.s3Uri' },
-        resultPath: '$.transcribeVideo',
-      });
-      const useDownloadedVideoUri = new stepfunctions.Pass(this, 'UseDownloadedVideoUri', {
-        parameters: { 'value.$': '$.videoStaging.s3Uri' },
-        resultPath: '$.transcribeVideo',
-      });
-      // Direct-access path: point Transcribe straight at the customer's source
-      // object (no download needed).
-      const useSourceVideoUri = new stepfunctions.Pass(this, 'UseSourceVideoUri', {
-        parameters: { 'value.$': '$.transcribeSource.value' },
-        resultPath: '$.transcribeVideo',
-      });
-
-      // Build the customer's source S3 URI from the Mimir ingest fields, then test
-      // whether this account can read it directly. When deployed in the customer's
-      // own account this succeeds and we skip staging; when the custom action runs
-      // in a separate account (our current test setup) access is denied and we
-      // fall back to downloading the pre-signed proxy into the staging bucket.
-      const buildSourceUriForTranscript = new stepfunctions.Pass(this, 'BuildSourceUriForTranscript', {
-        parameters: {
-          'value.$': "States.Format('s3://{}/{}', $.ingestSourceS3Bucket, $.ingestSourceFullPath)",
-        },
-        resultPath: '$.transcribeSource',
-      });
-
-      const checkSourceAccessForTranscript = new stepfunctionsTasks.LambdaInvoke(this, 'CheckSourceAccessForTranscript', {
-        lambdaFunction: transcribeHandler,
-        payload: stepfunctions.TaskInput.fromObject({
-          action: 'check-access',
-          's3Uri.$': '$.transcribeSource.value',
-        }),
-        payloadResponseOnly: true,
-        resultPath: '$.sourceAccess',
-      });
-
-      const startTranscribeForSummary = new stepfunctionsTasks.LambdaInvoke(this, 'StartTranscribeForSummary', {
-        lambdaFunction: transcribeHandler,
-        payload: stepfunctions.TaskInput.fromObject({
-          action: 'start-transcribe',
-          'itemId.$': '$.id',
-          's3Uri.$': '$.transcribeVideo.value',
-        }),
-        payloadResponseOnly: true,
-        resultPath: '$.transcribeJob',
-      });
-
-      const waitForTranscribe = new stepfunctions.Wait(this, 'WaitForTranscribe', {
-        time: stepfunctions.WaitTime.duration(cdk.Duration.seconds(20)),
-      });
-
-      const pollTranscribeForSummary = new stepfunctionsTasks.LambdaInvoke(this, 'PollTranscribeForSummary', {
-        lambdaFunction: transcribeHandler,
-        payload: stepfunctions.TaskInput.fromObject({
-          action: 'poll-transcribe',
-          'itemId.$': '$.id',
-          'jobName.$': '$.transcribeJob.jobName',
-        }),
-        payloadResponseOnly: true,
-        resultPath: '$.transcribeStatus',
-      });
-
-      const publishTranscript = new stepfunctionsTasks.LambdaInvoke(this, 'PublishTranscript', {
-        lambdaFunction: transcribeHandler,
-        payload: stepfunctions.TaskInput.fromObject({
-          action: 'publish-transcript',
-          'itemId.$': '$.id',
-        }),
-        payloadResponseOnly: true,
-        resultPath: '$.transcribePublish',
-      });
-
-      // Poll loop: IN_PROGRESS -> wait and re-poll; COMPLETED -> publish to Mimir;
-      // anything else (FAILED/unexpected) -> fall through to a visual-only summary.
-      const transcribeCompleteChoice = new stepfunctions.Choice(this, 'TranscribeCompleteChoice')
-        .when(stepfunctions.Condition.stringEquals('$.transcribeStatus.status', 'IN_PROGRESS'), waitForTranscribe)
-        .when(stepfunctions.Condition.stringEquals('$.transcribeStatus.status', 'COMPLETED'), publishTranscript)
-        .otherwise(summarizeContent);
-
-      startTranscribeForSummary.next(waitForTranscribe);
-      waitForTranscribe.next(pollTranscribeForSummary);
-      pollTranscribeForSummary.next(transcribeCompleteChoice);
-      publishTranscript.next(summarizeContent);
-
-      // Stage the video first if it isn't already in the staging bucket.
-      const videoStagedChoice = new stepfunctions.Choice(this, 'VideoStagedForTranscript')
-        .when(
-          stepfunctions.Condition.booleanEquals('$.videoCheck.exists', true),
-          useStagedVideoUri.next(startTranscribeForSummary)
-        )
-        .otherwise(
-          downloadVideoForTranscript.next(useDownloadedVideoUri).next(startTranscribeForSummary)
-        );
-      checkVideoForTranscript.next(videoStagedChoice);
-
-      // If we can read the customer's source object directly, transcribe it in
-      // place; otherwise fall back to the staging path (check staging bucket,
-      // download the proxy if needed).
-      const sourceAccessChoice = new stepfunctions.Choice(this, 'SourceAccessForTranscript')
-        .when(
-          stepfunctions.Condition.booleanEquals('$.sourceAccess.accessible', true),
-          useSourceVideoUri.next(startTranscribeForSummary)
-        )
-        .otherwise(checkVideoForTranscript);
-      buildSourceUriForTranscript.next(checkSourceAccessForTranscript);
-      checkSourceAccessForTranscript.next(sourceAccessChoice);
-
-      // Entry to the fallback: try the customer's source S3 first (if Mimir
-      // reported an ingest source bucket), otherwise go straight to staging.
-      const tryDirectThenStage = new stepfunctions.Choice(this, 'HasSourceUriForTranscript')
-        .when(
-          stepfunctions.Condition.and(
-            stepfunctions.Condition.isPresent('$.ingestSourceS3Bucket'),
-            stepfunctions.Condition.not(stepfunctions.Condition.stringEquals('$.ingestSourceS3Bucket', ''))
-          ),
-          buildSourceUriForTranscript
-        )
-        .otherwise(checkVideoForTranscript);
-
-      // Decide whether the item already has a transcript in Mimir. Only video and
-      // audio items are eligible for the Transcribe fallback; text items (and any
-      // item that already has a transcript) go straight to SummarizeContent.
-      postDetailsSummarizer = new stepfunctions.Choice(this, 'HasMimirTranscript')
-        .when(stepfunctions.Condition.isPresent('$.mimirDetails.timedTranscriptUrl'), summarizeContent)
-        .when(
-          stepfunctions.Condition.or(
-            stepfunctions.Condition.stringEquals('$.itemType', 'video'),
-            stepfunctions.Condition.stringEquals('$.itemType', 'audio')
-          ),
-          tryDirectThenStage
-        )
-        .otherwise(summarizeContent);
-    }
-
-    getMimirDetailsSummarizer.next(postDetailsSummarizer);
-
-    // Summarizer supports video, audio, and text items
-    const checkItemTypeSummarizer = new stepfunctions.Choice(this, 'CheckItemTypeSummarizer')
-      .when(
-        stepfunctions.Condition.or(
-          stepfunctions.Condition.stringEquals('$.itemType', 'video'),
-          stepfunctions.Condition.stringEquals('$.itemType', 'audio'),
-          stepfunctions.Condition.stringEquals('$.itemType', 'text')
-        ),
-        getMimirDetailsSummarizer
-      )
-      .otherwise(skipItemSummarizer);
-
-    const processItemsSummarizer = new stepfunctions.Map(this, 'ProcessItemsSummarizer', {
-      itemsPath: stepfunctions.JsonPath.stringAt('$.items'),
-      maxConcurrency: 3 // Lower concurrency for Bedrock calls
-    }).itemProcessor(checkItemTypeSummarizer);
-
-    const summarizerDefinition = storeVariablesSummarizer.next(processItemsSummarizer);
+    // Summarize state machine
+    // Definition: state-machines/summarize-content*.asl.json (shared with the Terraform module).
 
     const processSummarizerStateMachine = new stepfunctions.StateMachine(this, 'ProcessSummarizerStateMachine', {
       stateMachineName: `${resourcePrefix}-summarize-content`,
-      definitionBody: stepfunctions.DefinitionBody.fromChainable(summarizerDefinition),
-      timeout: cdk.Duration.minutes(15),
+      definitionBody: stateMachineDefinition(enableTranscribeFallback ? 'summarize-content' : 'summarize-content.no-transcribe-fallback'),
+      definitionSubstitutions: {
+        MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
+        MimirUpdateHandlerArn: mimirUpdateHandler.functionArn,
+        Partition: cdk.Aws.PARTITION,
+        SummarizerHandlerArn: summarizerHandler.functionArn,
+        ...(enableTranscribeFallback ? {
+          TranscribeHandlerArn: transcribeHandler.functionArn,
+          VideoToS3HandlerArn: videoToS3Handler.functionArn,
+        } : {}),
+      },
       tracingEnabled: true,
       logs: {
         destination: new logs.LogGroup(this, 'SummarizerStateMachineLogs', { retention: logs.RetentionDays.ONE_MONTH }),
         level: stepfunctions.LogLevel.ALL
       }
     });
-
-    // Chapterize State Machine
-    const storeVariablesChapterize = new stepfunctions.Pass(this, 'StoreVariablesChapterize', {
-      parameters: {
-        'items.$': '$.items',
-        'actionData.$': '$.actionData',
-        'userId.$': '$.userId',
-        'userEmail.$': '$.userEmail',
-        'actionType.$': '$.actionType'
-      }
-    });
-
-    const getMimirDetailsChapterize = new stepfunctionsTasks.LambdaInvoke(this, 'GetMimirDetailsChapterize', {
-      lambdaFunction: mimirDetailsHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'id.$': '$.item.id',
-        'itemType.$': '$.item.itemType',
-        'metadata.$': '$.item.metadata',
-      }),
-      outputPath: '$.Payload'
-    });
-
-    const chapterizeContent = new stepfunctionsTasks.LambdaInvoke(this, 'ChapterizeContent', {
-      lambdaFunction: chapterizeHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'itemDetails.$': '$',
-      }),
-      resultPath: '$.chapterizeResult'
-    });
-
-    const updateMimirWithChapters = new stepfunctionsTasks.LambdaInvoke(this, 'UpdateMimirWithChapters', {
-      lambdaFunction: mimirLoggingHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'itemId.$': '$.chapterizeResult.Payload.id',
-        'chapters.$': '$.chapterizeResult.Payload.chapters',
-      })
-    });
-
-    const chapterizeFailed = new stepfunctions.Pass(this, 'ChapterizeFailed', {
-      result: stepfunctions.Result.fromObject({ status: 'failed', reason: 'Chapterization failed' })
-    });
-
-    const skipItemChapterize = new stepfunctions.Pass(this, 'SkipItemChapterize', {
-      result: stepfunctions.Result.fromObject({ status: 'skipped', reason: 'Not a video item' })
-    });
-
-    // Establish the chapterize tail once; the "already has a transcript" path, the
-    // post-Transcribe path, and the "Transcribe failed" fallback all feed into it.
-    chapterizeContent.addCatch(chapterizeFailed);
-    chapterizeContent.next(updateMimirWithChapters);
-
-    // The node GetMimirDetails flows into. With the fallback enabled this is a
-    // Choice that runs Transcribe when the item has no Mimir transcript; otherwise
-    // it is simply ChapterizeContent.
-    let postDetailsChapterize: stepfunctions.IChainable = chapterizeContent;
-
+    // The definition is not a fromChainable graph, so grant what it calls.
+    mimirDetailsHandler.grantInvoke(processSummarizerStateMachine);
+    summarizerHandler.grantInvoke(processSummarizerStateMachine);
+    mimirUpdateHandler.grantInvoke(processSummarizerStateMachine);
     if (enableTranscribeFallback) {
-      // ---- Transcribe fallback branch (mirrors the summarize pipeline) ----
-      // All tasks use resultPath so the enriched item stays at the state root; the
-      // chapterize handler reads the transcript from transcribeStatus.transcriptS3Uri.
-      const checkVideoForChapters = new stepfunctionsTasks.LambdaInvoke(this, 'CheckVideoForChapters', {
-        lambdaFunction: transcribeHandler,
-        payload: stepfunctions.TaskInput.fromObject({ action: 'check-video', 'itemId.$': '$.id' }),
-        payloadResponseOnly: true,
-        resultPath: '$.videoCheck',
-      });
-
-      const downloadVideoForChapters = new stepfunctionsTasks.LambdaInvoke(this, 'DownloadVideoForChapters', {
-        lambdaFunction: videoToS3Handler,
-        payload: stepfunctions.TaskInput.fromObject({ 'proxyUrl.$': '$.proxyUrl', 'id.$': '$.id' }),
-        payloadResponseOnly: true,
-        resultPath: '$.videoStaging',
-      });
-
-      const useStagedVideoUriChapters = new stepfunctions.Pass(this, 'UseStagedVideoUriChapters', {
-        parameters: { 'value.$': '$.videoCheck.s3Uri' },
-        resultPath: '$.transcribeVideo',
-      });
-      const useDownloadedVideoUriChapters = new stepfunctions.Pass(this, 'UseDownloadedVideoUriChapters', {
-        parameters: { 'value.$': '$.videoStaging.s3Uri' },
-        resultPath: '$.transcribeVideo',
-      });
-      const useSourceVideoUriChapters = new stepfunctions.Pass(this, 'UseSourceVideoUriChapters', {
-        parameters: { 'value.$': '$.transcribeSource.value' },
-        resultPath: '$.transcribeVideo',
-      });
-
-      const buildSourceUriForChapters = new stepfunctions.Pass(this, 'BuildSourceUriForChapters', {
-        parameters: {
-          'value.$': "States.Format('s3://{}/{}', $.ingestSourceS3Bucket, $.ingestSourceFullPath)",
-        },
-        resultPath: '$.transcribeSource',
-      });
-
-      const checkSourceAccessForChapters = new stepfunctionsTasks.LambdaInvoke(this, 'CheckSourceAccessForChapters', {
-        lambdaFunction: transcribeHandler,
-        payload: stepfunctions.TaskInput.fromObject({ action: 'check-access', 's3Uri.$': '$.transcribeSource.value' }),
-        payloadResponseOnly: true,
-        resultPath: '$.sourceAccess',
-      });
-
-      const startTranscribeForChapters = new stepfunctionsTasks.LambdaInvoke(this, 'StartTranscribeForChapters', {
-        lambdaFunction: transcribeHandler,
-        payload: stepfunctions.TaskInput.fromObject({
-          action: 'start-transcribe',
-          'itemId.$': '$.id',
-          's3Uri.$': '$.transcribeVideo.value',
-        }),
-        payloadResponseOnly: true,
-        resultPath: '$.transcribeJob',
-      });
-
-      const waitForTranscribeChapters = new stepfunctions.Wait(this, 'WaitForTranscribeChapters', {
-        time: stepfunctions.WaitTime.duration(cdk.Duration.seconds(20)),
-      });
-
-      const pollTranscribeForChapters = new stepfunctionsTasks.LambdaInvoke(this, 'PollTranscribeForChapters', {
-        lambdaFunction: transcribeHandler,
-        payload: stepfunctions.TaskInput.fromObject({
-          action: 'poll-transcribe',
-          'itemId.$': '$.id',
-          'jobName.$': '$.transcribeJob.jobName',
-        }),
-        payloadResponseOnly: true,
-        resultPath: '$.transcribeStatus',
-      });
-
-      const publishTranscriptChapters = new stepfunctionsTasks.LambdaInvoke(this, 'PublishTranscriptChapters', {
-        lambdaFunction: transcribeHandler,
-        payload: stepfunctions.TaskInput.fromObject({
-          action: 'publish-transcript',
-          'itemId.$': '$.id',
-        }),
-        payloadResponseOnly: true,
-        resultPath: '$.transcribePublish',
-      });
-
-      const transcribeCompleteChoiceChapters = new stepfunctions.Choice(this, 'TranscribeCompleteChoiceChapters')
-        .when(stepfunctions.Condition.stringEquals('$.transcribeStatus.status', 'IN_PROGRESS'), waitForTranscribeChapters)
-        .when(stepfunctions.Condition.stringEquals('$.transcribeStatus.status', 'COMPLETED'), publishTranscriptChapters)
-        .otherwise(chapterizeContent);
-
-      startTranscribeForChapters.next(waitForTranscribeChapters);
-      waitForTranscribeChapters.next(pollTranscribeForChapters);
-      pollTranscribeForChapters.next(transcribeCompleteChoiceChapters);
-      publishTranscriptChapters.next(chapterizeContent);
-
-      const videoStagedChoiceChapters = new stepfunctions.Choice(this, 'VideoStagedForChapters')
-        .when(
-          stepfunctions.Condition.booleanEquals('$.videoCheck.exists', true),
-          useStagedVideoUriChapters.next(startTranscribeForChapters)
-        )
-        .otherwise(
-          downloadVideoForChapters.next(useDownloadedVideoUriChapters).next(startTranscribeForChapters)
-        );
-      checkVideoForChapters.next(videoStagedChoiceChapters);
-
-      const sourceAccessChoiceChapters = new stepfunctions.Choice(this, 'SourceAccessForChapters')
-        .when(
-          stepfunctions.Condition.booleanEquals('$.sourceAccess.accessible', true),
-          useSourceVideoUriChapters.next(startTranscribeForChapters)
-        )
-        .otherwise(checkVideoForChapters);
-      buildSourceUriForChapters.next(checkSourceAccessForChapters);
-      checkSourceAccessForChapters.next(sourceAccessChoiceChapters);
-
-      const tryDirectThenStageChapters = new stepfunctions.Choice(this, 'HasSourceUriForChapters')
-        .when(
-          stepfunctions.Condition.and(
-            stepfunctions.Condition.isPresent('$.ingestSourceS3Bucket'),
-            stepfunctions.Condition.not(stepfunctions.Condition.stringEquals('$.ingestSourceS3Bucket', ''))
-          ),
-          buildSourceUriForChapters
-        )
-        .otherwise(checkVideoForChapters);
-
-      // Items are always video here (gated by CheckItemTypeChapterize). Route items
-      // that already have a Mimir transcript straight to chapterization; otherwise
-      // run the Transcribe fallback first.
-      postDetailsChapterize = new stepfunctions.Choice(this, 'HasMimirTranscriptChapterize')
-        .when(stepfunctions.Condition.isPresent('$.mimirDetails.timedTranscriptUrl'), chapterizeContent)
-        .otherwise(tryDirectThenStageChapters);
+      transcribeHandler.grantInvoke(processSummarizerStateMachine);
+      videoToS3Handler.grantInvoke(processSummarizerStateMachine);
     }
 
-    getMimirDetailsChapterize.next(postDetailsChapterize);
-
-    const checkItemTypeChapterize = new stepfunctions.Choice(this, 'CheckItemTypeChapterize')
-      .when(
-        stepfunctions.Condition.stringEquals('$.item.itemType', 'video'),
-        getMimirDetailsChapterize
-      )
-      .otherwise(skipItemChapterize);
-
-    const processItemsChapterize = new stepfunctions.Map(this, 'ProcessItemsChapterize', {
-      itemsPath: stepfunctions.JsonPath.stringAt('$.items'),
-      maxConcurrency: 3,
-      itemSelector: {
-        'item.$': '$$.Map.Item.Value',
-      }
-    }).itemProcessor(checkItemTypeChapterize);
-
-    const chapterizeDefinition = storeVariablesChapterize.next(processItemsChapterize);
+    // Chapterize state machine
+    // Definition: state-machines/chapterize-content*.asl.json (shared with the Terraform module).
 
     const processChapterizeStateMachine = new stepfunctions.StateMachine(this, 'ProcessChapterizeStateMachine', {
       stateMachineName: `${resourcePrefix}-chapterize-content`,
-      definitionBody: stepfunctions.DefinitionBody.fromChainable(chapterizeDefinition),
-      timeout: cdk.Duration.minutes(15),
+      definitionBody: stateMachineDefinition(enableTranscribeFallback ? 'chapterize-content' : 'chapterize-content.no-transcribe-fallback'),
+      definitionSubstitutions: {
+        ChapterizeHandlerArn: chapterizeHandler.functionArn,
+        MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
+        MimirLoggingHandlerArn: mimirLoggingHandler.functionArn,
+        Partition: cdk.Aws.PARTITION,
+        ...(enableTranscribeFallback ? {
+          TranscribeHandlerArn: transcribeHandler.functionArn,
+          VideoToS3HandlerArn: videoToS3Handler.functionArn,
+        } : {}),
+      },
       tracingEnabled: true,
       logs: {
         destination: new logs.LogGroup(this, 'ChapterizeStateMachineLogs', { retention: logs.RetentionDays.ONE_MONTH }),
         level: stepfunctions.LogLevel.ALL
       }
     });
+    // The definition is not a fromChainable graph, so grant what it calls.
+    mimirDetailsHandler.grantInvoke(processChapterizeStateMachine);
+    chapterizeHandler.grantInvoke(processChapterizeStateMachine);
+    mimirLoggingHandler.grantInvoke(processChapterizeStateMachine);
+    if (enableTranscribeFallback) {
+      transcribeHandler.grantInvoke(processChapterizeStateMachine);
+      videoToS3Handler.grantInvoke(processChapterizeStateMachine);
+    }
 
     // Lambda function to handle API Gateway requests and start Step Functions
     const mimirHandler = new lambda.Function(this, 'MimirCustomActionHandler', {
@@ -1127,770 +726,23 @@ export class InfrastructureStack extends cdk.Stack {
       },
     });
 
-    // RoughCutTimeline State Machine (JSONata, Standard, 60 min timeout)
-    // Uses lambda:invoke.waitForTaskToken to invoke AgentCore via a Lambda.
-    // The agent calls SendTaskSuccess/SendTaskFailure when done.
-    // Defined after videoToS3Handler and transcribeHandler so all Lambda ARNs are available.
-    //
-    // One asset's error (no proxy URL, a Lambda capacity error) must not fail
-    // the whole Map: a failed Map skips transcripts, classification and
-    // embeddings for EVERY asset. Each per-asset task catches into a skip state.
-    // setsItemId: the first task in an iteration, before $mimirItemId is assigned.
-    const skipAssetCatch = (next: string, setsItemId = false) => [{
-      "ErrorEquals": ["States.ALL"],
-      "Next": next,
-      "Assign": {
-        "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}",
-        ...(setsItemId ? { "mimirItemId": "{% $states.input.mimirItemId %}" } : {}),
-      },
-    }];
-    // Poll caps for the Transcribe (15 s wait) and embedding (30 s wait) loops:
-    // 10 and 20 minutes. Past the cap the asset is skipped like any other
-    // per-asset failure. The longest pre-agent phase seen is 386 s.
-    const transcribeMaxPolls = 40;
-    const embedMaxPolls = 40;
-    const failureCatch = (state: string) => ({
-      "ErrorEquals": ["States.ALL"],
-      "Next": "WriteFailureNote",
-      "Assign": {
-        "errorMessage": `{% '${state}: ' & $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 1000) : '') %}`,
-        "failedState": state,
-        "failureError": "{% $states.errorOutput.Error %}",
-      },
-    });
-    const roughCutDefinition = {
-      "Comment": "Rough Cut Timeline generation pipeline",
-      "QueryLanguage": "JSONata",
-      // In the definition itself: StateMachine's `timeout` prop only applies to
-      // fromChainable definitions and is dropped for fromString.
-      "TimeoutSeconds": 3600,
-      "StartAt": "GatherStoryContext",
-      "States": {
-        "GatherStoryContext": {
-          "Type": "Task",
-          "Resource": "arn:aws:states:::lambda:invoke",
-          "Arguments": {
-            "FunctionName": storyContextHandler.functionArn,
-            // The Mimir key ARN goes in the task input (not the execution
-            // input), so the handler does not depend on its env var alone.
-            "Payload": `{% $merge([$states.input, {'mimirApiKeySecretArn': '${mimirApiKeySecret.secretArn}'}]) %}`
-          },
-          "Retry": [
-            {
-              "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-              "IntervalSeconds": 2,
-              "MaxAttempts": 3,
-              "BackoffRate": 2
-            }
-          ],
-          "Assign": {
-            "storyContext": "{% $states.result.Payload %}",
-            "storyId": "{% $states.input.storyId %}",
-            "story": "{% $states.input.story %}",
-            "triggeredByUserId": "{% $states.input.triggeredByUserId %}",
-            "roughCutType": "{% $states.input.roughCutType ? $states.input.roughCutType : 'ai-vo' %}"
-          },
-          "Catch": [failureCatch('GatherStoryContext')],
-          "Next": "NeedTranscription"
-        },
-        "NeedTranscription": {
-          "Type": "Choice",
-          "Choices": [
-            {
-              "Next": "TranscribeAssets",
-              "Condition": "{% $count($storyContext.assets[itemType = 'video']) > 0 %}"
-            }
-          ],
-          "Default": "NeedEmbeddings"
-        },
-        "TranscribeAssets": {
-          "Type": "Map",
-          "Items": "{% [$storyContext.assets[itemType = 'video']] %}",
-          "MaxConcurrency": 5,
-          "ItemSelector": {
-            "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}",
-            "hasMimirTranscript": "{% $states.context.Map.Item.Value.hasTranscript %}"
-          },
-          "ItemProcessor": {
-            "ProcessorConfig": {
-              "Mode": "INLINE"
-            },
-            "StartAt": "CheckExistingTranscript",
-            "States": {
-              "CheckExistingTranscript": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": transcribeHandler.functionArn,
-                  "Payload": {
-                    "action": "check-transcript",
-                    "itemId": "{% $states.input.mimirItemId %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('SkipFailedAsset', true),
-                "Assign": {
-                  "mimirItemId": "{% $states.input.mimirItemId %}",
-                  "hasMimirTranscript": "{% $states.input.hasMimirTranscript %}",
-                  "transcriptExists": "{% $states.result.Payload.exists %}",
-                  "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}"
-                },
-                "Next": "TranscriptExistsChoice"
-              },
-              "TranscriptExistsChoice": {
-                "Type": "Choice",
-                "Choices": [
-                  {
-                    "Next": "TranscribeComplete",
-                    "Condition": "{% $transcriptExists = true %}"
-                  }
-                ],
-                "Default": "MimirTranscriptChoice"
-              },
-              "MimirTranscriptChoice": {
-                "Type": "Choice",
-                "Choices": [
-                  {
-                    "Next": "ImportMimirTranscript",
-                    "Condition": "{% $hasMimirTranscript = true %}",
-                    "Comment": "Reuse Mimir's existing transcript instead of running AWS Transcribe"
-                  }
-                ],
-                "Default": "CheckExistingVideo"
-              },
-              "ImportMimirTranscript": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": transcribeHandler.functionArn,
-                  "Payload": {
-                    "action": "import-mimir-transcript",
-                    "itemId": "{% $mimirItemId %}",
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('SkipFailedAsset'),
-                "Assign": {
-                  "importedTranscript": "{% $states.result.Payload.imported %}",
-                  "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}"
-                },
-                "Next": "ImportedTranscriptChoice"
-              },
-              "ImportedTranscriptChoice": {
-                "Type": "Choice",
-                "Choices": [
-                  {
-                    "Next": "TranscribeComplete",
-                    "Condition": "{% $importedTranscript = true %}"
-                  }
-                ],
-                "Default": "CheckExistingVideo"
-              },
-              "CheckExistingVideo": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": transcribeHandler.functionArn,
-                  "Payload": {
-                    "action": "check-video",
-                    "itemId": "{% $mimirItemId %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('SkipFailedAsset'),
-                "Assign": {
-                  "videoExists": "{% $states.result.Payload.exists %}",
-                  "s3Uri": "{% $states.result.Payload.exists ? $states.result.Payload.s3Uri : '' %}"
-                },
-                "Next": "VideoExistsChoice"
-              },
-              "VideoExistsChoice": {
-                "Type": "Choice",
-                "Choices": [
-                  {
-                    "Next": "StartTranscribeJob",
-                    "Condition": "{% $videoExists = true %}"
-                  }
-                ],
-                "Default": "GetMimirDetailsForDownload"
-              },
-              "GetMimirDetailsForDownload": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": mimirDetailsHandler.functionArn,
-                  "Payload": {
-                    "id": "{% $mimirItemId %}",
-                    "itemType": "video"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('SkipFailedAsset'),
-                "Assign": {
-                  "proxyUrl": "{% $states.result.Payload.proxyUrl %}"
-                },
-                "Next": "DownloadVideo"
-              },
-              "DownloadVideo": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": videoToS3Handler.functionArn,
-                  "Payload": {
-                    "proxyUrl": "{% $proxyUrl %}",
-                    "id": "{% $mimirItemId %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('SkipFailedAsset'),
-                "Assign": {
-                  "s3Uri": "{% $states.result.Payload.s3Uri %}"
-                },
-                "Next": "StartTranscribeJob"
-              },
-              "StartTranscribeJob": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": transcribeHandler.functionArn,
-                  "Payload": {
-                    "action": "start-transcribe",
-                    "itemId": "{% $mimirItemId %}",
-                    "s3Uri": "{% $s3Uri %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('SkipFailedAsset'),
-                "Assign": {
-                  "jobName": "{% $states.result.Payload.jobName %}",
-                  "transcribePolls": 0
-                },
-                "Next": "WaitForTranscribe"
-              },
-              "WaitForTranscribe": {
-                "Type": "Wait",
-                "Seconds": 15,
-                "Next": "PollTranscribeStatus"
-              },
-              "PollTranscribeStatus": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": transcribeHandler.functionArn,
-                  "Payload": {
-                    "action": "poll-transcribe",
-                    "itemId": "{% $mimirItemId %}",
-                    "jobName": "{% $jobName %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('SkipFailedAsset'),
-                "Assign": {
-                  "transcribeStatus": "{% $states.result.Payload.status %}",
-                  "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}",
-                  // Assign reads the values from before this state, so this poll is number $transcribePolls + 1.
-                  "transcribeError": `{% $states.result.Payload.error ? $states.result.Payload.error : (($states.result.Payload.status = 'IN_PROGRESS' and $transcribePolls + 1 >= ${transcribeMaxPolls}) ? 'TranscribePollLimit: job still IN_PROGRESS after ${transcribeMaxPolls} polls' : '') %}`,
-                  "transcribePolls": "{% $transcribePolls + 1 %}"
-                },
-                "Next": "TranscribeStatusChoice"
-              },
-              "TranscribeStatusChoice": {
-                "Type": "Choice",
-                "Choices": [
-                  {
-                    "Next": "WaitForTranscribe",
-                    "Condition": `{% $transcribeStatus = 'IN_PROGRESS' and $transcribePolls < ${transcribeMaxPolls} %}`
-                  },
-                  {
-                    "Next": "TranscribeComplete",
-                    "Condition": "{% $transcribeStatus = 'COMPLETED' %}"
-                  }
-                ],
-                "Default": "SkipFailedAsset"
-              },
-              "TranscribeComplete": {
-                "Type": "Pass",
-                "Output": {
-                  "mimirItemId": "{% $mimirItemId %}",
-                  "status": "completed",
-                  "transcriptS3Uri": "{% $transcriptS3Uri %}"
-                },
-                "End": true
-              },
-              "SkipFailedAsset": {
-                "Type": "Pass",
-                "Output": {
-                  "mimirItemId": "{% $mimirItemId %}",
-                  "status": "failed",
-                  "error": "{% $assetError ? $assetError : $transcribeError %}"
-                },
-                "End": true
-              }
-            }
-          },
-          "Assign": {
-            "transcribeResults": "{% $states.result %}"
-          },
-          "Catch": [
-            {
-              "ErrorEquals": ["States.ALL"],
-              "Next": "ClassifyAssets"
-            }
-          ],
-          "Next": "MergeTranscriptResults"
-        },
-        "MergeTranscriptResults": {
-          "Type": "Pass",
-          "Next": "ClassifyAssets"
-        },
-        "ClassifyAssets": {
-          "Type": "Map",
-          "Items": "{% [$storyContext.assets[itemType = 'video']] %}",
-          "MaxConcurrency": 5,
-          "ItemSelector": {
-            "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}"
-          },
-          "ItemProcessor": {
-            "ProcessorConfig": {
-              "Mode": "INLINE"
-            },
-            "StartAt": "ClassifyClip",
-            "States": {
-              "ClassifyClip": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": classifyClipHandler.functionArn,
-                  "Payload": {
-                    "itemId": "{% $states.input.mimirItemId %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('ClassifySkipped', true),
-                "Output": "{% $states.result.Payload %}",
-                "End": true
-              },
-              "ClassifySkipped": {
-                "Type": "Pass",
-                "Output": {
-                  "mimirItemId": "{% $mimirItemId %}",
-                  "status": "failed",
-                  "error": "{% $assetError %}"
-                },
-                "End": true
-              }
-            }
-          },
-          "Catch": [
-            {
-              "ErrorEquals": ["States.ALL"],
-              "Next": "NeedEmbeddings"
-            }
-          ],
-          "Next": "NeedEmbeddings"
-        },
-        "NeedEmbeddings": {
-          "Type": "Choice",
-          "Choices": [
-            {
-              "Next": "EnsureEmbeddings",
-              "Condition": "{% $count($storyContext.assets[hasEmbeddings != true and itemType = 'video']) > 0 %}"
-            }
-          ],
-          "Default": "InvokeRoughCutAgent"
-        },
-        "EnsureEmbeddings": {
-          "Type": "Map",
-          "Items": "{% [$storyContext.assets[hasEmbeddings != true and itemType = 'video']] %}",
-          "MaxConcurrency": 3,
-          "ItemSelector": {
-            "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}",
-            "title": "{% $states.context.Map.Item.Value.title ? $states.context.Map.Item.Value.title : '' %}"
-          },
-          "ItemProcessor": {
-            "ProcessorConfig": {
-              "Mode": "INLINE"
-            },
-            "StartAt": "CheckVideoInStaging",
-            "States": {
-              "CheckVideoInStaging": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": mimirDetailsHandler.functionArn,
-                  "Payload": {
-                    "id": "{% $states.input.mimirItemId %}",
-                    "itemType": "video"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('EmbedFailed', true),
-                "Assign": {
-                  "mimirItemId": "{% $states.input.mimirItemId %}",
-                  "title": "{% $states.input.title %}",
-                  "proxyUrl": "{% $states.result.Payload.proxyUrl ? $states.result.Payload.proxyUrl : ($states.result.Payload.highRes ? $states.result.Payload.highRes : '') %}",
-                  "sourceS3Uri": "{% $states.result.Payload.ingestSourceS3Bucket ? 's3://' & $states.result.Payload.ingestSourceS3Bucket & '/' & $states.result.Payload.ingestSourceFullPath : '' %}"
-                },
-                "Next": "HasSourceS3Uri"
-              },
-              "HasSourceS3Uri": {
-                "Type": "Choice",
-                "Choices": [
-                  {
-                    "Next": "CheckSourceAccess",
-                    "Condition": "{% $sourceS3Uri != '' %}"
-                  }
-                ],
-                "Default": "CheckStagedVideo"
-              },
-              "CheckSourceAccess": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": embeddingTriggerHandler.functionArn,
-                  "Payload": {
-                    "action": "check-access",
-                    "s3Uri": "{% $sourceS3Uri %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('EmbedFailed'),
-                "Assign": {
-                  "sourceAccessible": "{% $states.result.Payload.accessible %}"
-                },
-                "Next": "SourceAccessChoice"
-              },
-              "SourceAccessChoice": {
-                "Type": "Choice",
-                "Choices": [
-                  {
-                    "Next": "StartEmbedding",
-                    "Condition": "{% $sourceAccessible = true %}",
-                    "Comment": "Direct access to customer S3 — skip download"
-                  }
-                ],
-                "Default": "CheckStagedVideo"
-              },
-              "CheckStagedVideo": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": transcribeHandler.functionArn,
-                  "Payload": {
-                    "action": "check-video",
-                    "itemId": "{% $mimirItemId %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('EmbedFailed'),
-                "Assign": {
-                  "videoExists": "{% $states.result.Payload.exists %}",
-                  "sourceS3Uri": "{% $states.result.Payload.exists ? $states.result.Payload.s3Uri : $sourceS3Uri %}"
-                },
-                "Next": "EmbedVideoExistsChoice"
-              },
-              "EmbedVideoExistsChoice": {
-                "Type": "Choice",
-                "Choices": [
-                  {
-                    "Next": "StartEmbedding",
-                    "Condition": "{% $videoExists = true %}"
-                  }
-                ],
-                "Default": "DownloadVideoForEmbed"
-              },
-              "DownloadVideoForEmbed": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": videoToS3Handler.functionArn,
-                  "Payload": {
-                    "proxyUrl": "{% $proxyUrl %}",
-                    "id": "{% $mimirItemId %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('EmbedFailed'),
-                "Assign": {
-                  "sourceS3Uri": "{% $states.result.Payload.s3Uri %}"
-                },
-                "Next": "StartEmbedding"
-              },
-              "StartEmbedding": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": embeddingTriggerHandler.functionArn,
-                  "Payload": {
-                    "action": "start",
-                    "s3Uri": "{% $sourceS3Uri %}",
-                    "itemId": "{% $mimirItemId %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('EmbedFailed'),
-                "Assign": {
-                  "invocationArn": "{% $states.result.Payload.invocationArn %}",
-                  "embedPolls": 0
-                },
-                "Next": "WaitForEmbedGen"
-              },
-              "WaitForEmbedGen": {
-                "Type": "Wait",
-                "Seconds": 30,
-                "Next": "PollEmbeddingStatus"
-              },
-              "PollEmbeddingStatus": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": embeddingTriggerHandler.functionArn,
-                  "Payload": {
-                    "action": "poll",
-                    "invocationArn": "{% $invocationArn %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('EmbedFailed'),
-                "Assign": {
-                  "embedStatus": "{% $states.result.Payload.status %}",
-                  "outputS3Uri": "{% $states.result.Payload.outputS3Uri ? $states.result.Payload.outputS3Uri : '' %}",
-                  // No earlier error can be set on this path (a caught error goes to EmbedFailed).
-                  "assetError": `{% ($states.result.Payload.status in ['Completed', 'Failed'] or $embedPolls + 1 < ${embedMaxPolls}) ? '' : 'EmbedPollLimit: embedding not finished after ${embedMaxPolls} polls' %}`,
-                  "embedPolls": "{% $embedPolls + 1 %}"
-                },
-                "Next": "EmbedStatusChoice"
-              },
-              "EmbedStatusChoice": {
-                "Type": "Choice",
-                "Choices": [
-                  {
-                    "Next": "StoreNewEmbeddings",
-                    "Condition": "{% $embedStatus = 'Completed' %}"
-                  },
-                  {
-                    "Next": "EmbedFailed",
-                    "Condition": "{% $embedStatus = 'Failed' %}"
-                  },
-                  {
-                    "Next": "EmbedFailed",
-                    "Condition": `{% $embedPolls >= ${embedMaxPolls} %}`
-                  }
-                ],
-                "Default": "WaitForEmbedGen"
-              },
-              "StoreNewEmbeddings": {
-                "Type": "Task",
-                "Resource": "arn:aws:states:::lambda:invoke",
-                "Arguments": {
-                  "FunctionName": embeddingStoreHandler.functionArn,
-                  "Payload": {
-                    "outputS3Uri": "{% $outputS3Uri %}",
-                    "itemId": "{% $mimirItemId %}",
-                    "title": "{% $title %}"
-                  }
-                },
-                "Retry": [
-                  {
-                    "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
-                    "IntervalSeconds": 2,
-                    "MaxAttempts": 3,
-                    "BackoffRate": 2
-                  }
-                ],
-                "Catch": skipAssetCatch('EmbedFailed'),
-                "Output": {
-                  "mimirItemId": "{% $mimirItemId %}",
-                  "status": "completed",
-                  "vectorsStored": "{% $states.result.Payload.vectorsStored %}"
-                },
-                "End": true
-              },
-              "EmbedFailed": {
-                "Type": "Pass",
-                "Output": {
-                  "mimirItemId": "{% $mimirItemId %}",
-                  "status": "failed",
-                  "error": "{% $assetError ? $assetError : '' %}"
-                },
-                "End": true
-              }
-            }
-          },
-          "Assign": {
-            "embeddingResults": "{% $states.result %}"
-          },
-          "Catch": [
-            {
-              "ErrorEquals": ["States.ALL"],
-              "Next": "InvokeRoughCutAgent"
-            }
-          ],
-          "Next": "InvokeRoughCutAgent"
-        },
-        "InvokeRoughCutAgent": {
-          "Type": "Task",
-          "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
-          "Arguments": {
-            "FunctionName": invokeRoughCutAgent.functionArn,
-            "Payload": {
-              "TaskToken": "{% $states.context.Task.Token %}",
-              // invoke-rough-cut-agent adds generatedTranscriptS3Uri to each asset.
-              "storyContext": "{% $storyContext %}",
-              "transcribeResults": "{% $exists($transcribeResults) ? $transcribeResults : [] %}",
-              "storyId": "{% $storyId %}",
-              "story": "{% $story %}",
-              "triggeredByUserId": "{% $triggeredByUserId %}",
-              "roughCutType": "{% $roughCutType %}"
-            }
-          },
-          "TimeoutSeconds": 1800,
-          "Catch": [failureCatch('InvokeRoughCutAgent')],
-          "Next": "HandleSuccess"
-        },
-        "HandleSuccess": {
-          "Type": "Succeed"
-        },
-        // Best effort: leave the producer a note on the story (#77), through
-        // story-context-handler's existing Saga access. Its result is
-        // discarded and any error goes on to HandleFailure, which still
-        // reports $errorMessage, so the note can never change the outcome.
-        "WriteFailureNote": {
-          "Type": "Task",
-          "Resource": "arn:aws:states:::lambda:invoke",
-          "Arguments": {
-            "FunctionName": storyContextHandler.functionArn,
-            "Payload": {
-              "action": "roughCutFailureNote",
-              "storyId": "{% $states.context.Execution.Input.storyId ? $states.context.Execution.Input.storyId : '' %}",
-              "roughCutType": "{% $states.context.Execution.Input.roughCutType ? $states.context.Execution.Input.roughCutType : 'ai-vo' %}",
-              "executionName": "{% $states.context.Execution.Name %}",
-              "error": "{% $failureError %}",
-              "failedState": "{% $failedState %}"
-            }
-          },
-          "TimeoutSeconds": 60,
-          "Retry": [
-            {
-              "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.TooManyRequestsException"],
-              "IntervalSeconds": 2,
-              "MaxAttempts": 2,
-              "BackoffRate": 2
-            }
-          ],
-          "Catch": [{ "ErrorEquals": ["States.ALL"], "Next": "HandleFailure" }],
-          "Next": "HandleFailure"
-        },
-        "HandleFailure": {
-          "Type": "Fail",
-          "Error": "RoughCutPipelineError",
-          // Carry the failing state and the real error, not a fixed string.
-          "Cause": "{% $errorMessage ? $errorMessage : 'Rough cut timeline generation failed' %}"
-        }
-      }
-    };
+    // RoughCutTimeline state machine (JSONata, Standard, 60 min timeout). Invokes AgentCore through a Lambda with lambda:invoke.waitForTaskToken; the agent calls SendTaskSuccess/SendTaskFailure when done.
+    // Definition: state-machines/rough-cut-timeline*.asl.json (shared with the Terraform module).
 
     const roughCutStateMachine = new stepfunctions.StateMachine(this, 'RoughCutTimelineStateMachine', {
       stateMachineName: `${resourcePrefix}-rough-cut-timeline`,
-      definitionBody: stepfunctions.DefinitionBody.fromString(JSON.stringify(roughCutDefinition)),
+      definitionBody: stateMachineDefinition('rough-cut-timeline'),
+      definitionSubstitutions: {
+        ClassifyClipHandlerArn: classifyClipHandler.functionArn,
+        EmbeddingStoreHandlerArn: embeddingStoreHandler.functionArn,
+        EmbeddingTriggerHandlerArn: embeddingTriggerHandler.functionArn,
+        InvokeRoughCutAgentArn: invokeRoughCutAgent.functionArn,
+        MimirApiKeyArn: mimirApiKeySecret.secretArn,
+        MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
+        StoryContextHandlerArn: storyContextHandler.functionArn,
+        TranscribeHandlerArn: transcribeHandler.functionArn,
+        VideoToS3HandlerArn: videoToS3Handler.functionArn,
+      },
       stateMachineType: stepfunctions.StateMachineType.STANDARD,
       // No `timeout` here: fromString ignores it. TimeoutSeconds is in the definition.
       tracingEnabled: true,
@@ -1955,58 +807,17 @@ export class InfrastructureStack extends cdk.Stack {
       resources: ['*'],
     }));
 
-    // Story Research state machine — defined in state-machines/story-research.asl.json
-    const storyResearchDefinition = {
-      Comment: 'Story Research pipeline — gathers story context, generates research items via Bedrock, writes back to Saga',
-      QueryLanguage: 'JSONata',
-      // 15 minutes. In the definition because fromString ignores the `timeout` prop.
-      TimeoutSeconds: 900,
-      StartAt: 'GatherStoryContext',
-      States: {
-        GatherStoryContext: {
-          Type: 'Task',
-          Resource: 'arn:aws:states:::lambda:invoke',
-          Arguments: {
-            'FunctionName': storyContextHandler.functionArn,
-            'Payload': `{% $merge([$states.input, {'mimirApiKeySecretArn': '${mimirApiKeySecret.secretArn}'}]) %}`,
-          },
-          Retry: [{ ErrorEquals: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'], IntervalSeconds: 2, MaxAttempts: 3, BackoffRate: 2 }],
-          Assign: {
-            'storyContext': '{% $states.result.Payload %}',
-            'storyId': '{% $states.input.storyId %}',
-            'customPrompts': '{% $states.input.customPrompts ? $states.input.customPrompts : [] %}',
-          },
-          Catch: [{ ErrorEquals: ['States.ALL'], Next: 'HandleFailure', Assign: { errorMessage: '{% $states.errorOutput.Cause %}' } }],
-          Next: 'GenerateResearch',
-        },
-        GenerateResearch: {
-          Type: 'Task',
-          Resource: 'arn:aws:states:::lambda:invoke',
-          Arguments: {
-            'FunctionName': storyResearchHandler.functionArn,
-            'Payload': {
-              'storyId': '{% $storyId %}',
-              'storyContext': '{% $storyContext %}',
-              'customPrompts': '{% $customPrompts %}',
-            },
-          },
-          TimeoutSeconds: 300,
-          Retry: [{ ErrorEquals: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'], IntervalSeconds: 5, MaxAttempts: 2, BackoffRate: 2 }],
-          Catch: [{ ErrorEquals: ['States.ALL'], Next: 'HandleFailure', Assign: { errorMessage: '{% $states.errorOutput.Cause %}' } }],
-          Next: 'HandleSuccess',
-        },
-        HandleSuccess: { Type: 'Succeed' },
-        HandleFailure: {
-          Type: 'Fail',
-          Error: 'StoryResearchError',
-          Cause: '{% $errorMessage ? $errorMessage : \'Story research generation failed\' %}',
-        },
-      },
-    };
+    // Story Research state machine
+    // Definition: state-machines/story-research*.asl.json (shared with the Terraform module).
 
     const storyResearchStateMachine = new stepfunctions.StateMachine(this, 'StoryResearchStateMachine', {
       stateMachineName: `${resourcePrefix}-story-research`,
-      definitionBody: stepfunctions.DefinitionBody.fromString(JSON.stringify(storyResearchDefinition)),
+      definitionBody: stateMachineDefinition('story-research'),
+      definitionSubstitutions: {
+        MimirApiKeyArn: mimirApiKeySecret.secretArn,
+        StoryContextHandlerArn: storyContextHandler.functionArn,
+        StoryResearchHandlerArn: storyResearchHandler.functionArn,
+      },
       stateMachineType: stepfunctions.StateMachineType.STANDARD,
       // No `timeout` here: fromString ignores it. TimeoutSeconds is in the definition.
       tracingEnabled: true,
@@ -2045,57 +856,21 @@ export class InfrastructureStack extends cdk.Stack {
     sagaFeedItemsTable.grantReadData(stepFunctionsRole);
     itemCreateHandler.grantInvoke(stepFunctionsRole);
 
-    // Step 1: Extract filename from S3 URL using JSONata
-    const extractFilenameAndCheck = stepfunctions.Pass.jsonata(this, 'ExtractFilenameFromUrl', {
-      outputs: {
-        'titleExtraction': {
-          'originalTitle': '{% $states.input.item.metadata.formData.title %}',
-          'extractedTitle': '{% $match($states.input.item.metadata.formData.title, /filename%3D([^&]+)\\.mp4/).groups[0] %}'
-        },
-        'item': '{% $states.input.item %}'
-      }
-    });
-
-    const checkSagaFeedItem = new stepfunctionsTasks.DynamoGetItem(this, 'CheckSagaFeedItem', {
-      table: sagaFeedItemsTable,
-      key: {
-        title: stepfunctionsTasks.DynamoAttributeValue.fromString(
-          stepfunctions.JsonPath.stringAt('$.titleExtraction.extractedTitle')
-        )
-      },
-      resultPath: '$.sagaLookup'
-    });
-
-    // Step 2: Skip processing for non-Saga feed items
-    const skipProcessing = stepfunctions.Pass.jsonata(this, 'SkipProcessing', {
-      outputs: {
-        'message': 'Not a Saga feed item, skipped',
-        'processed': false
-      }
-    });
-
-    // Step 3: Process Saga feed item with Lambda
-    const processFeedItem = new stepfunctionsTasks.LambdaInvoke(this, 'ProcessSagaFeedItem', {
-      lambdaFunction: itemCreateHandler,
-      payload: stepfunctions.TaskInput.fromJsonPathAt('$')
-    });
-
-    // Webhook workflow definition
-    const webhookDefinition = extractFilenameAndCheck
-      .next(checkSagaFeedItem)
-      .next(new stepfunctions.Choice(this, 'IsSagaFeedItem')
-        .when(stepfunctions.Condition.isPresent('$.sagaLookup.Item'), processFeedItem)
-        .otherwise(skipProcessing)
-      );
+    // Saga feeds webhook workflow
+    // Definition: state-machines/saga-feeds-webhook*.asl.json (shared with the Terraform module).
 
     // Express State Machine
     const logGroup = new logs.LogGroup(this, 'SagaFeedsWebhookLogGroup');
     
     const sagaFeedsWebhookProcessor = new stepfunctions.StateMachine(this, 'SagaFeedsWebhookProcessor', {
       stateMachineName: `${resourcePrefix}-saga-feeds-webhook`,
-      definitionBody: stepfunctions.DefinitionBody.fromChainable(webhookDefinition),
+      definitionBody: stateMachineDefinition('saga-feeds-webhook'),
+      definitionSubstitutions: {
+        ItemCreateWebhookHandlerArn: itemCreateHandler.functionArn,
+        Partition: cdk.Aws.PARTITION,
+        SagaFeedItemsTableName: sagaFeedItemsTable.tableName,
+      },
       stateMachineType: stepfunctions.StateMachineType.EXPRESS,
-      timeout: cdk.Duration.seconds(30),
       logs: {
         destination: logGroup,
         level: stepfunctions.LogLevel.ALL,
@@ -2103,6 +878,12 @@ export class InfrastructureStack extends cdk.Stack {
       },
       tracingEnabled: true
     });
+    // The definition is not a fromChainable graph, so grant what it calls.
+    itemCreateHandler.grantInvoke(sagaFeedsWebhookProcessor);
+    sagaFeedsWebhookProcessor.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['dynamodb:GetItem'],
+      resources: [this.formatArn({ service: 'dynamodb', resource: 'table', resourceName: sagaFeedItemsTable.tableName })],
+    }));
 
     // FFmpeg Lambda layer — provides /opt/bin/ffmpeg and /opt/bin/ffprobe
     // Binaries are in layers/ffmpeg/bin/ (gitignored, download separately).
@@ -2164,238 +945,30 @@ export class InfrastructureStack extends cdk.Stack {
       resources: ['arn:aws:s3:::*/*'],
     }));
 
-    // Embedding State Machine
-    const embeddingFailed = new stepfunctions.Fail(this, 'EmbeddingFailed', {
-      cause: 'Embedding pipeline failed',
-      error: 'EmbeddingPipelineError',
-    });
-
-    const getMimirDetailsEmbed = new stepfunctionsTasks.LambdaInvoke(this, 'GetMimirDetailsEmbed', {
-      lambdaFunction: mimirDetailsHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'id.$': '$.item.id',
-        'itemType.$': '$.item.itemType',
-        'metadata.$': '$.item.metadata',
-      }),
-      outputPath: '$.Payload',
-    });
-    getMimirDetailsEmbed.addRetry({
-      errors: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'],
-      interval: cdk.Duration.seconds(2),
-      maxAttempts: 3,
-      backoffRate: 2,
-    });
-    getMimirDetailsEmbed.addCatch(embeddingFailed, { resultPath: '$.error' });
-
-    const stageVideoToS3 = new stepfunctionsTasks.LambdaInvoke(this, 'StageVideoToS3', {
-      lambdaFunction: videoToS3Handler,
-      resultPath: '$.stageResult',
-    });
-    stageVideoToS3.addRetry({
-      errors: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'],
-      interval: cdk.Duration.seconds(2),
-      maxAttempts: 3,
-      backoffRate: 2,
-    });
-    stageVideoToS3.addCatch(embeddingFailed, { resultPath: '$.error' });
-
-    // Camera-stability analysis on the staged video. Failures are non-fatal:
-    // the catch routes straight to TriggerEmbedding so a stability hiccup never
-    // blocks the embedding pipeline (the rough cut agent treats a missing
-    // stability file as "no stability data").
-    const analyzeStability = new stepfunctionsTasks.LambdaInvoke(this, 'AnalyzeStability', {
-      lambdaFunction: stabilityAnalysisHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'analyze',
-        'itemId.$': '$.id',
-        's3Uri.$': '$.stageResult.Payload.s3Uri',
-        'ingestSourceS3Bucket.$': '$.ingestSourceS3Bucket',
-        'ingestSourceFullPath.$': '$.ingestSourceFullPath',
-        'proxyUrl.$': '$.proxyUrl',
-      }),
-      resultPath: '$.stabilityResult',
-    });
-    analyzeStability.addRetry({
-      errors: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'],
-      interval: cdk.Duration.seconds(2),
-      maxAttempts: 2,
-      backoffRate: 2,
-    });
-
-    const triggerEmbedding = new stepfunctionsTasks.LambdaInvoke(this, 'TriggerEmbedding', {
-      lambdaFunction: embeddingTriggerHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'start',
-        's3Uri.$': '$.stageResult.Payload.s3Uri',
-        'itemId.$': '$.id',
-      }),
-      resultPath: '$.triggerResult',
-    });
-    triggerEmbedding.addRetry({
-      errors: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'],
-      interval: cdk.Duration.seconds(2),
-      maxAttempts: 3,
-      backoffRate: 2,
-    });
-    triggerEmbedding.addCatch(embeddingFailed, { resultPath: '$.error' });
-
-    const waitForEmbedding = new stepfunctions.Wait(this, 'WaitForEmbedding', {
-      time: stepfunctions.WaitTime.duration(cdk.Duration.seconds(30)),
-    });
-
-    const checkEmbeddingStatus = new stepfunctionsTasks.LambdaInvoke(this, 'CheckEmbeddingStatus', {
-      lambdaFunction: embeddingTriggerHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'poll',
-        'invocationArn.$': '$.triggerResult.Payload.invocationArn',
-      }),
-      resultPath: '$.pollResult',
-    });
-    checkEmbeddingStatus.addRetry({
-      errors: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'],
-      interval: cdk.Duration.seconds(2),
-      maxAttempts: 3,
-      backoffRate: 2,
-    });
-    checkEmbeddingStatus.addCatch(embeddingFailed, { resultPath: '$.error' });
-
-    const storeEmbeddings = new stepfunctionsTasks.LambdaInvoke(this, 'StoreEmbeddings', {
-      lambdaFunction: embeddingStoreHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'outputS3Uri.$': '$.pollResult.Payload.outputS3Uri',
-        'itemId.$': '$.id',
-        'title.$': '$.mimirDetails.title',
-      }),
-      outputPath: '$.Payload',
-    });
-    storeEmbeddings.addRetry({
-      errors: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'],
-      interval: cdk.Duration.seconds(2),
-      maxAttempts: 3,
-      backoffRate: 2,
-    });
-    storeEmbeddings.addCatch(embeddingFailed, { resultPath: '$.error' });
-
-    const embeddingStatusChoice = new stepfunctions.Choice(this, 'EmbeddingStatusChoice')
-      .when(stepfunctions.Condition.stringEquals('$.pollResult.Payload.status', 'Completed'), storeEmbeddings)
-      .when(stepfunctions.Condition.stringEquals('$.pollResult.Payload.status', 'Failed'), embeddingFailed)
-      .otherwise(waitForEmbedding);
-
-    // Polling loop: wait for Mimir to finish processing (itemState === "complete")
-    const waitForMimirProcessing = new stepfunctions.Wait(this, 'WaitForMimirProcessing', {
-      time: stepfunctions.WaitTime.duration(cdk.Duration.seconds(30)),
-    });
-
-    const recheckMimirDetails = new stepfunctionsTasks.LambdaInvoke(this, 'RecheckMimirDetails', {
-      lambdaFunction: mimirDetailsHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'id.$': '$.id',
-        'itemType.$': '$.itemType',
-        'metadata.$': '$.metadata',
-      }),
-      outputPath: '$.Payload',
-    });
-    recheckMimirDetails.addRetry({
-      errors: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'],
-      interval: cdk.Duration.seconds(2),
-      maxAttempts: 3,
-      backoffRate: 2,
-    });
-    recheckMimirDetails.addCatch(embeddingFailed, { resultPath: '$.error' });
-
-    const checkItemReady = new stepfunctions.Choice(this, 'CheckItemReady')
-      .when(stepfunctions.Condition.stringEquals('$.mimirDetails.itemState', 'complete'), stageVideoToS3)
-      .otherwise(waitForMimirProcessing);
-
-    // Wire the embedding polling loop
-    const markEmbeddingsComplete = new stepfunctionsTasks.LambdaInvoke(this, 'MarkEmbeddingsComplete', {
-      lambdaFunction: mimirUpdateHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'itemId.$': '$.itemId',
-        'formData': {
-          'isIndexedInSemanticSearch': true,
-        },
-      }),
-      outputPath: '$.Payload',
-    });
-    markEmbeddingsComplete.addRetry({
-      errors: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'],
-      interval: cdk.Duration.seconds(2),
-      maxAttempts: 3,
-      backoffRate: 2,
-    });
-    markEmbeddingsComplete.addCatch(embeddingFailed, { resultPath: '$.error' });
-
-    storeEmbeddings.next(markEmbeddingsComplete);
-    stageVideoToS3.next(analyzeStability);
-    // Stability analysis is best-effort: on any error, continue to embedding.
-    analyzeStability.addCatch(triggerEmbedding, { resultPath: '$.stabilityError' });
-    analyzeStability.next(triggerEmbedding);
-    triggerEmbedding.next(waitForEmbedding);
-    waitForEmbedding.next(checkEmbeddingStatus);
-    checkEmbeddingStatus.next(embeddingStatusChoice);
-    waitForMimirProcessing.next(recheckMimirDetails).next(checkItemReady);
-
-    const checkItemReadyInitial = new stepfunctions.Choice(this, 'CheckItemReadyInitial')
-      .when(stepfunctions.Condition.stringEquals('$.mimirDetails.itemState', 'complete'), stageVideoToS3)
-      .otherwise(waitForMimirProcessing);
-
-    // Skip non-video items (audio, image, file) — they can't be embedded
-    const embeddingSkipped = new stepfunctions.Succeed(this, 'EmbeddingSkippedNonVideo', {
-      comment: 'Item is not a video — skipping embedding',
-    });
-
-    // Optional metadata filter (EmbeddingsFilterField/Values). The Mimir webhook
-    // already carries the filter; this is the defensive second check for
-    // executions started any other way. Non-matching items end as Succeeded.
-    let afterItemTypeCheck: stepfunctions.IChainable = checkItemReadyInitial;
-    if (embeddingsFilter) {
-      const checkEmbeddingsFilter = new stepfunctionsTasks.LambdaInvoke(this, 'CheckEmbeddingsFilter', {
-        lambdaFunction: embeddingTriggerHandler,
-        payload: stepfunctions.TaskInput.fromObject({
-          'action': 'filter',
-          'itemId.$': '$.id',
-          'metadata.$': '$.metadata',
-          'mimirDetails.$': '$.mimirDetails',
-        }),
-        resultSelector: { 'match.$': '$.Payload.match' },
-        resultPath: '$.filterResult',
-      });
-      checkEmbeddingsFilter.addRetry({
-        errors: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'],
-        interval: cdk.Duration.seconds(2),
-        maxAttempts: 3,
-        backoffRate: 2,
-      });
-      checkEmbeddingsFilter.addCatch(embeddingFailed, { resultPath: '$.error' });
-      const embeddingFilteredOut = new stepfunctions.Succeed(this, 'EmbeddingSkippedFilterMismatch', {
-        comment: 'Item does not match EmbeddingsFilterField/EmbeddingsFilterValues — skipping embedding',
-      });
-      afterItemTypeCheck = checkEmbeddingsFilter.next(
-        new stepfunctions.Choice(this, 'EmbeddingsFilterChoice')
-          .when(stepfunctions.Condition.booleanEquals('$.filterResult.match', true), checkItemReadyInitial)
-          .otherwise(embeddingFilteredOut),
-      );
-    }
-
-    const checkItemTypeForEmbedding = new stepfunctions.Choice(this, 'CheckItemTypeForEmbedding')
-      .when(stepfunctions.Condition.stringEquals('$.itemType', 'video'), afterItemTypeCheck)
-      .otherwise(embeddingSkipped);
-
-    const embeddingDefinition = getMimirDetailsEmbed
-      .next(checkItemTypeForEmbedding);
+    // Embedding state machine. The embeddings-filter variant adds the defensive EmbeddingsFilterField/Values check for executions not started by the filtered Mimir webhook.
+    // Definition: state-machines/embed-video-content*.asl.json (shared with the Terraform module).
 
     const embeddingStateMachine = new stepfunctions.StateMachine(this, 'EmbedVideoContentStateMachine', {
       stateMachineName: `${resourcePrefix}-embed-video-content`,
-      definitionBody: stepfunctions.DefinitionBody.fromChainable(embeddingDefinition),
+      definitionBody: stateMachineDefinition(embeddingsFilter ? 'embed-video-content.embeddings-filter' : 'embed-video-content'),
+      definitionSubstitutions: {
+        EmbeddingStoreHandlerArn: embeddingStoreHandler.functionArn,
+        EmbeddingTriggerHandlerArn: embeddingTriggerHandler.functionArn,
+        MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
+        MimirUpdateHandlerArn: mimirUpdateHandler.functionArn,
+        Partition: cdk.Aws.PARTITION,
+        StabilityAnalysisHandlerArn: stabilityAnalysisHandler.functionArn,
+        VideoToS3HandlerArn: videoToS3Handler.functionArn,
+      },
       stateMachineType: stepfunctions.StateMachineType.STANDARD,
-      timeout: cdk.Duration.hours(2),
       tracingEnabled: true,
       logs: {
         destination: new logs.LogGroup(this, 'EmbeddingStateMachineLogs', { retention: logs.RetentionDays.ONE_MONTH }),
         level: stepfunctions.LogLevel.ALL
       }
     });
+    // The definition is not a fromChainable graph, so grant what it calls. The other Lambdas are granted below.
+    stabilityAnalysisHandler.grantInvoke(embeddingStateMachine);
 
     // API Gateway role for Step Functions
     const apiGatewayStepFunctionsRole = new iam.Role(this, 'ApiGatewayStepFunctionsRole', {
@@ -2603,103 +1176,17 @@ export class InfrastructureStack extends cdk.Stack {
       resources: [mediaConvertRole.roleArn],
     }));
 
-    // Vertical Reframe State Machine (poll loop for MediaConvert job)
-    const startReframe = new stepfunctionsTasks.LambdaInvoke(this, 'StartVerticalReframe', {
-      lambdaFunction: verticalReframeHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'start',
-        'itemDetails.$': '$',
-        'aspectRatio.$': '$$.Execution.Input.aspectRatio'
-      }),
-      outputPath: '$.Payload'
-    });
-
-    const pollReframe = new stepfunctionsTasks.LambdaInvoke(this, 'PollVerticalReframe', {
-      lambdaFunction: verticalReframeHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'poll',
-        'jobId.$': '$.jobId',
-        'id.$': '$.id',
-        'title.$': '$.title',
-        'outputUri.$': '$.outputUri',
-        'aspectRatio.$': '$.aspectRatio'
-      }),
-      outputPath: '$.Payload'
-    });
-
-    const reframeWait = new stepfunctions.Wait(this, 'WaitForReframe', {
-      time: stepfunctions.WaitTime.duration(cdk.Duration.seconds(30))
-    });
-
-    const uploadReframe = new stepfunctionsTasks.LambdaInvoke(this, 'UploadReframeResult', {
-      lambdaFunction: verticalReframeHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'upload',
-        'itemId.$': '$.id',
-        'title.$': '$.title',
-        'outputUri.$': '$.outputUri',
-        'aspectRatio.$': '$.aspectRatio',
-      }),
-      outputPath: '$.Payload'
-    });
-
-    const reframeFailed = new stepfunctions.Pass(this, 'ReframeFailed', {
-      result: stepfunctions.Result.fromObject({ status: 'failed', reason: 'MediaConvert job failed' })
-    });
-
-    // Poll loop: wait → poll → check status → loop or exit
-    const checkReframeStatus = new stepfunctions.Choice(this, 'CheckReframeStatus')
-      .when(stepfunctions.Condition.stringEquals('$.status', 'COMPLETE'), uploadReframe)
-      .when(stepfunctions.Condition.stringEquals('$.status', 'ERROR'), reframeFailed)
-      .when(stepfunctions.Condition.stringEquals('$.status', 'error'), reframeFailed)
-      .otherwise(reframeWait);
-
-    // Wire the poll loop: wait → poll → check (loops back to wait via otherwise)
-    reframeWait.next(pollReframe).next(checkReframeStatus);
-
-    // After start, check if it errored immediately or go into poll loop
-    const checkStartResult = new stepfunctions.Choice(this, 'CheckStartResult')
-      .when(stepfunctions.Condition.isPresent('$.jobId'), reframeWait)
-      .otherwise(reframeFailed);
-
-    // Build the state machine definition
-    const getMimirDetailsReframe = new stepfunctionsTasks.LambdaInvoke(this, 'GetMimirDetailsReframe', {
-      lambdaFunction: mimirDetailsHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'id.$': '$.id',
-        'itemType.$': '$.itemType',
-        'metadata.$': '$.metadata',
-      }),
-      outputPath: '$.Payload'
-    });
-
-    const skipItemReframe = new stepfunctions.Pass(this, 'SkipItemReframe', {
-      result: stepfunctions.Result.fromObject({ status: 'skipped', reason: 'Not a video item' })
-    });
-
-    const checkItemTypeReframe = new stepfunctions.Choice(this, 'CheckItemTypeReframe')
-      .when(stepfunctions.Condition.stringEquals('$.itemType', 'video'),
-        getMimirDetailsReframe.next(startReframe).next(checkStartResult))
-      .otherwise(skipItemReframe);
-
-    const storeVariablesReframe = new stepfunctions.Pass(this, 'StoreVariablesReframe', {
-      parameters: {
-        'items.$': '$.items',
-        'actionType.$': '$.actionType'
-      }
-    });
-
-    const processItemsReframe = new stepfunctions.Map(this, 'ProcessItemsReframe', {
-      itemsPath: stepfunctions.JsonPath.stringAt('$.items'),
-      maxConcurrency: 2
-    }).itemProcessor(checkItemTypeReframe);
-
-    const reframeDefinition = storeVariablesReframe.next(processItemsReframe);
+    // Vertical Reframe state machine (poll loop for MediaConvert job)
+    // Definition: state-machines/vertical-reframe*.asl.json (shared with the Terraform module).
 
     const verticalReframeStateMachine = new stepfunctions.StateMachine(this, 'VerticalReframeStateMachine', {
       stateMachineName: `${resourcePrefix}-vertical-reframe`,
-      definitionBody: stepfunctions.DefinitionBody.fromChainable(reframeDefinition),
-      timeout: cdk.Duration.minutes(60),
+      definitionBody: stateMachineDefinition('vertical-reframe'),
+      definitionSubstitutions: {
+        MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
+        Partition: cdk.Aws.PARTITION,
+        VerticalReframeHandlerArn: verticalReframeHandler.functionArn,
+      },
       tracingEnabled: true,
       logs: {
         destination: new logs.LogGroup(this, 'VerticalReframeStateMachineLogs', { retention: logs.RetentionDays.ONE_MONTH }),
@@ -2767,329 +1254,21 @@ export class InfrastructureStack extends cdk.Stack {
     lottieTemplatesBucket.grantRead(graphicsOverlayHandler);
     outputBucket.grantReadWrite(graphicsOverlayHandler);
 
-    // Reframe + Graphics State Machine
-    // Flow: classify category → render overlay (parallel per aspect ratio) →
-    //       MediaConvert (smart crop + composite) → upload to Mimir
-    const classifyCategory = new stepfunctionsTasks.LambdaInvoke(this, 'ClassifyCategory', {
-      lambdaFunction: classifyCategoryHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'itemId.$': '$$.Execution.Input.itemId',
-        // Use title/description from fetched mimirDetails — more reliable than execution input
-        // which may only have the item ID if Mimir didn't populate the action payload fields
-        'title.$': '$.mimirDetails.title',
-        'description.$': '$$.Execution.Input.description',
-        'transcript.$': '$$.Execution.Input.transcript',
-        'mimirDetails.$': '$.mimirDetails',
-        // Producer-supplied overrides from the Mimir custom-action metadata
-        // form. Always an object (mimir-handler normalises null fields when
-        // the producer leaves them blank), so classify-category-handler can
-        // selectively bypass or short-circuit the Bedrock call.
-        'userMetadata.$': '$$.Execution.Input.userMetadata',
-      }),
-      resultPath: '$.classification',
-      outputPath: '$',
-    });
-
-    // Fetch full Mimir item details (includes timedTranscriptUrl) before classification
-    const getMimirDetailsForGraphics = new stepfunctionsTasks.LambdaInvoke(this, 'GetMimirDetailsForGraphics', {
-      lambdaFunction: mimirDetailsHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'id.$': '$$.Execution.Input.itemId',
-        'itemType': 'video',
-        'metadata': {},
-      }),
-      // Extract mimirDetails, proxyUrl, and the normalised videoDurationMs
-      // (always a number, 0 when technicalMetadata hasn't populated yet).
-      // The RenderOverlay task reads videoDurationMs to size the combined
-      // overlay MOV to match the clip length.
-      resultSelector: {
-        'mimirDetails.$': '$.Payload.mimirDetails',
-        'proxyUrl.$': '$.Payload.proxyUrl',
-        'videoDurationMs.$': '$.Payload.videoDurationMs',
-      },
-      resultPath: '$',
-    });
-
-    // Resolve the correct template key for this aspect ratio.
-    // Step Functions can't do dynamic map key lookup, so we use a Choice
-    // that sets templateKey based on aspectRatio before calling RenderOverlay.
-    const setTemplate916 = new stepfunctions.Pass(this, 'SetTemplate916', {
-      parameters: {
-        'aspectRatio.$': '$.aspectRatio',
-        'itemDetails.$': '$.itemDetails',
-        'baseFilename.$': '$.baseFilename',
-        'classification.$': '$.classification',
-        'mimirDetails.$': '$.mimirDetails',
-        'lottieTemplates.$': '$.lottieTemplates',
-        'templateKey.$': '$.lottieTemplates[\'9:16\']',
-        'videoDurationMs.$': '$.videoDurationMs',
-        // Lower-third placement: calibrated against customer reference art,
-        // which lands the title top around 72% of frame height. Yoffsets
-        // scale with frame height so all three aspects share a visual
-        // position (300 / 1920 ≈ 15.6%, applied proportionally below).
-        // Font size held constant since the frame width is 1080 for every
-        // aspect — the kicker lines (Line 1/2/3) overran 100pt at 16 chars
-        // so the override brings them to 80pt.
-        'textYOffset': 300,
-        'textFontSize': 80,
-      },
-    });
-    const setTemplate11 = new stepfunctions.Pass(this, 'SetTemplate11', {
-      parameters: {
-        'aspectRatio.$': '$.aspectRatio',
-        'itemDetails.$': '$.itemDetails',
-        'baseFilename.$': '$.baseFilename',
-        'classification.$': '$.classification',
-        'mimirDetails.$': '$.mimirDetails',
-        'lottieTemplates.$': '$.lottieTemplates',
-        'templateKey.$': '$.lottieTemplates[\'1:1\']',
-        'videoDurationMs.$': '$.videoDurationMs',
-        // 300 * (1080 / 1920) ≈ 170
-        'textYOffset': 170,
-        'textFontSize': 80,
-      },
-    });
-    const setTemplate45 = new stepfunctions.Pass(this, 'SetTemplate45', {
-      parameters: {
-        'aspectRatio.$': '$.aspectRatio',
-        'itemDetails.$': '$.itemDetails',
-        'baseFilename.$': '$.baseFilename',
-        'classification.$': '$.classification',
-        'mimirDetails.$': '$.mimirDetails',
-        'lottieTemplates.$': '$.lottieTemplates',
-        'templateKey.$': '$.lottieTemplates[\'4:5\']',
-        'videoDurationMs.$': '$.videoDurationMs',
-        // 300 * (1350 / 1920) ≈ 210
-        'textYOffset': 210,
-        'textFontSize': 80,
-      },
-    });
-
-    const resolveTemplate = new stepfunctions.Choice(this, 'ResolveTemplate')
-      .when(stepfunctions.Condition.stringEquals('$.aspectRatio', '9:16'), setTemplate916)
-      .when(stepfunctions.Condition.stringEquals('$.aspectRatio', '1:1'), setTemplate11)
-      .otherwise(setTemplate45);
-
-    // Render overlay for a single aspect ratio (used inside Parallel inside Map).
-    // Renders a QuickTime MOV (qtrle+argb) for the given aspect ratio.
-    // Output: {itemId}/overlays/{basename}_{aspect}.mov
-    const renderOverlay = new stepfunctionsTasks.LambdaInvoke(this, 'RenderOverlay', {
-      lambdaFunction: graphicsOverlayHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'templateBucket': lottieTemplatesBucket.bucketName,
-        'templateKey.$': '$.templateKey',
-        'outputBucket': outputBucket.bucketName,
-        'itemId.$': '$$.Execution.Input.itemId',
-        'baseFilename.$': '$.baseFilename',
-        'aspectRatio.$': '$.aspectRatio',
-        'category.$': '$.classification.Payload.category',
-        'line1.$': '$.classification.Payload.line1',
-        'line2.$': '$.classification.Payload.line2',
-        'line3.$': '$.classification.Payload.line3',
-        'location.$': '$.classification.Payload.location',
-        'headline.$': '$.classification.Payload.headline',
-        // Target TEXT overlay timeline: 8 seconds total, dissolving out
-        // over the final 2 seconds (frames 180–240 ramp alpha from 1.0 →
-        // 0.0 via FFmpeg `fade=t=out:alpha=1`). The persistent variant
-        // (sidebar/logo/category label) is rendered separately at frame
-        // 90 and extended by FFmpeg tpad to the clip duration before the
-        // text is composited on top. MediaConvert then plays the combined
-        // MOV with `Playback: ONCE` for exactly the clip length.
-        'maxFrames': 240,
-        'fadeOutDurationSeconds': 2,
-        // Clip duration (ms) normalised by mimir-details-handler — always a
-        // number, 0 if the Mimir item's technicalMetadata hadn't finished
-        // populating yet. The handler falls back to 60s when it sees 0 so
-        // the pipeline degrades gracefully instead of failing the state.
-        'videoDurationMs.$': '$.videoDurationMs',
-        // Per-aspect lower-third placement + kicker-line font size override,
-        // set in the SetTemplate91X passes above and threaded through here.
-        'textYOffset.$': '$.textYOffset',
-        'textFontSize.$': '$.textFontSize',
-      }),
-      resultPath: '$.overlayResult',
-    });
-
-    // Pass 1: Smart crop — reframe source video to target aspect ratio.
-    // Output: {itemId}/smart-crop/{basename}_{aspect}.mp4
-    const startSmartCrop = new stepfunctionsTasks.LambdaInvoke(this, 'StartSmartCrop', {
-      lambdaFunction: verticalReframeHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'start',
-        'itemDetails.$': '$.itemDetails',
-        'mimirDetails.$': '$.mimirDetails',
-        'aspectRatio.$': '$.aspectRatio',
-        // Graphics posts need the video upscaled to the full social canvas
-        // (e.g. 1080x1920) so the full-size motion-graphics overlay fits and the
-        // deliverable matches platform specs. Plain Vertical Reframe omits this
-        // and stays native-height (crop only, no upscale).
-        'fullCanvas': true,
-      }),
-      resultPath: '$.smartCropResult',
-    });
-
-    const pollSmartCrop = new stepfunctionsTasks.LambdaInvoke(this, 'PollSmartCrop', {
-      lambdaFunction: verticalReframeHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'poll',
-        'jobId.$': '$.smartCropResult.Payload.jobId',
-        'id.$': '$.smartCropResult.Payload.id',
-        'title.$': '$.smartCropResult.Payload.title',
-        'outputUri.$': '$.smartCropResult.Payload.outputUri',
-        'aspectRatio.$': '$.aspectRatio',
-        'originalFileName.$': '$.smartCropResult.Payload.originalFileName',
-      }),
-      resultPath: '$.smartCropPoll',
-    });
-
-    const smartCropWait = new stepfunctions.Wait(this, 'WaitForSmartCrop', {
-      time: stepfunctions.WaitTime.duration(cdk.Duration.seconds(30)),
-    });
-
-    const smartCropFailed = new stepfunctions.Pass(this, 'SmartCropFailed', {
-      result: stepfunctions.Result.fromObject({ status: 'failed', reason: 'Smart crop job failed' }),
-    });
-
-    // Pass 2: Composite — apply MOV overlay to smart-cropped video.
-    // Output: {itemId}/composited/{basename}_{aspect}.mp4
-    const startCompositedJob = new stepfunctionsTasks.LambdaInvoke(this, 'StartOverlayJob', {
-      lambdaFunction: verticalReframeHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'start-overlay-only',
-        'itemId.$': '$$.Execution.Input.itemId',
-        'originalFileName.$': '$.smartCropPoll.Payload.originalFileName',
-        'croppedVideoUri.$': '$.smartCropPoll.Payload.outputUri',
-        'overlayS3Uri.$': '$.overlayResult.Payload.overlayS3Uri',
-        'aspectRatio.$': '$.aspectRatio',
-        'title.$': '$.smartCropPoll.Payload.title',
-        // Pass the (optional) Mimir VTT URL so captions can be staged and
-        // burned in. Resolved to "" upstream when the item has no VTT, so a
-        // caption-less item doesn't fail this state with States.Runtime.
-        'vttUrl.$': '$.vttUrlResolved',
-        // Strict producer opt-in — only true (checkbox checked) triggers
-        // caption burn-in; false / undefined keeps the composite caption-free
-        // even when the item has a VTT.
-        'burnCaptions.$': '$$.Execution.Input.userMetadata.burnCaptions',
-      }),
-      resultPath: '$.compositedResult',
-    });
-
-    const pollComposited = new stepfunctionsTasks.LambdaInvoke(this, 'PollCompositedJob', {
-      lambdaFunction: verticalReframeHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'poll',
-        'jobId.$': '$.compositedResult.Payload.jobId',
-        'id.$': '$.compositedResult.Payload.id',
-        'title.$': '$.compositedResult.Payload.title',
-        'outputUri.$': '$.compositedResult.Payload.outputUri',
-        'aspectRatio.$': '$.aspectRatio',
-        'originalFileName.$': '$.compositedResult.Payload.originalFileName',
-      }),
-      resultPath: '$.compositedPoll',
-    });
-
-    const compositedWait = new stepfunctions.Wait(this, 'WaitForComposited', {
-      time: stepfunctions.WaitTime.duration(cdk.Duration.seconds(30)),
-    });
-
-    const compositedFailed = new stepfunctions.Pass(this, 'CompositedFailed', {
-      result: stepfunctions.Result.fromObject({ status: 'failed', reason: 'Compositing job failed' }),
-    });
-
-    const uploadReframeGraphics = new stepfunctionsTasks.LambdaInvoke(this, 'UploadReframeGraphicsResult', {
-      lambdaFunction: verticalReframeHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'upload',
-        'itemId.$': '$$.Execution.Input.itemId',
-        'storyId.$': '$$.Execution.Input.storyId',
-        'title.$': '$.compositedPoll.Payload.title',
-        'outputUri.$': '$.compositedPoll.Payload.outputUri',
-        'aspectRatio.$': '$.aspectRatio',
-      }),
-      outputPath: '$.Payload',
-    });
-
-    const checkCompositedStatus = new stepfunctions.Choice(this, 'CheckCompositedStatus')
-      .when(stepfunctions.Condition.stringEquals('$.compositedPoll.Payload.status', 'COMPLETE'), uploadReframeGraphics)
-      .when(stepfunctions.Condition.stringEquals('$.compositedPoll.Payload.status', 'ERROR'), compositedFailed)
-      .when(stepfunctions.Condition.stringEquals('$.compositedPoll.Payload.status', 'error'), compositedFailed)
-      .otherwise(compositedWait);
-
-    // Composited poll loop: wait → poll → check (loops back to wait via .otherwise)
-    compositedWait.next(pollComposited).next(checkCompositedStatus);
-    // startCompositedJob enters the composited poll loop on completion
-    startCompositedJob.next(compositedWait);
-
-    // Resolve the optional VTT URL before the overlay/composite job. Items
-    // without captions have no `$.mimirDetails.vttUrl`; referencing it directly
-    // in a `.$` field fails the execution with States.Runtime. Normalize it to
-    // `$.vttUrlResolved` (the URL when present, "" otherwise) so caption-less
-    // videos still get graphics + smart-crop, just without burned captions.
-    const setVttFromMimir = new stepfunctions.Pass(this, 'SetVttFromMimir', {
-      inputPath: '$.mimirDetails.vttUrl',
-      resultPath: '$.vttUrlResolved',
-    });
-    const setVttEmpty = new stepfunctions.Pass(this, 'SetVttEmpty', {
-      result: stepfunctions.Result.fromString(''),
-      resultPath: '$.vttUrlResolved',
-    });
-    const resolveVtt = new stepfunctions.Choice(this, 'ResolveVttUrl')
-      .when(stepfunctions.Condition.isPresent('$.mimirDetails.vttUrl'), setVttFromMimir)
-      .otherwise(setVttEmpty);
-    setVttFromMimir.next(startCompositedJob);
-    setVttEmpty.next(startCompositedJob);
-
-    const checkSmartCropStatus = new stepfunctions.Choice(this, 'CheckSmartCropStatus')
-      .when(stepfunctions.Condition.stringEquals('$.smartCropPoll.Payload.status', 'COMPLETE'), resolveVtt)
-      .when(stepfunctions.Condition.stringEquals('$.smartCropPoll.Payload.status', 'ERROR'), smartCropFailed)
-      .when(stepfunctions.Condition.stringEquals('$.smartCropPoll.Payload.status', 'error'), smartCropFailed)
-      .otherwise(smartCropWait);
-
-    // Guard after StartSmartCrop — catch immediate errors before entering poll loop
-    const checkSmartCropStarted = new stepfunctions.Choice(this, 'CheckSmartCropStarted')
-      .when(stepfunctions.Condition.stringEquals('$.smartCropResult.Payload.status', 'error'), smartCropFailed)
-      .when(stepfunctions.Condition.stringEquals('$.smartCropResult.Payload.status', 'ERROR'), smartCropFailed)
-      .otherwise(smartCropWait);
-
-    // Smart crop poll loop: wait → poll → check (loops back to wait via .otherwise)
-    smartCropWait.next(pollSmartCrop).next(checkSmartCropStatus);
-
-    // Wire the full per-aspect-ratio chain now that all states are declared:
-    // resolveTemplate (Choice) → setTemplateXxx → renderOverlay → startSmartCrop → checkSmartCropStarted
-    setTemplate916.next(renderOverlay);
-    setTemplate11.next(renderOverlay);
-    setTemplate45.next(renderOverlay);
-    renderOverlay.next(startSmartCrop).next(checkSmartCropStarted);
-
-    // Per-aspect-ratio branch entry point is the resolveTemplate Choice state.
-    const perAspectRatioBranch = resolveTemplate;
-
-    const processAspectRatios = new stepfunctions.Map(this, 'ProcessAspectRatios', {
-      itemsPath: stepfunctions.JsonPath.stringAt('$$.Execution.Input.aspectRatios'),
-      maxConcurrency: 3,
-      itemSelector: {
-        'aspectRatio.$': '$$.Map.Item.Value',
-        'itemDetails.$': '$$.Execution.Input.itemDetails',
-        'baseFilename.$': '$.mimirDetails.originalFileName',
-        'classification.$': '$.classification',
-        'mimirDetails.$': '$.mimirDetails',
-        // Pass the full lottieTemplates map into each branch so RenderOverlay
-        // can reference the correct key via a States.Format expression
-        'lottieTemplates.$': '$$.Execution.Input.lottieTemplates',
-        // Clip duration (ms) — RenderOverlay needs this to size the FFmpeg
-        // tpad extension on the persistent variant to the full clip length.
-        'videoDurationMs.$': '$.videoDurationMs',
-      },
-    }).itemProcessor(perAspectRatioBranch);
-
-    const reframeGraphicsDefinition = getMimirDetailsForGraphics
-      .next(classifyCategory)
-      .next(processAspectRatios);
+    // Reframe + Graphics state machine. Flow: classify category -> render overlay (parallel per aspect ratio) -> MediaConvert (smart crop + composite) -> upload to Mimir
+    // Definition: state-machines/reframe-with-graphics*.asl.json (shared with the Terraform module).
 
     const reframeWithGraphicsStateMachine = new stepfunctions.StateMachine(this, 'ReframeWithGraphicsStateMachine', {
       stateMachineName: `${resourcePrefix}-reframe-with-graphics`,
-      definitionBody: stepfunctions.DefinitionBody.fromChainable(reframeGraphicsDefinition),
-      timeout: cdk.Duration.minutes(60),
+      definitionBody: stateMachineDefinition('reframe-with-graphics'),
+      definitionSubstitutions: {
+        ClassifyCategoryHandlerArn: classifyCategoryHandler.functionArn,
+        GraphicsOverlayHandlerArn: graphicsOverlayHandler.functionArn,
+        LottieTemplatesBucketName: lottieTemplatesBucket.bucketName,
+        MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
+        Partition: cdk.Aws.PARTITION,
+        ReframedVideoBucketName: outputBucket.bucketName,
+        VerticalReframeHandlerArn: verticalReframeHandler.functionArn,
+      },
       tracingEnabled: true,
       logs: {
         destination: new logs.LogGroup(this, 'ReframeWithGraphicsStateMachineLogs', {
@@ -3290,529 +1469,29 @@ export class InfrastructureStack extends cdk.Stack {
     // Now uses FFmpeg — needs to read scene clips from output bucket and write final output
     outputBucket.grantReadWrite(reframeCustomStitchHandler);
 
-    // ReframeCustom State Machine
-    // States
-    const rcGetMimirDetails = new stepfunctionsTasks.LambdaInvoke(this, 'RCGetMimirDetails', {
-      lambdaFunction: mimirDetailsHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'id.$': '$$.Execution.Input.itemId',
-        'itemType': 'video',
-        'metadata': {},
-        // Throw MimirItemNotReady when the item has no highRes or proxy yet.
-        'requireRendition': true,
-      }),
-      resultSelector: {
-        'mimirDetails.$': '$.Payload.mimirDetails',
-        'proxyUrl.$': '$.Payload.proxyUrl',
-        // highRes (full resolution) when Mimir has it, else proxy (set by the handler)
-        'sourceVideoUri.$': '$.Payload.sourceVideoUri',
-      },
-      resultPath: '$',
-    });
-    // A freshly generated item can 404 or have no renditions for a while after
-    // Mimir creates it (#25). Retry for about 75 s (5 + 10 + 20 + 40) before the
-    // catch below fails the run with ReframeCustom.MimirDetailsFailed.
-    rcGetMimirDetails.addRetry({
-      errors: ['MimirItemNotReady'],
-      interval: cdk.Duration.seconds(5),
-      backoffRate: 2,
-      maxAttempts: 4,
-    });
-
-    const rcClassifyCategory = new stepfunctionsTasks.LambdaInvoke(this, 'RCClassifyCategory', {
-      lambdaFunction: classifyCategoryHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'itemId.$': '$$.Execution.Input.itemId',
-        'title.$': '$.mimirDetails.title',
-        'description.$': '$$.Execution.Input.description',
-        'transcript.$': '$$.Execution.Input.transcript',
-        'mimirDetails.$': '$.mimirDetails',
-      }),
-      resultPath: '$.classification',
-      outputPath: '$',
-    });
-
-    const rcStartRekognition = new stepfunctionsTasks.LambdaInvoke(this, 'RCStartRekognition', {
-      lambdaFunction: reframeCustomCmafHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'start-rekognition',
-        'itemId.$': '$$.Execution.Input.itemId',
-        'sourceVideoUri.$': '$.sourceVideoUri',
-        'executionTimestamp.$': '$$.Execution.Input.executionTimestamp',
-      }),
-      resultPath: '$.rekognitionStart',
-    });
-
-    const rcWaitForRekognition = new stepfunctions.Wait(this, 'RCWaitForRekognition', {
-      time: stepfunctions.WaitTime.duration(cdk.Duration.seconds(30)),
-    });
-
-    const rcPollRekognition = new stepfunctionsTasks.LambdaInvoke(this, 'RCPollRekognition', {
-      lambdaFunction: reframeCustomCmafHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'poll-rekognition',
-        'jobId.$': '$.rekognitionStart.Payload.jobId',
-      }),
-      resultPath: '$.rekognitionResult',
-    });
-
-    const rcUseSingleScene = new stepfunctions.Pass(this, 'RCUseSingleScene', {
-      parameters: {
-        'scenes': [{ 'sceneIndex': 0, 'startMs': 0, 'endMs': 999999999 }],
-        'sourceVideoUri.$': '$.rekognitionStart.Payload.stagedVideoUri',
-        'mimirDetails.$': '$.mimirDetails',
-        'classification.$': '$.classification',
-      },
-    });
-
-    const rcPrepareScenes = new stepfunctionsTasks.LambdaInvoke(this, 'RCPrepareScenes', {
-      lambdaFunction: reframeCustomCmafHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'prepare-scenes',
-        'rekognitionSegments.$': '$.rekognitionResult.Payload.segments',
-        // Use the staged S3 URI from start-rekognition (not the original pre-signed URL)
-        'sourceVideoUri.$': '$.rekognitionStart.Payload.stagedVideoUri',
-      }),
-      resultPath: '$.scenesResult',
-    });
-
-    // Extract scenes array from prepare-scenes result into $.scenes
-    const rcExtractScenes = new stepfunctions.Pass(this, 'RCExtractScenes', {
-      parameters: {
-        'mimirDetails.$': '$.mimirDetails',
-        'sourceVideoUri.$': '$.rekognitionStart.Payload.stagedVideoUri',
-        'classification.$': '$.classification',
-        'rekognitionStart.$': '$.rekognitionStart',
-        'scenes.$': '$.scenesResult.Payload.scenes',
-      },
-    });
-
-    const rcCheckRekognitionStatus = new stepfunctions.Choice(this, 'RCCheckRekognitionStatus')
-      .when(stepfunctions.Condition.stringEquals('$.rekognitionResult.Payload.status', 'SUCCEEDED'), rcPrepareScenes)
-      .when(stepfunctions.Condition.stringEquals('$.rekognitionResult.Payload.status', 'FAILED'), rcUseSingleScene)
-      .otherwise(rcWaitForRekognition);
-
-    rcWaitForRekognition.next(rcPollRekognition).next(rcCheckRekognitionStatus);
-
-    // Parallel: CMAF conversion + Lottie overlay rendering
-    // Note: catch blocks are NOT added to states inside Parallel branches —
-    // instead the Parallel itself has a catch that triggers fallback
-    const rcConvertToCmaf = new stepfunctionsTasks.LambdaInvoke(this, 'RCConvertToCmaf', {
-      lambdaFunction: reframeCustomCmafHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'convert',
-        'itemId.$': '$$.Execution.Input.itemId',
-        'sourceVideoUri.$': '$.rekognitionStart.Payload.stagedVideoUri',
-        'executionTimestamp.$': '$$.Execution.Input.executionTimestamp',
-      }),
-      resultPath: '$.cmafResult',
-    });
-
-    const rcRenderOverlay = new stepfunctionsTasks.LambdaInvoke(this, 'RCRenderOverlay', {
-      lambdaFunction: graphicsOverlayHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'templateBucket': lottieTemplatesBucket.bucketName,
-        'templateKey': `templates/${graphicsTemplatePrefix}-1080x1920-9x16.json`,
-        'outputBucket': outputBucket.bucketName,
-        'itemId.$': '$$.Execution.Input.itemId',
-        'baseFilename.$': '$$.Execution.Input.baseFilename',
-        'aspectRatio': '9:16',
-        'category.$': '$.classification.Payload.category',
-        'line1.$': '$.classification.Payload.line1',
-        'line2.$': '$.classification.Payload.line2',
-        'line3.$': '$.classification.Payload.line3',
-        'location.$': '$.classification.Payload.location',
-        'headline.$': '$.classification.Payload.headline',
-        'maxFrames': 450,
-      }),
-      resultPath: '$.overlayResult',
-    });
-
-    const rcParallelCmafAndOverlay = new stepfunctions.Parallel(this, 'RCParallelCmafAndOverlay')
-      .branch(rcConvertToCmaf)
-      .branch(rcRenderOverlay);
-
-    // EI feed management — stores sceneCoordinates at $.eiResult.Payload.sceneCoordinates
-    const rcEiFeedManagement = new stepfunctionsTasks.LambdaInvoke(this, 'RCEiFeedManagement', {
-      lambdaFunction: reframeCustomEiHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'itemId.$': '$$.Execution.Input.itemId',
-        'executionTimestamp.$': '$$.Execution.Input.executionTimestamp',
-        'initSegmentKey.$': '$.cmafResult.initSegmentKey',
-        'audioInitSegmentKey.$': '$.cmafResult.audioInitSegmentKey',
-        'segmentKeys.$': '$.cmafResult.segmentKeys',
-        'audioSegmentKeys.$': '$.cmafResult.audioSegmentKeys',
-        'videoFrameRateNum.$': '$.cmafResult.videoFrameRateNum',
-        'videoFrameRateDen.$': '$.cmafResult.videoFrameRateDen',
-        'scenes.$': '$.scenes',
-      }),
-      resultPath: '$.eiResult',
-    });
-
-    // Scene analysis Map — iterates over scenes, passes xyCoordinates from EI result
-    // Note: EI coordinates are passed via execution input since Map can't do per-item lookup
-    // The scene analysis handler receives xyCoordinates for its specific sceneIndex
-    const rcAnalyseScene = new stepfunctionsTasks.LambdaInvoke(this, 'RCAnalyseScene', {
-      lambdaFunction: reframeCustomSceneAnalysisHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'itemId.$': '$$.Execution.Input.itemId',
-        'sceneIndex.$': '$.sceneIndex',
-        'startMs.$': '$.startMs',
-        'endMs.$': '$.endMs',
-        'sourceVideoUri.$': '$.sourceVideoUri',
-        'executionTimestamp.$': '$$.Execution.Input.executionTimestamp',
-        'xyCoordinates.$': '$.xyCoordinates',
-        'varianceThreshold.$': '$$.Execution.Input.varianceThreshold',
-      }),
-      outputPath: '$.Payload',
-    });
-
-    const rcAnalyseScenes = new stepfunctions.Map(this, 'RCAnalyseScenes', {
-      // Use EI sceneCoordinates as input (already has sceneIndex, startMs, endMs, xyCoordinates)
-      itemsPath: stepfunctions.JsonPath.stringAt('$.eiResult.Payload.sceneCoordinates'),
-      maxConcurrency: 5,
-      resultPath: '$.sceneAnalysisResults',
-      itemSelector: {
-        'sceneIndex.$': '$$.Map.Item.Value.sceneIndex',
-        'startMs.$': '$$.Map.Item.Value.startMs',
-        'endMs.$': '$$.Map.Item.Value.endMs',
-        'xyCoordinates.$': '$$.Map.Item.Value.xyCoordinates',
-        'sourceVideoUri.$': '$.sourceVideoUri',
-      },
-    }).itemProcessor(rcAnalyseScene);
-
-    // Per-scene encode — CROP uses MediaConvert, TILE uses FFmpeg
-    const rcStartSceneEncode = new stepfunctionsTasks.LambdaInvoke(this, 'RCStartSceneEncode', {
-      lambdaFunction: reframeCustomMediaConvertHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'start',
-        'itemId.$': '$$.Execution.Input.itemId',
-        'sceneIndex.$': '$.sceneIndex',
-        'startMs.$': '$.startMs',
-        'endMs.$': '$.endMs',
-        'decision.$': '$.decision',
-        'representativeX.$': '$.representativeX',
-        'representativeY.$': '$.representativeY',
-        'sourceVideoUri.$': '$.sourceVideoUri',
-        'sourceWidth.$': '$.sourceWidth',
-        'sourceHeight.$': '$.sourceHeight',
-        'sourceRotation.$': '$.sourceRotation',
-        'overlayS3Uri.$': '$.overlayS3Uri',
-        'outputBucket': outputBucket.bucketName,
-        'baseFilename.$': '$$.Execution.Input.baseFilename',
-        'executionTimestamp.$': '$$.Execution.Input.executionTimestamp',
-      }),
-      resultPath: '$.encodeJob',
-    });
-
-    // TILE: FFmpeg handler runs synchronously and returns COMPLETE directly
-    const rcStartTileEncode = new stepfunctionsTasks.LambdaInvoke(this, 'RCStartTileEncode', {
-      lambdaFunction: reframeCustomTileHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'start',
-        'itemId.$': '$$.Execution.Input.itemId',
-        'sceneIndex.$': '$.sceneIndex',
-        'startMs.$': '$.startMs',
-        'endMs.$': '$.endMs',
-        'representativeX.$': '$.representativeX',
-        'representativeY.$': '$.representativeY',
-        'sourceVideoUri.$': '$.sourceVideoUri',
-        'sourceWidth.$': '$.sourceWidth',
-        'sourceHeight.$': '$.sourceHeight',
-        'executionTimestamp.$': '$$.Execution.Input.executionTimestamp',
-      }),
-      resultPath: '$.encodePoll',  // same path as poll result so downstream works
-      timeout: cdk.Duration.minutes(10),
-    });
-
-    const rcWaitForSceneEncode = new stepfunctions.Wait(this, 'RCWaitForSceneEncode', {
-      time: stepfunctions.WaitTime.duration(cdk.Duration.seconds(30)),
-    });
-
-    const rcPollSceneEncode = new stepfunctionsTasks.LambdaInvoke(this, 'RCPollSceneEncode', {
-      lambdaFunction: reframeCustomMediaConvertHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'poll',
-        'jobId.$': '$.encodeJob.Payload.jobId',
-        'sceneIndex.$': '$.sceneIndex',
-        'expectedOutputUri.$': '$.encodeJob.Payload.expectedOutputUri',
-      }),
-      resultPath: '$.encodePoll',
-    });
-
-    // A failed scene fails the whole run. The Map stops at the first failed
-    // iteration and the execution fails with this error and cause, which names
-    // the scene and its MediaConvert error. Stitching only the scenes that
-    // worked would upload a video with gaps as if it were complete.
-    const rcSceneEncodeFailed = new stepfunctions.Fail(this, 'RCSceneEncodeFailed', {
-      error: 'ReframeCustom.SceneEncodeFailed',
-      causePath: stepfunctions.JsonPath.format(
-        'Scene {} encode failed (MediaConvert job {}, status {}): {}',
-        stepfunctions.JsonPath.stringAt('$.sceneIndex'),
-        stepfunctions.JsonPath.stringAt('$.encodePoll.Payload.jobId'),
-        stepfunctions.JsonPath.stringAt('$.encodePoll.Payload.status'),
-        stepfunctions.JsonPath.stringAt('$.encodePoll.Payload.errorMessage'),
-      ),
-    });
-
-    const rcCheckSceneEncodeStatus = new stepfunctions.Choice(this, 'RCCheckSceneEncodeStatus')
-      .when(stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'COMPLETE'), new stepfunctions.Pass(this, 'RCSceneEncodeComplete'))
-      .when(stepfunctions.Condition.or(
-        stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'ERROR'),
-        stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'CANCELED'),
-      ), rcSceneEncodeFailed)
-      .otherwise(rcWaitForSceneEncode);
-
-    rcWaitForSceneEncode.next(rcPollSceneEncode).next(rcCheckSceneEncodeStatus);
-    rcStartSceneEncode.next(rcWaitForSceneEncode);
-
-    // Route TILE to FFmpeg handler, CROP to MediaConvert
-    const rcChooseEncodeMethod = new stepfunctions.Choice(this, 'RCChooseEncodeMethod')
-      .when(stepfunctions.Condition.stringEquals('$.decision', 'TILE'), rcStartTileEncode)
-      .otherwise(rcStartSceneEncode);
-
-    // TILE completes synchronously — map its output to match CROP poll format
-    const rcTileEncodeComplete = new stepfunctions.Pass(this, 'RCTileEncodeComplete');
-    rcStartTileEncode.next(rcTileEncodeComplete);
-
-    const rcEncodeSceneBranch = rcChooseEncodeMethod;
-
-    const rcEncodeScenes = new stepfunctions.Map(this, 'RCEncodeScenes', {
-      itemsPath: stepfunctions.JsonPath.stringAt('$.sceneAnalysisResults'),
-      maxConcurrency: 5,
-      resultPath: '$.sceneEncodeResults',
-      itemSelector: {
-        'sceneIndex.$': '$$.Map.Item.Value.sceneIndex',
-        'startMs.$': '$$.Map.Item.Value.startMs',
-        'endMs.$': '$$.Map.Item.Value.endMs',
-        'decision.$': '$$.Map.Item.Value.decision',
-        'representativeX.$': '$$.Map.Item.Value.representativeX',
-        'representativeY.$': '$$.Map.Item.Value.representativeY',
-        'sourceVideoUri.$': '$$.Map.Item.Value.sourceVideoUri',
-        // Real source frame size, probed by RCConvertToCmaf from the same file
-        'sourceWidth.$': '$.cmafResult.sourceWidth',
-        'sourceHeight.$': '$.cmafResult.sourceHeight',
-        'sourceRotation.$': '$.cmafResult.sourceRotation',
-        'overlayS3Uri.$': '$.overlayResult.overlayS3Uri',
-      },
-    }).itemProcessor(rcEncodeSceneBranch);
-
-    // Stitch
-    const rcStartStitch = new stepfunctionsTasks.LambdaInvoke(this, 'RCStartStitch', {
-      lambdaFunction: reframeCustomStitchHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'start',
-        'itemId.$': '$$.Execution.Input.itemId',
-        'baseFilename.$': '$$.Execution.Input.baseFilename',
-        'sceneOutputUris.$': '$.sceneOutputUris',
-        'outputBucket': outputBucket.bucketName,
-        'executionTimestamp.$': '$$.Execution.Input.executionTimestamp',
-      }),
-      resultPath: '$.stitchJob',
-    });
-
-    const rcWaitForStitch = new stepfunctions.Wait(this, 'RCWaitForStitch', {
-      time: stepfunctions.WaitTime.duration(cdk.Duration.seconds(30)),
-    });
-
-    const rcPollStitch = new stepfunctionsTasks.LambdaInvoke(this, 'RCPollStitch', {
-      lambdaFunction: reframeCustomStitchHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'poll',
-        'jobId.$': '$.stitchJob.Payload.jobId',
-        'expectedOutputUri.$': '$.stitchJob.Payload.expectedOutputUri',
-      }),
-      resultPath: '$.stitchPoll',
-    });
-
-    // A failed stitch fails the run, as a failed scene encode does. A Pass here
-    // ended the execution SUCCEEDED with nothing uploaded. JSONata, not
-    // States.Format: the stitch poll returns no errorMessage today, and a
-    // missing field would make States.Format raise States.Runtime instead.
-    const rcStitchFailed = stepfunctions.Fail.jsonata(this, 'RCStitchFailed', {
-      error: 'ReframeCustom.StitchFailed',
-      cause: "{% 'Stitch failed (job ' & $states.input.stitchJob.Payload.jobId & ', status ' & $states.input.stitchPoll.Payload.status & ')' & ($states.input.stitchPoll.Payload.errorMessage ? ': ' & $states.input.stitchPoll.Payload.errorMessage : '') %}",
-    });
-
-    const rcStitchComplete = new stepfunctions.Pass(this, 'RCStitchComplete');
-
-    const rcCheckStitchStatus = new stepfunctions.Choice(this, 'RCCheckStitchStatus')
-      .when(stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'COMPLETE'), rcStitchComplete)
-      .when(stepfunctions.Condition.or(
-        stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'ERROR'),
-        stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'CANCELED'),
-      ), rcStitchFailed)
-      .otherwise(rcWaitForStitch);
-
-    rcWaitForStitch.next(rcPollStitch).next(rcCheckStitchStatus);
-
-    // rcStartStitch enters the stitch poll loop
-    rcStartStitch.next(rcWaitForStitch);
-
-    // Upload to Mimir (reuse existing verticalReframeHandler upload action)
-    const rcUploadToMimir = new stepfunctionsTasks.LambdaInvoke(this, 'RCUploadToMimir', {
-      lambdaFunction: verticalReframeHandler,
-      payload: stepfunctions.TaskInput.fromObject({
-        'action': 'upload',
-        'itemId.$': '$$.Execution.Input.itemId',
-        'storyId.$': '$$.Execution.Input.storyId',
-        'title.$': '$$.Execution.Input.title',
-        'outputUri.$': '$.stitchPoll.Payload.outputUri',
-        'aspectRatio': '9:16',
-      }),
-      outputPath: '$.Payload',
-    });
-
-    // Wire stitch complete → upload
-    rcStitchComplete.next(rcUploadToMimir);
-
-    // Fallback: emit metric + invoke ReframeWithGraphics
-    const rcEmitFallbackMetric = new stepfunctionsTasks.CallAwsService(this, 'RCEmitFallbackMetric', {
-      service: 'cloudwatch',
-      action: 'putMetricData',
-      parameters: {
-        Namespace: 'FonnCustomActions',
-        MetricData: [{
-          MetricName: 'ReframeCustomFallbackCount',
-          Value: 1,
-          Unit: 'Count',
-          Dimensions: [{ Name: 'ItemId', 'Value.$': '$$.Execution.Input.itemId' }],
-        }],
-      },
-      iamResources: ['*'],
-      resultPath: stepfunctions.JsonPath.DISCARD,
-    });
-
-    const rcInvokeFallback = new stepfunctionsTasks.StepFunctionsStartExecution(this, 'RCInvokeFallback', {
-      stateMachine: reframeWithGraphicsStateMachine,
-      input: stepfunctions.TaskInput.fromObject({
-        'itemId.$': '$$.Execution.Input.itemId',
-        'storyId.$': '$$.Execution.Input.storyId',
-        'itemDetails.$': '$$.Execution.Input.itemDetails',
-        'baseFilename.$': '$$.Execution.Input.baseFilename',
-        'title.$': '$$.Execution.Input.title',
-        'description.$': '$$.Execution.Input.description',
-        'transcript.$': '$$.Execution.Input.transcript',
-        'lottieTemplates.$': '$$.Execution.Input.lottieTemplates',
-        'aspectRatios.$': '$$.Execution.Input.aspectRatios',
-        'userId.$': '$$.Execution.Input.userId',
-        'userEmail.$': '$$.Execution.Input.userEmail',
-        // ReframeWithGraphics reads $$.Execution.Input.userMetadata (ClassifyCategory)
-        // and $$.Execution.Input.userMetadata.burnCaptions (StartOverlayJob), so both
-        // must resolve or the child fails with States.Runtime, so an empty object is
-        // not enough. classify-category-handler treats absent title/summary/gfxTemplate
-        // as "no override" (same as the nulls mimir-handler sends for a blank form).
-        // shortcut: Reframe Custom has no metadata form (metadataEnabled: false), so
-        // there is nothing to pass through; pass $$.Execution.Input.userMetadata here
-        // if that action ever gets one.
-        'userMetadata': { burnCaptions: false },
-      }),
-      integrationPattern: stepfunctions.IntegrationPattern.RUN_JOB,
-      resultPath: '$.fallbackResult',
-    });
-
-    const rcFallbackChain = rcEmitFallbackMetric.next(rcInvokeFallback);
-
-    // A failure in these steps fails the run, one Fail state per step so the
-    // error name says which one. A Pass here ended the execution SUCCEEDED with
-    // nothing in Mimir. The cause carries the caught error name and cause, which
-    // the task's failure event already records in the execution history.
-    // JSONata, not States.Format: a caught error without Cause (or Error) would
-    // make States.Format raise States.Runtime instead of this error name.
-    const rcTerminalFail = (id: string, error: string, step: string) =>
-      stepfunctions.Fail.jsonata(this, id, {
-        error,
-        cause: `{% '${step} failed (' & ($states.input.error.Error ? $states.input.error.Error : 'unknown error') & ')' & ($states.input.error.Cause ? ': ' & $states.input.error.Cause : '') %}`,
-      });
-    const rcMimirDetailsFailed = rcTerminalFail('RCMimirDetailsFailed', 'ReframeCustom.MimirDetailsFailed', 'Get Mimir details');
-    const rcClassifyFailed = rcTerminalFail('RCClassifyFailed', 'ReframeCustom.ClassifyFailed', 'Classify category');
-    const rcUploadFailed = rcTerminalFail('RCUploadFailed', 'ReframeCustom.UploadFailed', 'Upload to Mimir');
-
-    // Wire catch blocks
-    // Parallel (CMAF+overlay) failure → fallback
-    const rcCmafFailed = new stepfunctions.Pass(this, 'RCCmafFailed', {
-      parameters: { 'fallbackReason': 'CMAF/overlay step failed', 'error.$': '$.error' },
-    });
-    rcCmafFailed.next(rcEmitFallbackMetric);
-
-    // EI failure → fallback
-    const rcEiFailed = new stepfunctions.Pass(this, 'RCEiFailed', {
-      parameters: { 'fallbackReason': 'EI feed operation failed', 'error.$': '$.error' },
-    });
-    rcEiFailed.next(rcEmitFallbackMetric);
-
-    rcParallelCmafAndOverlay.addCatch(rcCmafFailed, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcEiFeedManagement.addCatch(rcEiFailed, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcGetMimirDetails.addCatch(rcMimirDetailsFailed, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcClassifyCategory.addCatch(rcClassifyFailed, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcUploadToMimir.addCatch(rcUploadFailed, { errors: ['States.ALL'], resultPath: '$.error' });
-
-    // State machine definition
-    // The Rekognition poll loop is wired separately above:
-    //   rcWaitForRekognition → rcPollRekognition → rcCheckRekognitionStatus
-    //     (SUCCEEDED → rcPrepareScenes, FAILED → rcUseSingleScene, otherwise → rcWaitForRekognition)
-    // The main chain enters the poll loop via rcStartRekognition → rcWaitForRekognition
-    const reframeCustomDefinition = rcGetMimirDetails
-      .next(rcClassifyCategory)
-      .next(rcStartRekognition)
-      .next(rcWaitForRekognition);  // enters poll loop; exits to rcPrepareScenes or rcUseSingleScene
-
-    // After Rekognition, both paths converge at rcParallelCmafAndOverlay
-    // Wire rcPrepareScenes → rcExtractScenes → parallel
-    // Wire rcUseSingleScene → parallel (already has $.scenes)
-    rcPrepareScenes.next(rcExtractScenes);
-    rcExtractScenes.next(rcParallelCmafAndOverlay);
-    rcUseSingleScene.next(rcParallelCmafAndOverlay);
-
-    // After Parallel, merge CMAF and overlay results into a flat state
-    const rcMergeParallelResults = new stepfunctions.Pass(this, 'RCMergeParallelResults', {
-      parameters: {
-        'mimirDetails.$': '$[0].mimirDetails',
-        'sourceVideoUri.$': '$[0].sourceVideoUri',
-        'classification.$': '$[0].classification',
-        'rekognitionStart.$': '$[0].rekognitionStart',
-        'scenes.$': '$[0].scenes',
-        'cmafResult.$': '$[0].cmafResult.Payload',
-        'overlayResult.$': '$[1].overlayResult.Payload',
-      },
-    });
-
-    // Check if CMAF conversion succeeded before proceeding to EI
-    const rcCheckCmafStatus = new stepfunctions.Choice(this, 'RCCheckCmafStatus')
-      .when(stepfunctions.Condition.stringEquals('$.cmafResult.status', 'success'), rcEiFeedManagement)
-      .otherwise(rcCmafFailed);
-
-    rcEiFeedManagement
-      .next(rcAnalyseScenes)
-      .next(rcEncodeScenes);
-
-    // Collect scene output URIs from encode results into a flat array for the stitch step
-    // Each item in sceneEncodeResults has encodePoll.Payload.outputUri from the poll loop
-    const rcBuildStitchInput = new stepfunctions.Pass(this, 'RCBuildStitchInput', {
-      parameters: {
-        'mimirDetails.$': '$.mimirDetails',
-        'sourceVideoUri.$': '$.sourceVideoUri',
-        'classification.$': '$.classification',
-        'overlayResult.$': '$.overlayResult',
-        'eiResult.$': '$.eiResult',
-        'sceneEncodeResults.$': '$.sceneEncodeResults',
-        'sceneOutputUris.$': '$.sceneEncodeResults[*].encodePoll.Payload.outputUri',
-      },
-    });
-
-    rcEncodeScenes
-      .next(rcBuildStitchInput)
-      .next(rcStartStitch);  // enters stitch poll loop → rcStitchComplete → rcUploadToMimir
-
-    // Wire: Parallel → merge → check CMAF status → EI or fallback
-    rcParallelCmafAndOverlay
-      .next(rcMergeParallelResults)
-      .next(rcCheckCmafStatus);
+    // ReframeCustom state machine
+    // Definition: state-machines/reframe-custom*.asl.json (shared with the Terraform module).
 
     const reframeCustomStateMachine = new stepfunctions.StateMachine(this, 'ReframeCustomStateMachine', {
       stateMachineName: `${resourcePrefix}-reframe-custom`,
-      definitionBody: stepfunctions.DefinitionBody.fromChainable(reframeCustomDefinition),
-      timeout: cdk.Duration.minutes(120),
+      definitionBody: stateMachineDefinition('reframe-custom'),
+      definitionSubstitutions: {
+        ClassifyCategoryHandlerArn: classifyCategoryHandler.functionArn,
+        GraphicsOverlayHandlerArn: graphicsOverlayHandler.functionArn,
+        GraphicsTemplatePrefix: graphicsTemplatePrefix,
+        LottieTemplatesBucketName: lottieTemplatesBucket.bucketName,
+        MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
+        Partition: cdk.Aws.PARTITION,
+        ReframeCustomCmafHandlerArn: reframeCustomCmafHandler.functionArn,
+        ReframeCustomEiHandlerArn: reframeCustomEiHandler.functionArn,
+        ReframeCustomMediaConvertHandlerArn: reframeCustomMediaConvertHandler.functionArn,
+        ReframeCustomSceneAnalysisHandlerArn: reframeCustomSceneAnalysisHandler.functionArn,
+        ReframeCustomStitchHandlerArn: reframeCustomStitchHandler.functionArn,
+        ReframeCustomTileHandlerArn: reframeCustomTileHandler.functionArn,
+        ReframeWithGraphicsStateMachineArn: reframeWithGraphicsStateMachine.stateMachineArn,
+        ReframedVideoBucketName: outputBucket.bucketName,
+        VerticalReframeHandlerArn: verticalReframeHandler.functionArn,
+      },
       tracingEnabled: true,
       logs: {
         destination: new logs.LogGroup(this, 'ReframeCustomStateMachineLogs', {
@@ -3821,6 +1500,27 @@ export class InfrastructureStack extends cdk.Stack {
         level: stepfunctions.LogLevel.ALL,
       },
     });
+    // The definition is not a fromChainable graph, so grant what it calls. RCEmitFallbackMetric calls
+    // cloudwatch:putMetricData (CallAwsService); RCInvokeFallback starts the
+    // reframe-with-graphics state machine and waits for it (startExecution.sync),
+    // which needs the execution and the Step Functions managed EventBridge rule.
+    reframeCustomStateMachine.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['cloudwatch:putMetricData'],
+      resources: ['*'],
+    }));
+    reframeCustomStateMachine.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['states:DescribeExecution', 'states:StopExecution'],
+      resources: [this.formatArn({
+        service: 'states',
+        resource: 'execution',
+        arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+        resourceName: `${this.splitArn(reframeWithGraphicsStateMachine.stateMachineArn, cdk.ArnFormat.COLON_RESOURCE_NAME).resourceName}*`,
+      })],
+    }));
+    reframeCustomStateMachine.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['events:PutTargets', 'events:PutRule', 'events:DescribeRule'],
+      resources: [this.formatArn({ service: 'events', resource: 'rule', resourceName: 'StepFunctionsGetEventsForStepFunctionsExecutionRule' })],
+    }));
 
     // Grant state machine permissions
     reframeCustomCmafHandler.grantInvoke(reframeCustomStateMachine);

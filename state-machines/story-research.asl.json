@@ -1,6 +1,7 @@
 {
   "Comment": "Story Research pipeline — gathers story context, generates research items via Bedrock, writes back to Saga",
   "QueryLanguage": "JSONata",
+  "TimeoutSeconds": 900,
   "StartAt": "GatherStoryContext",
   "States": {
     "GatherStoryContext": {
@@ -8,11 +9,14 @@
       "Resource": "arn:aws:states:::lambda:invoke",
       "Arguments": {
         "FunctionName": "${StoryContextHandlerArn}",
-        "Payload": "{% $states.input %}"
+        "Payload": "{% $merge([$states.input, {'mimirApiKeySecretArn': '${MimirApiKeyArn}'}]) %}"
       },
       "Retry": [
         {
-          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
           "IntervalSeconds": 2,
           "MaxAttempts": 3,
           "BackoffRate": 2
@@ -25,16 +29,17 @@
       },
       "Catch": [
         {
-          "ErrorEquals": ["States.ALL"],
+          "ErrorEquals": [
+            "States.ALL"
+          ],
           "Next": "HandleFailure",
           "Assign": {
-            "errorMessage": "{% $states.error.Cause %}"
+            "errorMessage": "{% $states.errorOutput.Cause %}"
           }
         }
       ],
       "Next": "GenerateResearch"
     },
-
     "GenerateResearch": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
@@ -49,7 +54,10 @@
       "TimeoutSeconds": 300,
       "Retry": [
         {
-          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
           "IntervalSeconds": 5,
           "MaxAttempts": 2,
           "BackoffRate": 2
@@ -57,20 +65,20 @@
       ],
       "Catch": [
         {
-          "ErrorEquals": ["States.ALL"],
+          "ErrorEquals": [
+            "States.ALL"
+          ],
           "Next": "HandleFailure",
           "Assign": {
-            "errorMessage": "{% $states.error.Cause %}"
+            "errorMessage": "{% $states.errorOutput.Cause %}"
           }
         }
       ],
       "Next": "HandleSuccess"
     },
-
     "HandleSuccess": {
       "Type": "Succeed"
     },
-
     "HandleFailure": {
       "Type": "Fail",
       "Error": "StoryResearchError",

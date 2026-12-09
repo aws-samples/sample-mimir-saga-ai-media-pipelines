@@ -1,0 +1,415 @@
+{
+  "StartAt": "StoreVariablesSummarizer",
+  "States": {
+    "StoreVariablesSummarizer": {
+      "Type": "Pass",
+      "Parameters": {
+        "items.$": "$.items",
+        "actionData.$": "$.actionData",
+        "userId.$": "$.userId",
+        "userEmail.$": "$.userEmail",
+        "actionType.$": "$.actionType"
+      },
+      "Next": "ProcessItemsSummarizer"
+    },
+    "ProcessItemsSummarizer": {
+      "Type": "Map",
+      "End": true,
+      "ItemsPath": "$.items",
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "CheckItemTypeSummarizer",
+        "States": {
+          "CheckItemTypeSummarizer": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Or": [
+                  {
+                    "Variable": "$.itemType",
+                    "StringEquals": "video"
+                  },
+                  {
+                    "Variable": "$.itemType",
+                    "StringEquals": "audio"
+                  },
+                  {
+                    "Variable": "$.itemType",
+                    "StringEquals": "text"
+                  }
+                ],
+                "Next": "GetMimirDetailsSummarizer"
+              }
+            ],
+            "Default": "SkipItemSummarizer"
+          },
+          "SkipItemSummarizer": {
+            "Type": "Pass",
+            "Result": {
+              "status": "skipped",
+              "reason": "Item type not supported for summarization"
+            },
+            "End": true
+          },
+          "GetMimirDetailsSummarizer": {
+            "Next": "HasMimirTranscript",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirDetailsHandlerArn}",
+              "Payload": {
+                "id.$": "$.id",
+                "itemType.$": "$.itemType",
+                "metadata.$": "$.metadata"
+              }
+            }
+          },
+          "HasMimirTranscript": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.mimirDetails.timedTranscriptUrl",
+                "IsPresent": true,
+                "Next": "SummarizeContent"
+              },
+              {
+                "Or": [
+                  {
+                    "Variable": "$.itemType",
+                    "StringEquals": "video"
+                  },
+                  {
+                    "Variable": "$.itemType",
+                    "StringEquals": "audio"
+                  }
+                ],
+                "Next": "HasSourceUriForTranscript"
+              }
+            ],
+            "Default": "SummarizeContent"
+          },
+          "SummarizeContent": {
+            "Next": "UpdateMimirWithSummary",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "SummaryFailed"
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${SummarizerHandlerArn}",
+              "Payload": {
+                "itemDetails.$": "$"
+              }
+            }
+          },
+          "PublishTranscript": {
+            "Next": "SummarizeContent",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.transcribePublish",
+            "Resource": "${TranscribeHandlerArn}",
+            "Parameters": {
+              "action": "publish-transcript",
+              "itemId.$": "$.id"
+            }
+          },
+          "TranscribeCompleteChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.transcribeStatus.status",
+                "StringEquals": "IN_PROGRESS",
+                "Next": "WaitForTranscribe"
+              },
+              {
+                "Variable": "$.transcribeStatus.status",
+                "StringEquals": "COMPLETED",
+                "Next": "PublishTranscript"
+              }
+            ],
+            "Default": "SummarizeContent"
+          },
+          "PollTranscribeForSummary": {
+            "Next": "TranscribeCompleteChoice",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.transcribeStatus",
+            "Resource": "${TranscribeHandlerArn}",
+            "Parameters": {
+              "action": "poll-transcribe",
+              "itemId.$": "$.id",
+              "jobName.$": "$.transcribeJob.jobName"
+            }
+          },
+          "WaitForTranscribe": {
+            "Type": "Wait",
+            "Seconds": 20,
+            "Next": "PollTranscribeForSummary"
+          },
+          "StartTranscribeForSummary": {
+            "Next": "WaitForTranscribe",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.transcribeJob",
+            "Resource": "${TranscribeHandlerArn}",
+            "Parameters": {
+              "action": "start-transcribe",
+              "itemId.$": "$.id",
+              "s3Uri.$": "$.transcribeVideo.value"
+            }
+          },
+          "UseStagedVideoUri": {
+            "Type": "Pass",
+            "ResultPath": "$.transcribeVideo",
+            "Parameters": {
+              "value.$": "$.videoCheck.s3Uri"
+            },
+            "Next": "StartTranscribeForSummary"
+          },
+          "VideoStagedForTranscript": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.videoCheck.exists",
+                "BooleanEquals": true,
+                "Next": "UseStagedVideoUri"
+              }
+            ],
+            "Default": "DownloadVideoForTranscript"
+          },
+          "CheckVideoForTranscript": {
+            "Next": "VideoStagedForTranscript",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.videoCheck",
+            "Resource": "${TranscribeHandlerArn}",
+            "Parameters": {
+              "action": "check-video",
+              "itemId.$": "$.id"
+            }
+          },
+          "DownloadVideoForTranscript": {
+            "Next": "UseDownloadedVideoUri",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.videoStaging",
+            "Resource": "${VideoToS3HandlerArn}",
+            "Parameters": {
+              "proxyUrl.$": "$.proxyUrl",
+              "id.$": "$.id"
+            }
+          },
+          "UseDownloadedVideoUri": {
+            "Type": "Pass",
+            "ResultPath": "$.transcribeVideo",
+            "Parameters": {
+              "value.$": "$.videoStaging.s3Uri"
+            },
+            "Next": "StartTranscribeForSummary"
+          },
+          "UseSourceVideoUri": {
+            "Type": "Pass",
+            "ResultPath": "$.transcribeVideo",
+            "Parameters": {
+              "value.$": "$.transcribeSource.value"
+            },
+            "Next": "StartTranscribeForSummary"
+          },
+          "SourceAccessForTranscript": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.sourceAccess.accessible",
+                "BooleanEquals": true,
+                "Next": "UseSourceVideoUri"
+              }
+            ],
+            "Default": "CheckVideoForTranscript"
+          },
+          "CheckSourceAccessForTranscript": {
+            "Next": "SourceAccessForTranscript",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.sourceAccess",
+            "Resource": "${TranscribeHandlerArn}",
+            "Parameters": {
+              "action": "check-access",
+              "s3Uri.$": "$.transcribeSource.value"
+            }
+          },
+          "BuildSourceUriForTranscript": {
+            "Type": "Pass",
+            "ResultPath": "$.transcribeSource",
+            "Parameters": {
+              "value.$": "States.Format('s3://{}/{}', $.ingestSourceS3Bucket, $.ingestSourceFullPath)"
+            },
+            "Next": "CheckSourceAccessForTranscript"
+          },
+          "HasSourceUriForTranscript": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "And": [
+                  {
+                    "Variable": "$.ingestSourceS3Bucket",
+                    "IsPresent": true
+                  },
+                  {
+                    "Not": {
+                      "Variable": "$.ingestSourceS3Bucket",
+                      "StringEquals": ""
+                    }
+                  }
+                ],
+                "Next": "BuildSourceUriForTranscript"
+              }
+            ],
+            "Default": "CheckVideoForTranscript"
+          },
+          "UpdateMimirWithSummary": {
+            "End": true,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirUpdateHandlerArn}",
+              "Payload": {
+                "itemId.$": "$.id",
+                "summary.$": "$.summary"
+              }
+            }
+          },
+          "SummaryFailed": {
+            "Type": "Pass",
+            "Result": {
+              "status": "failed",
+              "reason": "Summarization failed"
+            },
+            "End": true
+          }
+        }
+      },
+      "MaxConcurrency": 3
+    }
+  },
+  "TimeoutSeconds": 900
+}

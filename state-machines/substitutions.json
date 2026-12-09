@@ -1,0 +1,422 @@
+{
+  "chapterize-content": {
+    "ChapterizeHandlerArn": {
+      "kind": "lambda",
+      "key": "chapterize-handler",
+      "attribute": "arn"
+    },
+    "MimirDetailsHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler-infra",
+      "attribute": "arn"
+    },
+    "MimirLoggingHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-logging-handler",
+      "attribute": "arn"
+    },
+    "Partition": {
+      "kind": "literal",
+      "key": "partition"
+    },
+    "TranscribeHandlerArn": {
+      "kind": "lambda",
+      "key": "transcribe-handler",
+      "attribute": "arn"
+    },
+    "VideoToS3HandlerArn": {
+      "kind": "lambda",
+      "key": "video-to-s3-handler",
+      "attribute": "arn"
+    }
+  },
+  "chapterize-content.no-transcribe-fallback": {
+    "ChapterizeHandlerArn": {
+      "kind": "lambda",
+      "key": "chapterize-handler",
+      "attribute": "arn"
+    },
+    "MimirDetailsHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler-infra",
+      "attribute": "arn"
+    },
+    "MimirLoggingHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-logging-handler",
+      "attribute": "arn"
+    },
+    "Partition": {
+      "kind": "literal",
+      "key": "partition"
+    }
+  },
+  "embed-video-content": {
+    "EmbeddingStoreHandlerArn": {
+      "kind": "lambda",
+      "key": "embedding-store-handler",
+      "attribute": "arn"
+    },
+    "EmbeddingTriggerHandlerArn": {
+      "kind": "lambda",
+      "key": "embedding-trigger-handler",
+      "attribute": "arn"
+    },
+    "MimirDetailsHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler-infra",
+      "attribute": "arn"
+    },
+    "MimirUpdateHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-update-handler-infra",
+      "attribute": "arn"
+    },
+    "Partition": {
+      "kind": "literal",
+      "key": "partition"
+    },
+    "StabilityAnalysisHandlerArn": {
+      "kind": "lambda",
+      "key": "stability-analysis-handler",
+      "attribute": "arn"
+    },
+    "VideoToS3HandlerArn": {
+      "kind": "lambda",
+      "key": "video-to-s3-handler",
+      "attribute": "arn"
+    }
+  },
+  "embed-video-content.embeddings-filter": {
+    "EmbeddingStoreHandlerArn": {
+      "kind": "lambda",
+      "key": "embedding-store-handler",
+      "attribute": "arn"
+    },
+    "EmbeddingTriggerHandlerArn": {
+      "kind": "lambda",
+      "key": "embedding-trigger-handler",
+      "attribute": "arn"
+    },
+    "MimirDetailsHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler-infra",
+      "attribute": "arn"
+    },
+    "MimirUpdateHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-update-handler-infra",
+      "attribute": "arn"
+    },
+    "Partition": {
+      "kind": "literal",
+      "key": "partition"
+    },
+    "StabilityAnalysisHandlerArn": {
+      "kind": "lambda",
+      "key": "stability-analysis-handler",
+      "attribute": "arn"
+    },
+    "VideoToS3HandlerArn": {
+      "kind": "lambda",
+      "key": "video-to-s3-handler",
+      "attribute": "arn"
+    }
+  },
+  "reframe-custom": {
+    "ClassifyCategoryHandlerArn": {
+      "kind": "lambda",
+      "key": "classify-category-handler",
+      "attribute": "arn"
+    },
+    "GraphicsOverlayHandlerArn": {
+      "kind": "lambda",
+      "key": "graphics-overlay-handler",
+      "attribute": "arn"
+    },
+    "GraphicsTemplatePrefix": {
+      "kind": "literal",
+      "key": "graphics_template_prefix"
+    },
+    "LottieTemplatesBucketName": {
+      "kind": "bucket",
+      "key": "lottie-templates",
+      "attribute": "name"
+    },
+    "MimirDetailsHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler-infra",
+      "attribute": "arn"
+    },
+    "Partition": {
+      "kind": "literal",
+      "key": "partition"
+    },
+    "ReframeCustomCmafHandlerArn": {
+      "kind": "lambda",
+      "key": "reframe-custom-cmaf-handler",
+      "attribute": "arn"
+    },
+    "ReframeCustomEiHandlerArn": {
+      "kind": "lambda",
+      "key": "reframe-custom-ei-handler",
+      "attribute": "arn"
+    },
+    "ReframeCustomMediaConvertHandlerArn": {
+      "kind": "lambda",
+      "key": "reframe-custom-mediaconvert-handler",
+      "attribute": "arn"
+    },
+    "ReframeCustomSceneAnalysisHandlerArn": {
+      "kind": "lambda",
+      "key": "reframe-custom-scene-analysis-handler",
+      "attribute": "arn"
+    },
+    "ReframeCustomStitchHandlerArn": {
+      "kind": "lambda",
+      "key": "reframe-custom-stitch-handler",
+      "attribute": "arn"
+    },
+    "ReframeCustomTileHandlerArn": {
+      "kind": "lambda",
+      "key": "reframe-custom-tile-handler",
+      "attribute": "arn"
+    },
+    "ReframeWithGraphicsStateMachineArn": {
+      "kind": "sfn",
+      "key": "reframe-with-graphics",
+      "attribute": "arn"
+    },
+    "ReframedVideoBucketName": {
+      "kind": "bucket",
+      "key": "reframed-videos",
+      "attribute": "name"
+    },
+    "VerticalReframeHandlerArn": {
+      "kind": "lambda",
+      "key": "vertical-reframe-handler",
+      "attribute": "arn"
+    }
+  },
+  "reframe-with-graphics": {
+    "ClassifyCategoryHandlerArn": {
+      "kind": "lambda",
+      "key": "classify-category-handler",
+      "attribute": "arn"
+    },
+    "GraphicsOverlayHandlerArn": {
+      "kind": "lambda",
+      "key": "graphics-overlay-handler",
+      "attribute": "arn"
+    },
+    "LottieTemplatesBucketName": {
+      "kind": "bucket",
+      "key": "lottie-templates",
+      "attribute": "name"
+    },
+    "MimirDetailsHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler-infra",
+      "attribute": "arn"
+    },
+    "Partition": {
+      "kind": "literal",
+      "key": "partition"
+    },
+    "ReframedVideoBucketName": {
+      "kind": "bucket",
+      "key": "reframed-videos",
+      "attribute": "name"
+    },
+    "VerticalReframeHandlerArn": {
+      "kind": "lambda",
+      "key": "vertical-reframe-handler",
+      "attribute": "arn"
+    }
+  },
+  "rough-cut-timeline": {
+    "ClassifyClipHandlerArn": {
+      "kind": "lambda",
+      "key": "classify-clip-handler",
+      "attribute": "arn"
+    },
+    "EmbeddingStoreHandlerArn": {
+      "kind": "lambda",
+      "key": "embedding-store-handler",
+      "attribute": "arn"
+    },
+    "EmbeddingTriggerHandlerArn": {
+      "kind": "lambda",
+      "key": "embedding-trigger-handler",
+      "attribute": "arn"
+    },
+    "InvokeRoughCutAgentArn": {
+      "kind": "lambda",
+      "key": "invoke-rough-cut-agent",
+      "attribute": "arn"
+    },
+    "MimirApiKeyArn": {
+      "kind": "secret",
+      "key": "mimir-api-key",
+      "attribute": "arn"
+    },
+    "MimirDetailsHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler-infra",
+      "attribute": "arn"
+    },
+    "StoryContextHandlerArn": {
+      "kind": "lambda",
+      "key": "story-context-handler",
+      "attribute": "arn"
+    },
+    "TranscribeHandlerArn": {
+      "kind": "lambda",
+      "key": "transcribe-handler",
+      "attribute": "arn"
+    },
+    "VideoToS3HandlerArn": {
+      "kind": "lambda",
+      "key": "video-to-s3-handler",
+      "attribute": "arn"
+    }
+  },
+  "saga-feeds-ingestion-state-machine": {
+    "InvokeXmlProcessorAgentLambdaArn": {
+      "kind": "lambda",
+      "key": "invoke-xml-processor-agent",
+      "attribute": "arn"
+    },
+    "MimirAssetHandlerLambdaArn": {
+      "kind": "lambda",
+      "key": "mimir-asset-handler",
+      "attribute": "arn"
+    },
+    "MimirDetailsHandlerLambdaArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler",
+      "attribute": "arn"
+    },
+    "MoveFileToProcessedLambdaArn": {
+      "kind": "lambda",
+      "key": "move-file-to-processed",
+      "attribute": "arn"
+    },
+    "ParseXmlFeedDataLambdaArn": {
+      "kind": "lambda",
+      "key": "parse-xml-feeddata",
+      "attribute": "arn"
+    },
+    "SagaFeedLambdaArn": {
+      "kind": "lambda",
+      "key": "saga-feed-handler",
+      "attribute": "arn"
+    },
+    "UpdateMimirTitleLambdaArn": {
+      "kind": "lambda",
+      "key": "update-mimir-title",
+      "attribute": "arn"
+    }
+  },
+  "saga-feeds-webhook": {
+    "ItemCreateWebhookHandlerArn": {
+      "kind": "lambda",
+      "key": "item-create-webhook",
+      "attribute": "arn"
+    },
+    "Partition": {
+      "kind": "literal",
+      "key": "partition"
+    },
+    "SagaFeedItemsTableName": {
+      "kind": "table",
+      "key": "saga-feed-items",
+      "attribute": "name"
+    }
+  },
+  "story-research": {
+    "MimirApiKeyArn": {
+      "kind": "secret",
+      "key": "mimir-api-key",
+      "attribute": "arn"
+    },
+    "StoryContextHandlerArn": {
+      "kind": "lambda",
+      "key": "story-context-handler",
+      "attribute": "arn"
+    },
+    "StoryResearchHandlerArn": {
+      "kind": "lambda",
+      "key": "story-research-handler",
+      "attribute": "arn"
+    }
+  },
+  "summarize-content": {
+    "MimirDetailsHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler-infra",
+      "attribute": "arn"
+    },
+    "MimirUpdateHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-update-handler-infra",
+      "attribute": "arn"
+    },
+    "Partition": {
+      "kind": "literal",
+      "key": "partition"
+    },
+    "SummarizerHandlerArn": {
+      "kind": "lambda",
+      "key": "summarizer-handler-infra",
+      "attribute": "arn"
+    },
+    "TranscribeHandlerArn": {
+      "kind": "lambda",
+      "key": "transcribe-handler",
+      "attribute": "arn"
+    },
+    "VideoToS3HandlerArn": {
+      "kind": "lambda",
+      "key": "video-to-s3-handler",
+      "attribute": "arn"
+    }
+  },
+  "summarize-content.no-transcribe-fallback": {
+    "MimirDetailsHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler-infra",
+      "attribute": "arn"
+    },
+    "MimirUpdateHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-update-handler-infra",
+      "attribute": "arn"
+    },
+    "Partition": {
+      "kind": "literal",
+      "key": "partition"
+    },
+    "SummarizerHandlerArn": {
+      "kind": "lambda",
+      "key": "summarizer-handler-infra",
+      "attribute": "arn"
+    }
+  },
+  "vertical-reframe": {
+    "MimirDetailsHandlerArn": {
+      "kind": "lambda",
+      "key": "mimir-details-handler-infra",
+      "attribute": "arn"
+    },
+    "Partition": {
+      "kind": "literal",
+      "key": "partition"
+    },
+    "VerticalReframeHandlerArn": {
+      "kind": "lambda",
+      "key": "vertical-reframe-handler",
+      "attribute": "arn"
+    }
+  }
+}
