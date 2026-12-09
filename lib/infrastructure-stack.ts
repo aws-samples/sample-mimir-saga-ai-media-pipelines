@@ -743,6 +743,10 @@ export class InfrastructureStack extends cdk.Stack {
         InvokeRoughCutAgentArn: invokeRoughCutAgent.functionArn,
         MimirApiKeyArn: mimirApiKeySecret.secretArn,
         MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
+        // WriteFailureNote passes these explicitly, as GatherStoryContext gets
+        // them, so the note does not depend on the Lambda's environment.
+        SagaApiKeySecretArn: sagaApiKeySecret.secretArn,
+        SagaApiUrlSecretArn: sagaApiUrlSecret.secretArn,
         StoryContextHandlerArn: storyContextHandler.functionArn,
         TranscribeHandlerArn: transcribeHandler.functionArn,
         VideoToS3HandlerArn: videoToS3Handler.functionArn,

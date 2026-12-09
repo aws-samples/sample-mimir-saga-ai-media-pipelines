@@ -265,6 +265,16 @@
       "key": "mimir-details-handler-infra",
       "attribute": "arn"
     },
+    "SagaApiKeySecretArn": {
+      "kind": "secret",
+      "key": "saga-api-key",
+      "attribute": "arn"
+    },
+    "SagaApiUrlSecretArn": {
+      "kind": "secret",
+      "key": "saga-api-url",
+      "attribute": "arn"
+    },
     "StoryContextHandlerArn": {
       "kind": "lambda",
       "key": "story-context-handler",

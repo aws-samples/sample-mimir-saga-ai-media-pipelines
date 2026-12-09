@@ -133,7 +133,7 @@ describe('writeFailureNote', () => {
     assert.deepEqual(r1, { written: false, reason: 'TypeError' });
     const r2 = await writeFailureNote(event({ sagaApiKeySecretArn: 'arn:missing' }), { getSecret, fetch: fakeSaga().fetch });
     assert.equal(r2.written, false);
-    assert.ok(warnings.every((w) => !w.includes('saga.example.com')));
+    for (const w of warnings) assert.doesNotMatch(w, /saga\.example\.com/);
   });
 
   for (const value of ['false', '0', 'off', 'NO']) {

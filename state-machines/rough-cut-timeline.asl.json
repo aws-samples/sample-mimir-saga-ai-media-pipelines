@@ -920,6 +920,8 @@
         "FunctionName": "${StoryContextHandlerArn}",
         "Payload": {
           "action": "roughCutFailureNote",
+          "sagaApiKeySecretArn": "${SagaApiKeySecretArn}",
+          "sagaApiUrlSecretArn": "${SagaApiUrlSecretArn}",
           "storyId": "{% $states.context.Execution.Input.storyId ? $states.context.Execution.Input.storyId : '' %}",
           "roughCutType": "{% $states.context.Execution.Input.roughCutType ? $states.context.Execution.Input.roughCutType : 'ai-vo' %}",
           "executionName": "{% $states.context.Execution.Name %}",

@@ -197,7 +197,6 @@ def _run_assembly(assembly):
          patch("rough_cut_agent._load_stability_cache", return_value=_stability()), \
          patch("rough_cut_agent.create_timeline", return_value=json.dumps({"id": "tl-1"})), \
          patch("rough_cut_agent.update_story_status"), \
-         patch("rough_cut_agent._post_story_note"), \
          patch("rough_cut_agent.send_task_success") as success, \
          patch("rough_cut_agent._save_artifact"):
         result = rca.run_timeline_assembly(

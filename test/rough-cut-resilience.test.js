@@ -155,6 +155,9 @@ describe('rough-cut state machine resilience (synth)', () => {
       'same Lambda (and so the same Saga access) as GatherStoryContext');
     const p = note.Arguments.Payload;
     assert.equal(p.action, 'roughCutFailureNote');
+    // The Saga secret ARNs ride in the payload, not only in the Lambda's env.
+    assert.ok(p.sagaApiKeySecretArn, 'payload carries the Saga key secret ARN');
+    assert.ok(p.sagaApiUrlSecretArn, 'payload carries the Saga URL secret ARN');
     assert.match(p.executionName, /\$states\.context\.Execution\.Name/);
     assert.match(p.storyId, /\$states\.context\.Execution\.Input\.storyId/);
     assert.match(p.error, /\$failureError/);
