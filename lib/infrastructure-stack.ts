@@ -660,7 +660,8 @@ export class InfrastructureStack extends cdk.Stack {
       runtime: lambda.Runtime.NODEJS_24_X,
       handler: 'index.handler',
       code: lambda.Code.fromAsset('lambda/story-context-handler'),
-      timeout: cdk.Duration.seconds(30),
+      // Enriches every asset on the story; 160+ assets ran past 30 s at 128 MB.
+      timeout: cdk.Duration.seconds(120),
       environment: {
         SAGA_API_KEY_SECRET_ARN: sagaApiKeySecret.secretArn,
         SAGA_API_URL_SECRET_ARN: sagaApiUrlSecret.secretArn,

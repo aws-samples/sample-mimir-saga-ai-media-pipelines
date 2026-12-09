@@ -306,7 +306,7 @@ locals {
       runtime           = "nodejs24.x"
       handler           = "index.handler"
       memory_size       = 128
-      timeout           = 30
+      timeout           = 120
       ephemeral_storage = 512
       architectures     = ["x86_64"]
       layers            = []
