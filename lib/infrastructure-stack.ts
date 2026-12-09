@@ -643,6 +643,10 @@ export class InfrastructureStack extends cdk.Stack {
       code: lambda.Code.fromAsset('lambda/invoke-rough-cut-agent'),
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,
+      environment: {
+        // Written by MSAI-AgentCoreStack.
+        ROUGH_CUT_RUNTIME_ARN_PARAMETER: '/fonn-custom-actions/agentcore/rough-cut-agent/runtime-arn',
+      },
     });
 
     // Grant invoke Lambda permissions

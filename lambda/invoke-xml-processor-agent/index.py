@@ -92,13 +92,13 @@ def get_agentcore_parameters() -> Dict[str, str]:
     try:
         # Get XML processor agent runtime ARN
         runtime_response = ssm.get_parameter(
-            Name='/agentcore/xml_processor_agent/runtime-arn'
+            Name=os.environ.get('XML_PROCESSOR_RUNTIME_ARN_PARAMETER') or '/agentcore/xml_processor_agent/runtime-arn'
         )
         runtime_arn = runtime_response['Parameter']['Value']
         
         # Get shared memory ID
         memory_response = ssm.get_parameter(
-            Name='/agentcore/shared/memory-id'
+            Name=os.environ.get('SHARED_MEMORY_ID_PARAMETER') or '/agentcore/shared/memory-id'
         )
         memory_id = memory_response['Parameter']['Value']
         

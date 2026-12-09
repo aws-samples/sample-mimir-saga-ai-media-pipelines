@@ -91,6 +91,10 @@ export class SagaFeedsStack extends cdk.Stack {
     });
 
     // AgentCore Lambda Functions
+    // AgentCore parameters written by MSAI-AgentCoreStack, read at runtime.
+    const xmlProcessorRuntimeArnParameter = '/agentcore/xml_processor_agent/runtime-arn';
+    const sharedMemoryIdParameter = '/agentcore/shared/memory-id';
+
     const getAgentcoreParametersLambda = new lambda.Function(this, 'GetAgentcoreParametersLambda', {
       functionName: `${resourcePrefix}-get-agentcore-parameters`,
       runtime: lambda.Runtime.NODEJS_24_X,
@@ -98,7 +102,9 @@ export class SagaFeedsStack extends cdk.Stack {
       code: lambda.Code.fromAsset('lambda/get-agentcore-parameters'),
       timeout: cdk.Duration.seconds(30),
       environment: {
-        LOG_LEVEL: 'INFO'
+        LOG_LEVEL: 'INFO',
+        XML_PROCESSOR_RUNTIME_ARN_PARAMETER: xmlProcessorRuntimeArnParameter,
+        SHARED_MEMORY_ID_PARAMETER: sharedMemoryIdParameter,
       }
     });
 
@@ -109,7 +115,9 @@ export class SagaFeedsStack extends cdk.Stack {
       code: lambda.Code.fromAsset('lambda/invoke-xml-processor-agent'),
       timeout: cdk.Duration.minutes(2),
       environment: {
-        LOG_LEVEL: 'INFO'
+        LOG_LEVEL: 'INFO',
+        XML_PROCESSOR_RUNTIME_ARN_PARAMETER: xmlProcessorRuntimeArnParameter,
+        SHARED_MEMORY_ID_PARAMETER: sharedMemoryIdParameter,
       }
     });
 
@@ -189,8 +197,8 @@ export class SagaFeedsStack extends cdk.Stack {
       effect: iam.Effect.ALLOW,
       actions: ['ssm:GetParameter'],
       resources: [
-        `arn:aws:ssm:${this.region}:${this.account}:parameter/agentcore/shared/memory-id`,
-        `arn:aws:ssm:${this.region}:${this.account}:parameter/agentcore/xml_processor_agent/runtime-arn`
+        `arn:aws:ssm:${this.region}:${this.account}:parameter${sharedMemoryIdParameter}`,
+        `arn:aws:ssm:${this.region}:${this.account}:parameter${xmlProcessorRuntimeArnParameter}`
       ]
     }));
 
