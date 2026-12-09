@@ -189,7 +189,7 @@ CLI step.
 - `scripts/tf-parity.js` compares the synthesized CDK templates with a
   Terraform plan or state (`terraform show -json`): Lambda settings, IAM actions
   per role, SSM names, state machine definitions, buckets, tables, secrets, API
-  methods and AgentCore runtimes, matched by name. Known differences are listed
+  methods, AgentCore runtimes and the MCP gateway target name, matched by name. Known differences are listed
   with reasons in `tests/parity-allowlist.json`:
 
   ```bash
@@ -204,3 +204,87 @@ CLI step.
   A plan leaves values that depend on new resources unknown (some IAM policies
   and API paths); those are reported as unknown. Run it against state after an
   apply for full coverage.
+
+## Tested
+
+A side-by-side copy (its own `name_prefix` and `ssm_prefix`,
+`manage_account_settings = false`, `register_mimir_integrations = false`) was
+applied with the standalone example in an account that also runs the CDK
+deployment, from images and zips built by the artifacts module's CodeBuild
+batch.
+
+Parity (`scripts/tf-parity.js` against the CDK synth, with
+`tests/parity-allowlist.json`):
+
+| Compared against | Mismatches | Allowed | Unknown |
+|---|---:|---:|---:|
+| Plan (487 resources to add) | 0 | 9 | 106 |
+| Applied state (478 managed resources) | 0 | 9 | 0 |
+
+From state: Lambda 38/38, IAM roles 58/56, SSM parameters 36/33, state machines
+10/10, buckets 8/8, S3 Vectors 2/2, DynamoDB 1/1, secrets 7/7, APIs 2/2,
+AgentCore runtimes 3/3. A follow-up plan after the apply reported no changes.
+
+Smoke runs, each started with the input of the newest successful run of the
+same state machine on the CDK deployment:
+
+| Action | Terraform copy | CDK |
+|---|---|---|
+| Summarize | SUCCEEDED, 36 s, same output keys | SUCCEEDED, 36 s |
+| Chapterize | SUCCEEDED, 35 s | SUCCEEDED, 34 s |
+| Reframe 9:16 | SUCCEEDED, 34 s | SUCCEEDED, 35 s |
+| Reframe + Graphics (3 ratios, public `graphics-overlay-*` templates) | SUCCEEDED, 313 s | SUCCEEDED, 296 s |
+| Story Research | SUCCEEDED, 19 s | SUCCEEDED, 19 s |
+| Embed video content | SUCCEEDED, 75 s | SUCCEEDED, 48 s |
+| Rough cut: VO, VOSOT, AI VO, Package (`scripts/rough-cut-smoke.js check`) | 4/4 pass (second round; see the cold-index gap below) | 4/4 pass |
+| MCP gateway `tools/list` (Cognito client credentials) | HTTP 200, 15 tools, same names after the target prefix | 15 tools |
+
+The smoke ran before the gateway target took the CDK name
+(`mcp_gateway_target_name`, default `MimirSagaMcpServer`); tool names are now
+identical, prefix included.
+
+Not run against the Terraform copy: Reframe custom, Saga feed ingestion, and
+Mimir registration (off for a side-by-side copy).
+
+## Known gaps and differences from CDK
+
+- **Allowed parity differences** (the 9 "allowed" rows above, explained in
+  `tests/parity-allowlist.json`):
+  - CDK's `WebhookStepFunctionsRole`, which no state machine uses; Terraform
+    does not create it.
+  - The artifacts bucket and the artifacts CodeBuild role: Terraform builds in
+    its own artifacts module, CDK uses the bootstrap bucket and per-agent
+    CodeBuild projects.
+  - Three account-wide resources (Bedrock invocation logging role and bucket,
+    API Gateway CloudWatch role), created only with
+    `manage_account_settings = true`.
+  - Three per-agent `/agentcore/<agent>/codebuild-project-name` SSM
+    parameters; nothing reads them and there is no per-agent project.
+  - The EventBridge role of the feed ingestion rule has a different name (an
+    alias, not counted). ECR repository names differ and are not compared.
+- **MediaConvert `Default` queue feeds.** Vertical Reframe (Smart Cropping)
+  needs `MaximumConcurrentFeeds` on the us-west-2 `Default` queue. The AWS
+  provider has no attribute for it, so it stays a one-time step, as in
+  `deploy.sh`:
+
+  ```bash
+  EP=$(aws mediaconvert describe-endpoints --region us-west-2 --query 'Endpoints[0].Url' --output text)
+  aws mediaconvert update-queue --region us-west-2 --endpoint-url "$EP" --name Default --maximum-concurrent-feeds 2
+  ```
+
+- **Agent trace delivery needs X-Ray Transaction Search.** Delivering AgentCore
+  traces to X-Ray works only when the account's trace segment destination is
+  CloudWatch Logs (Transaction Search). `enable_agent_trace_delivery` defaults
+  to `manage_account_settings`; set it to `false` when another owner keeps the
+  destination at `XRay`. The CDK custom resource ignores the same error.
+- **Rough cut on a cold vector index (app issue, CDK too).**
+  `GatherStoryContext` decides whether the story has embeddings before
+  `EnsureEmbeddings` embeds its clips, so the agent skips the vector search for
+  clips embedded during that run. A story's first rough cut on a fresh index
+  can fail with `RoughCutNoVideo` or come out short; the next run is fine. Not
+  a Terraform difference, and not fixed here.
+- **Reframe custom is not smoked** on a Terraform deployment yet.
+- **Mimir registration was off** for the side-by-side copy
+  (`register_mimir_integrations = false`), so the registration path has
+  `terraform test` coverage only. Turn it on only for the deployment that
+  should own the custom actions and webhooks.
