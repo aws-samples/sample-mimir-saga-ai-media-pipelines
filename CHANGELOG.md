@@ -56,6 +56,15 @@ upgrade to that version; a version without it needs only a redeploy. The
   since Saga drops that field.
   ([#77](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/77))
 
+### Security
+
+- The FFmpeg static build is pinned to 7.0.2 and checked against a SHA-256
+  before use, in `deploy.sh` (CDK), `scripts/build-artifacts.sh` (Terraform)
+  and the graphics-overlay image. Before, each build took whatever the
+  upstream "latest release" URL served, with no checksum on the CDK path.
+  `scripts/fetch-ffmpeg.sh` holds the pin; `FFMPEG_VERSION`, `FFMPEG_SHA256`,
+  `FFMPEG_URL` and `FFMPEG_TARBALL` override it.
+
 ## [1.1.3] - 2026-12-09
 
 A patch release that makes rough cuts more reliable

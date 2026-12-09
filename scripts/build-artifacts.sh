@@ -24,11 +24,10 @@
 # file order, so an unchanged source gives the same hash.
 #
 # Environment:
-#   FFMPEG_URL       FFmpeg static build (default: johnvansickle.com amd64 release,
-#                    the build deploy.sh uses).
-#   FFMPEG_TARBALL   use this local .tar.xz instead of downloading.
-#   FFMPEG_SHA256    expected SHA-256 of the tarball. When unset the tarball is
-#                    checked against the .md5 file published next to FFMPEG_URL.
+#   FFMPEG_VERSION, FFMPEG_SHA256, FFMPEG_URL, FFMPEG_TARBALL
+#                    passed to scripts/fetch-ffmpeg.sh, which downloads the
+#                    pinned FFmpeg static build (the one deploy.sh uses) and
+#                    verifies its SHA-256. See that script for the defaults.
 #   SKIP_FFMPEG=1    do not build the FFmpeg layer (local testing only).
 set -euo pipefail
 
@@ -44,7 +43,6 @@ if ! [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FFMPEG_URL="${FFMPEG_URL:-https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz}"
 
 # <lambda-key> <source dir under lambda/> <runtime family>
 LAMBDAS="
@@ -89,7 +87,6 @@ webhook-authorizer                    webhook-authorizer                    node
 # Python runtime of the Python Lambdas (lib/saga-feeds-stack.ts).
 PYTHON_VERSION="3.14"
 
-sha256_hex() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 sha256_b64() { openssl dgst -sha256 -binary "$1" | openssl base64 -A; }
 
 mkdir -p "$OUT"
@@ -155,33 +152,8 @@ if [ "${SKIP_FFMPEG:-}" != "1" ]; then
   layer="$WORK/layer-ffmpeg"
   stage_source "$ROOT/layers/ffmpeg" "$layer"
   rm -rf "$layer/bin"
-  mkdir -p "$layer/bin"
-  tarball="${FFMPEG_TARBALL:-}"
-  if [ -z "$tarball" ]; then
-    tarball="$WORK/ffmpeg.tar.xz"
-    curl -fsSL --retry 3 -o "$tarball" "$FFMPEG_URL"
-    if [ -z "${FFMPEG_SHA256:-}" ]; then
-      expected_md5="$(curl -fsSL --retry 3 "$FFMPEG_URL.md5" | awk '{print $1}')"
-      actual_md5="$(md5sum "$tarball" | cut -d' ' -f1)"
-      if [ -z "$expected_md5" ] || [ "$expected_md5" != "$actual_md5" ]; then
-        echo "error: FFmpeg tarball MD5 $actual_md5 does not match published $expected_md5" >&2
-        exit 1
-      fi
-    fi
-  fi
-  if [ -n "${FFMPEG_SHA256:-}" ] && [ "$(sha256_hex "$tarball")" != "$FFMPEG_SHA256" ]; then
-    echo "error: FFmpeg tarball SHA-256 does not match FFMPEG_SHA256" >&2
-    exit 1
-  fi
-  mkdir -p "$WORK/ffmpeg-x"
-  tar -xJf "$tarball" -C "$WORK/ffmpeg-x"
-  for bin in ffmpeg ffprobe; do
-    found="$(find "$WORK/ffmpeg-x" -type f -name "$bin" | head -n 1)"
-    [ -n "$found" ] || { echo "error: $bin not in FFmpeg tarball" >&2; exit 1; }
-    install -m 0755 "$found" "$layer/bin/$bin"
-    # Same guard as lib/infrastructure-stack.ts: never publish an empty layer.
-    [ "$(wc -c < "$layer/bin/$bin")" -gt 1000000 ] || { echo "error: $bin is too small" >&2; exit 1; }
-  done
+  # Pinned version + SHA-256, shared with deploy.sh.
+  "$ROOT/scripts/fetch-ffmpeg.sh" "$layer/bin"
   zip_dir "$layer" "$OUT/layers/ffmpeg-layer.zip"
   LAYER_ZIP[ffmpeg-layer]="$OUT/layers/ffmpeg-layer.zip"
   echo "layer ffmpeg-layer"

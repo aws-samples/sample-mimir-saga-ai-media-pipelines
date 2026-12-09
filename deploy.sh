@@ -42,14 +42,8 @@ fi
 # Download FFmpeg static binaries for Lambda layer (if not already present)
 echo "🎬 Checking FFmpeg Lambda layer..."
 if [ ! -f "layers/ffmpeg/bin/ffmpeg" ] || [ ! -f "layers/ffmpeg/bin/ffprobe" ]; then
-  echo "  Downloading FFmpeg static build (~150MB)..."
-  mkdir -p layers/ffmpeg/bin
-  wget -q https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz -O /tmp/ffmpeg-static.tar.xz
-  tar -xf /tmp/ffmpeg-static.tar.xz -C /tmp
-  cp /tmp/ffmpeg-*-amd64-static/ffmpeg layers/ffmpeg/bin/ffmpeg
-  cp /tmp/ffmpeg-*-amd64-static/ffprobe layers/ffmpeg/bin/ffprobe
-  chmod +x layers/ffmpeg/bin/ffmpeg layers/ffmpeg/bin/ffprobe
-  rm -rf /tmp/ffmpeg-*-amd64-static /tmp/ffmpeg-static.tar.xz
+  echo "  Downloading the pinned FFmpeg static build (~40 MB, SHA-256 verified)..."
+  ./scripts/fetch-ffmpeg.sh layers/ffmpeg/bin
   echo "  ✅ FFmpeg layer ready"
 else
   echo "  ✅ FFmpeg layer already present"

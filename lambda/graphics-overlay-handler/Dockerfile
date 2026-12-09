@@ -31,12 +31,18 @@ RUN dnf install -y \
     alsa-lib \
     && dnf clean all
 
-# Install a static FFmpeg build
-RUN wget -q https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
-    && tar -xf ffmpeg-release-amd64-static.tar.xz \
+# Install the pinned static FFmpeg build (same version and SHA-256 as
+# scripts/fetch-ffmpeg.sh; test/ffmpeg-pin.test.js keeps them in sync).
+ARG FFMPEG_VERSION=7.0.2
+ARG FFMPEG_SHA256=abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67
+RUN ( wget -q -O ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/old-releases/ffmpeg-${FFMPEG_VERSION}-amd64-static.tar.xz \
+      && echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c - ) \
+    || ( wget -q -O ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
+      && echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c - ) \
+    && tar -xf ffmpeg.tar.xz \
     && mv ffmpeg-*-amd64-static/ffmpeg /usr/local/bin/ffmpeg \
     && mv ffmpeg-*-amd64-static/ffprobe /usr/local/bin/ffprobe \
-    && rm -rf ffmpeg-*-amd64-static* \
+    && rm -rf ffmpeg-*-amd64-static* ffmpeg.tar.xz \
     && chmod +x /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
 
 # Install Node.js dependencies for Lottie rendering, at the versions pinned
