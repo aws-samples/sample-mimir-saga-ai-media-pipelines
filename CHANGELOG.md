@@ -14,6 +14,41 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-09
+
+A patch release that makes rough cuts more reliable
+([#76](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/76)).
+A rough cut with no usable video fails with `RoughCutNoVideo` instead of
+producing a voice-over-only timeline. Every VOSOT gets a soundbite, and
+soundbites are capped so a VOSOT or Package keeps to its target length.
+Talking clips no longer play under the voice-over. The rough-cut and
+story-research state machines now stop after 60 and 15 minutes, and the run
+output describes the timeline that was built. A post-deploy smoke check,
+`scripts/rough-cut-smoke.js`, grades the four rough-cut actions on a test
+stack.
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.2 and v1.1.3. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no).
+- **No new or changed parameters,** and nothing to do in Mimir or Saga. The
+  deploy sets `TimeoutSeconds` on the rough-cut (3600) and story-research
+  (900) state machines. The rough-cut agent's failure note is on by default;
+  set `ROUGH_CUT_FAILURE_NOTE=false` on the agent to turn it off.
+- To run the smoke check, copy `scripts/rough-cut-smoke.fixtures.example.json`
+  to `scripts/rough-cut-smoke.fixtures.json` (git-ignored) and name
+  reference executions from your own test stack.
+
+### Known issues
+
+- A Generate Package cut can come out short (under the 67.5 s floor for
+  the 90 s target) or leave a gap in V1 when the story does not have enough
+  B-roll to fill the cut. Short cuts are not padded.
+  ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78))
+- Saga does not return or show the `roughCutStatus` field, so producers do
+  not see the rough-cut note yet.
+
 ### Added
 
 - On failure, the rough-cut agent writes a short note to the story's
@@ -512,7 +547,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.0.0...v1.1.0
