@@ -1836,6 +1836,9 @@ export class InfrastructureStack extends cdk.Stack {
               // invoke-rough-cut-agent adds generatedTranscriptS3Uri to each asset.
               "storyContext": "{% $storyContext %}",
               "transcribeResults": "{% $exists($transcribeResults) ? $transcribeResults : [] %}",
+              // invoke-rough-cut-agent sets hasEmbeddings on the clips embedded
+              // in this run: $storyContext still has the value from before it.
+              "embeddingResults": "{% $exists($embeddingResults) ? $embeddingResults : [] %}",
               "storyId": "{% $storyId %}",
               "story": "{% $story %}",
               "triggeredByUserId": "{% $triggeredByUserId %}",
