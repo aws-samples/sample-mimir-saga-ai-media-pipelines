@@ -14,7 +14,7 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
-## [1.2.0] - TBD
+## [1.2.0] - 2026-12-09
 
 A minor release that adds Terraform as a second, optional way to deploy the
 sample, next to the CDK app and built from the same sources
