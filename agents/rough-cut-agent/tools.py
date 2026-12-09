@@ -842,23 +842,31 @@ def create_timeline(
 # ---------------------------------------------------------------------------
 
 @tool
-def update_story_status(story_id: str, timeline_item_id: str) -> str:
-    """Update a Saga story with a reference to the generated timeline item.
+def update_story_status(story_id: str, timeline_item_id: str = "", status_note: str = "") -> str:
+    """Update a Saga story with a reference to the generated timeline item,
+    or with a short rough-cut status note.
 
     Patches the story metadata on the Saga API to indicate the rough cut
-    timeline is available.
+    timeline is available. A ``status_note`` goes in ``roughCutStatus``; a
+    call with only a note leaves ``timelineItemId`` untouched, so a failed
+    rerun does not clear the link to an earlier cut.
 
     Args:
         story_id: The Saga story ID to update.
         timeline_item_id: The Mimir item ID of the generated timeline.
+        status_note: Short producer-facing text, e.g. "Rough cut failed ...".
     """
     saga_url = _get_saga_api_url()
     url = f"{saga_url}/stories/{story_id}"
-    logger.info(f"Updating story {story_id} with timeline {timeline_item_id}")
+    logger.info(f"Updating story {story_id}"
+                + (f" with timeline {timeline_item_id}" if timeline_item_id else "")
+                + (" with a rough-cut status note" if status_note else ""))
 
-    payload = {
-        "timelineItemId": timeline_item_id,
-    }
+    payload = {}
+    if timeline_item_id:
+        payload["timelineItemId"] = timeline_item_id
+    if status_note:
+        payload["roughCutStatus"] = status_note
 
     headers = _saga_auth_headers()
     headers["Content-Type"] = "application/json"
