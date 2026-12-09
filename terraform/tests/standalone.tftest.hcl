@@ -132,6 +132,24 @@ run "pipeline_from_a_manifest" {
   }
 }
 
+run "artifacts_bucket_name_fits_with_a_32_character_prefix" {
+  command = plan
+
+  module {
+    source = "./modules/artifacts"
+  }
+
+  variables {
+    name_prefix    = "mimirsaga-media-prof-1234-us-e-1"
+    source_version = "v0.0.0-test"
+  }
+
+  assert {
+    condition     = length(aws_s3_bucket.artifacts.bucket) <= 63 && startswith(aws_s3_bucket.artifacts.bucket, "mimirsaga-media-prof-1234-us-e-1-artifacts-")
+    error_message = "The artifact bucket name must be shortened to 63 characters, keeping its start."
+  }
+}
+
 run "rejects_a_bad_prefix" {
   command = plan
 

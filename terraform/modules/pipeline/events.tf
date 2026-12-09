@@ -17,7 +17,7 @@ resource "aws_cloudwatch_event_rule" "this" {
     }
   }
 
-  name          = "${var.name_prefix}-${each.key}"
+  name          = (length("${var.name_prefix}-${each.key}") <= 64 ? "${var.name_prefix}-${each.key}" : "${substr("${var.name_prefix}-${each.key}", 0, 55)}-${substr(sha1("${var.name_prefix}-${each.key}"), 0, 8)}")
   event_pattern = jsonencode(each.value.pattern)
   state         = "ENABLED"
   tags          = local.tags

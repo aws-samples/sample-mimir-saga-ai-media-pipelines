@@ -8,7 +8,7 @@
 
 locals {
   account_settings_count = var.manage_account_settings ? 1 : 0
-  bedrock_logs_bucket    = "${var.name_prefix}-bedrock-logs-${local.account_id}-${local.region}"
+  bedrock_logs_bucket    = (length(local.bedrock_logs_full_name) <= 63 ? local.bedrock_logs_full_name : "${substr(local.bedrock_logs_full_name, 0, 54)}-${substr(sha1(local.bedrock_logs_full_name), 0, 8)}")
 }
 
 # -----------------------------------------------------------------------------
@@ -55,6 +55,14 @@ resource "aws_s3_bucket" "bedrock_logs" {
   bucket        = local.bedrock_logs_bucket
   force_destroy = var.force_destroy
   tags          = local.tags
+}
+
+resource "aws_s3_bucket_logging" "bedrock_logs" {
+  count = var.log_bucket_id == null ? 0 : local.account_settings_count
+
+  bucket        = aws_s3_bucket.bedrock_logs[0].id
+  target_bucket = var.log_bucket_id
+  target_prefix = "${var.log_prefix}bedrock-logs/"
 }
 
 resource "aws_s3_bucket_ownership_controls" "bedrock_logs" {

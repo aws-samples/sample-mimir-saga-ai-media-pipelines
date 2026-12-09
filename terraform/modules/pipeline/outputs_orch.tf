@@ -18,7 +18,7 @@ locals {
     "saga-feeds-ingestion-state-machine",
   ]
 
-  state_machine_names = { for k in local.state_machine_keys : k => "${var.name_prefix}-${k}" }
+  state_machine_names = { for k in local.state_machine_keys : k => (length("${var.name_prefix}-${k}") <= 80 ? "${var.name_prefix}-${k}" : "${substr("${var.name_prefix}-${k}", 0, 71)}-${substr(sha1("${var.name_prefix}-${k}"), 0, 8)}") }
 
   state_machine_arns = {
     for k, n in local.state_machine_names :

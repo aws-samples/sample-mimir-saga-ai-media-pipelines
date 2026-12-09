@@ -66,11 +66,24 @@ descriptions and validation):
 | `register_mimir_integrations`, `mimir_action_suffix` | Mimir custom actions and webhooks |
 | `enable_mcp_gateway`, `mcp_gateway_target_name`, `alarm_sns_topic_arn`, `force_destroy` | MCP gateway (the target name prefixes every tool name; the default matches CDK), optional failed-execution alarms, teardown |
 | `summary_field_name`, `graphics_template_prefix`, `embeddings_filter_*`, `visibility_group_map` | the same options as the CDK context keys |
+| `lambda_insights_layer_arn` | optional CloudWatch Lambda Insights layer for every zip-packaged app Lambda of the layer's architecture, plus `CloudWatchLambdaInsightsExecutionRolePolicy` on its role (the container-image Lambda is skipped) |
+| `log_bucket_id`, `log_prefix` | optional S3 server access logging for every pipeline bucket, under `<log_prefix><bucket key>/` (S3 Vectors buckets have no access logging) |
 
 Outputs include `api_urls`, `lambda_function_names`, `lambda_function_arns`,
 `bucket_names`, `table_names`, `secret_arns`, `ssm_parameter_names`,
 `state_machine_arns`, `agent_runtime_arns`, the MCP gateway URL and Cognito
 client id, and `mimir_registration_result`.
+
+## Name length
+
+`name_prefix` takes up to 32 characters in both modules and the example. A
+physical name that would go over its AWS limit (Lambda and IAM role 64, S3
+bucket 63, state machine 80, AgentCore runtime and memory 48, log delivery
+60, Cognito domain 63) keeps its first characters and ends in 8 hex
+characters of the full name's SHA-1, so it stays unique and the same on every
+plan (`modules/pipeline/names.tf`). With a prefix of 10 characters or fewer
+nothing is shortened: names are the CDK names with `msai` replaced, which is
+what `scripts/tf-parity.js` matches on.
 
 ## Using the modules from your own root module
 

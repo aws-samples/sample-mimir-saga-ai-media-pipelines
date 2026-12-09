@@ -18,7 +18,7 @@ data "aws_iam_policy_document" "assume" {
 resource "aws_iam_role" "lambda" {
   for_each = local.lambda_definitions
 
-  name               = "${var.name_prefix}-${each.key}"
+  name               = local.lambda_function_names[each.key]
   assume_role_policy = data.aws_iam_policy_document.assume["lambda.amazonaws.com"].json
   tags               = local.tags
 }
@@ -30,6 +30,13 @@ resource "aws_iam_role_policy_attachment" "lambda" {
 
   role       = aws_iam_role.lambda[each.value.role].name
   policy_arn = each.value.arn
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_insights" {
+  for_each = toset(local.lambda_insights_keys)
+
+  role       = aws_iam_role.lambda[each.key].name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/CloudWatchLambdaInsightsExecutionRolePolicy"
 }
 
 resource "aws_iam_role_policy" "lambda" {
@@ -67,7 +74,7 @@ locals {
 resource "aws_iam_role" "service" {
   for_each = local.service_roles
 
-  name               = "${var.name_prefix}-${each.key}"
+  name               = local.service_role_names[each.key]
   assume_role_policy = data.aws_iam_policy_document.assume[each.value.service].json
   tags               = local.tags
 }

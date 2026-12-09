@@ -8,7 +8,9 @@ locals {
   region     = data.aws_region.current.region
   partition  = data.aws_partition.current.partition
 
-  bucket_name  = "${var.name_prefix}-artifacts-${local.account_id}-${local.region}"
+  bucket_full = "${var.name_prefix}-artifacts-${local.account_id}-${local.region}"
+  # S3 bucket names are capped at 63 characters; a long prefix gets a stable hash.
+  bucket_name  = length(local.bucket_full) <= 63 ? local.bucket_full : "${substr(local.bucket_full, 0, 54)}-${substr(sha1(local.bucket_full), 0, 8)}"
   project_name = "${var.name_prefix}-artifacts"
 
   job_script = file("${path.module}/codebuild-job.sh")

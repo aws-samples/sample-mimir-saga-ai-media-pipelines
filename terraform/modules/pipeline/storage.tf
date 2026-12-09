@@ -6,9 +6,18 @@
 resource "aws_s3_bucket" "this" {
   for_each = local.bucket_definitions
 
-  bucket        = "${var.name_prefix}-${each.key}-${local.account_id}-${local.region}"
+  bucket        = local.bucket_physical_names[each.key]
   force_destroy = each.value.auto_delete_objects || var.force_destroy
   tags          = local.tags
+}
+
+# Optional S3 server access logging (var.log_bucket_id), one prefix per bucket.
+resource "aws_s3_bucket_logging" "this" {
+  for_each = var.log_bucket_id == null ? {} : local.bucket_definitions
+
+  bucket        = aws_s3_bucket.this[each.key].id
+  target_bucket = var.log_bucket_id
+  target_prefix = "${var.log_prefix}${each.key}/"
 }
 
 resource "aws_s3_bucket_versioning" "this" {

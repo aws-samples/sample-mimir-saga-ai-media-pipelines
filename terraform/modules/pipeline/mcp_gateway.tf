@@ -9,7 +9,7 @@
 
 locals {
   mcp_gateway_count     = var.enable_mcp_gateway ? 1 : 0
-  cognito_domain_prefix = coalesce(var.cognito_domain_prefix, "${var.name_prefix}-mcp-gateway-${local.account_id}")
+  cognito_domain_prefix = coalesce(var.cognito_domain_prefix, (length(local.cognito_domain_full) <= 63 ? local.cognito_domain_full : "${substr(local.cognito_domain_full, 0, 54)}-${substr(sha1(local.cognito_domain_full), 0, 8)}"))
   mcp_gateway_scope     = "mcp-gateway/invoke"
 
   mcp_server_runtime_arn = aws_bedrockagentcore_agent_runtime.this["mimir-mcp-server"].agent_runtime_arn

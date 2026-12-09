@@ -5,13 +5,13 @@ variable "region" {
 }
 
 variable "name_prefix" {
-  description = "Prefix for every physical resource name (the CDK app uses \"msai\"). Use a different prefix to run a second copy in the same account."
+  description = "Prefix for every physical resource name (the CDK app uses \"msai\"). Use a different prefix to run a second copy in the same account. Up to 32 characters; names that would exceed an AWS limit are shortened with a stable hash."
   type        = string
   default     = "msai"
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,15}$", var.name_prefix))
-    error_message = "name_prefix must be 2-16 characters: lowercase letters, digits and hyphens, starting with a letter."
+    condition     = can(regex("^[a-z][a-z0-9-]{0,30}[a-z0-9]$", var.name_prefix))
+    error_message = "name_prefix must be 2-32 characters: lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen."
   }
 }
 

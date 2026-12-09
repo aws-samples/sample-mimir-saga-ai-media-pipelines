@@ -45,7 +45,7 @@ locals {
 
   # Physical runtime name, e.g. msai_rough_cut_agent (CDK: rough_cut_agent).
   agent_runtime_names = {
-    for k, _ in local.agent_runtimes : k => "${local.agentcore_name_prefix}_${replace(k, "-", "_")}"
+    for k, _ in local.agent_runtimes : k => (length("${local.agentcore_name_prefix}_${replace(k, "-", "_")}") <= 48 ? "${local.agentcore_name_prefix}_${replace(k, "-", "_")}" : "${substr("${local.agentcore_name_prefix}_${replace(k, "-", "_")}", 0, 39)}_${substr(sha1("${local.agentcore_name_prefix}_${replace(k, "-", "_")}"), 0, 8)}")
   }
 
   agentcore_app_log_group_name = "/aws/vendedlogs/bedrock-agentcore/runtime/${var.name_prefix}/APPLICATION_LOGS"
@@ -145,7 +145,7 @@ resource "aws_iam_role_policy" "agentcore_runtime" {
 # -----------------------------------------------------------------------------
 
 resource "aws_bedrockagentcore_memory" "shared" {
-  name                      = "${local.agentcore_name_prefix}_shared_memory"
+  name                      = (length(local.agent_memory_full_name) <= 48 ? local.agent_memory_full_name : "${substr(local.agent_memory_full_name, 0, 39)}_${substr(sha1(local.agent_memory_full_name), 0, 8)}")
   description               = "Shared memory for the ${var.name_prefix} agents"
   event_expiry_duration     = var.agent_memory_event_expiry_days
   memory_execution_role_arn = aws_iam_role.agentcore_runtime.arn
@@ -220,7 +220,7 @@ resource "aws_cloudwatch_log_resource_policy" "agentcore_delivery" {
 resource "aws_cloudwatch_log_delivery_source" "agent_logs" {
   for_each = local.agent_runtimes
 
-  name         = "${local.agent_runtime_names[each.key]}-logs-source"
+  name         = (length("${local.agent_runtime_names[each.key]}-logs-source") <= 60 ? "${local.agent_runtime_names[each.key]}-logs-source" : "${substr("${local.agent_runtime_names[each.key]}-logs-source", 0, 51)}-${substr(sha1("${local.agent_runtime_names[each.key]}-logs-source"), 0, 8)}")
   log_type     = "APPLICATION_LOGS"
   resource_arn = aws_bedrockagentcore_agent_runtime.this[each.key].agent_runtime_arn
   tags         = local.tags
@@ -237,7 +237,7 @@ locals {
 resource "aws_cloudwatch_log_delivery_source" "agent_traces" {
   for_each = local.agent_trace_delivery ? local.agent_runtimes : {}
 
-  name         = "${local.agent_runtime_names[each.key]}-traces-source"
+  name         = (length("${local.agent_runtime_names[each.key]}-traces-source") <= 60 ? "${local.agent_runtime_names[each.key]}-traces-source" : "${substr("${local.agent_runtime_names[each.key]}-traces-source", 0, 51)}-${substr(sha1("${local.agent_runtime_names[each.key]}-traces-source"), 0, 8)}")
   log_type     = "TRACES"
   resource_arn = aws_bedrockagentcore_agent_runtime.this[each.key].agent_runtime_arn
   tags         = local.tags
@@ -246,7 +246,7 @@ resource "aws_cloudwatch_log_delivery_source" "agent_traces" {
 resource "aws_cloudwatch_log_delivery_destination" "agent_logs" {
   for_each = local.agent_runtimes
 
-  name                      = "${local.agent_runtime_names[each.key]}-logs-destination"
+  name                      = (length("${local.agent_runtime_names[each.key]}-logs-destination") <= 60 ? "${local.agent_runtime_names[each.key]}-logs-destination" : "${substr("${local.agent_runtime_names[each.key]}-logs-destination", 0, 51)}-${substr(sha1("${local.agent_runtime_names[each.key]}-logs-destination"), 0, 8)}")
   delivery_destination_type = "CWL"
 
   delivery_destination_configuration {
@@ -259,7 +259,7 @@ resource "aws_cloudwatch_log_delivery_destination" "agent_logs" {
 resource "aws_cloudwatch_log_delivery_destination" "agent_traces" {
   for_each = local.agent_trace_delivery ? local.agent_runtimes : {}
 
-  name                      = "${local.agent_runtime_names[each.key]}-traces-destination"
+  name                      = (length("${local.agent_runtime_names[each.key]}-traces-destination") <= 60 ? "${local.agent_runtime_names[each.key]}-traces-destination" : "${substr("${local.agent_runtime_names[each.key]}-traces-destination", 0, 51)}-${substr(sha1("${local.agent_runtime_names[each.key]}-traces-destination"), 0, 8)}")
   delivery_destination_type = "XRAY"
   tags                      = local.tags
 }

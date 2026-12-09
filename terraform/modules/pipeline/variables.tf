@@ -3,13 +3,13 @@
 # declared again there.
 
 variable "name_prefix" {
-  description = "Prefix for physical resource names. Replaces the CDK acronym (msai)."
+  description = "Prefix for physical resource names. Replaces the CDK acronym (msai). Up to 32 characters; a name that would exceed its AWS limit is shortened deterministically (see names.tf). Keep it to 10 characters or fewer to get exactly the CDK names with this prefix."
   type        = string
   default     = "msai"
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,9}$", var.name_prefix))
-    error_message = "name_prefix must be 2-10 lowercase letters, digits or hyphens, starting with a letter (bucket and role names are built from it)."
+    condition     = can(regex("^[a-z][a-z0-9-]{0,30}[a-z0-9]$", var.name_prefix))
+    error_message = "name_prefix must be 2-32 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen (bucket and role names are built from it)."
   }
 }
 
@@ -215,4 +215,27 @@ variable "polly_voice_id" {
   description = "Amazon Polly voice for AI voice-over (CDK pollyVoiceId)."
   type        = string
   default     = "Stephen"
+}
+
+variable "lambda_insights_layer_arn" {
+  description = "CloudWatch Lambda Insights extension layer version ARN for this region (e.g. arn:aws:lambda:<region>:<aws account>:layer:LambdaInsightsExtension:<version>). When set, every zip-packaged app Lambda of the layer's architecture gets the layer (an ARN with \"Arm64\" in the layer name is for arm64 functions, any other for x86_64; all app Lambdas are x86_64 today) and its role gets CloudWatchLambdaInsightsExecutionRolePolicy. Container-image Lambdas cannot take layers and are skipped. Null turns it off."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.lambda_insights_layer_arn == null || can(regex("^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:layer:[A-Za-z0-9_-]+:[0-9]+$", var.lambda_insights_layer_arn))
+    error_message = "lambda_insights_layer_arn must be a Lambda layer version ARN (arn:<partition>:lambda:<region>:<account>:layer:<name>:<version>)."
+  }
+}
+
+variable "log_bucket_id" {
+  description = "Bucket for S3 server access logs of every bucket the pipeline module creates (the artifacts module has the same input). Each bucket logs under \"<log_prefix><bucket key>/\". The bucket must allow logging.s3.amazonaws.com to write. Null turns access logging off."
+  type        = string
+  default     = null
+}
+
+variable "log_prefix" {
+  description = "Key prefix for the access logs in log_bucket_id; the bucket key and \"/\" are appended."
+  type        = string
+  default     = "s3-access/"
 }

@@ -1,11 +1,11 @@
 variable "name_prefix" {
-  description = "Prefix for every physical name (bucket, repositories, projects, roles)."
+  description = "Prefix for every physical name (bucket, repositories, projects, roles). Up to 32 characters; a bucket name over 63 characters is shortened deterministically."
   type        = string
   default     = "msai"
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,19}$", var.name_prefix))
-    error_message = "name_prefix must be 2-20 lowercase letters, digits or '-', starting with a letter."
+    condition     = can(regex("^[a-z][a-z0-9-]{0,30}[a-z0-9]$", var.name_prefix))
+    error_message = "name_prefix must be 2-32 lowercase letters, digits or '-', starting with a letter and not ending with '-'."
   }
 }
 

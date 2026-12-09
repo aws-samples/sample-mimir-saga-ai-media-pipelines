@@ -11,14 +11,14 @@
 resource "aws_lambda_function" "this" {
   for_each = local.lambda_definitions
 
-  function_name = "${var.name_prefix}-${each.key}"
+  function_name = local.lambda_function_names[each.key]
   description   = each.value.description
   role          = aws_iam_role.lambda[each.key].arn
   package_type  = try(each.value.package_type, "Zip")
   architectures = each.value.architectures
   memory_size   = each.value.memory_size
   timeout       = each.value.timeout
-  layers        = each.value.layers
+  layers        = contains(local.lambda_insights_keys, each.key) ? concat(each.value.layers, [var.lambda_insights_layer_arn]) : each.value.layers
 
   runtime = try(each.value.runtime, null)
   handler = try(each.value.handler, null)
@@ -42,10 +42,18 @@ resource "aws_lambda_function" "this" {
 
   tags = local.tags
 
-  depends_on = [aws_iam_role_policy_attachment.lambda, aws_iam_role_policy.lambda]
+  depends_on = [aws_iam_role_policy_attachment.lambda, aws_iam_role_policy_attachment.lambda_insights, aws_iam_role_policy.lambda]
 }
 
 locals {
+  # Lambda Insights (optional): zip-packaged app Lambdas whose architecture
+  # matches the layer. Lambda Insights layer names end in "-Arm64" for arm64.
+  lambda_insights_arch = var.lambda_insights_layer_arn == null ? null : (strcontains(var.lambda_insights_layer_arn, "Arm64") ? "arm64" : "x86_64")
+  lambda_insights_keys = var.lambda_insights_layer_arn == null ? [] : [
+    for k, d in local.lambda_definitions : k
+    if try(d.package_type, "Zip") == "Zip" && contains(d.architectures, local.lambda_insights_arch)
+  ]
+
   # CDK adds the embeddings filter variables only when a filter is configured.
   embedding_trigger_filter_env = local.embeddings_filter_enabled ? merge(
     {

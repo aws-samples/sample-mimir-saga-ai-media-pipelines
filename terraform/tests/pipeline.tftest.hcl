@@ -403,3 +403,157 @@ run "fails_closed_without_a_mimir_issuer" {
 
   expect_failures = [terraform_data.mimir_auth_check]
 }
+
+run "lambda_insights_and_access_logging_off_by_default" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy_attachment.lambda_insights) == 0 && length(aws_s3_bucket_logging.this) == 0 && length(aws_s3_bucket_logging.bedrock_logs) == 0
+    error_message = "Lambda Insights and S3 access logging must be off unless their inputs are set."
+  }
+}
+
+run "lambda_insights_and_access_logging_on" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    lambda_insights_layer_arn   = "arn:aws:lambda:us-east-1:111122223333:layer:LambdaInsightsExtension:99"
+    log_bucket_id               = "access-logs-bucket"
+  }
+
+  assert {
+    condition = alltrue([
+      for k, f in aws_lambda_function.this :
+      f.package_type == "Image" ? !contains(f.layers, var.lambda_insights_layer_arn) : contains(f.layers, var.lambda_insights_layer_arn)
+    ])
+    error_message = "Every zip Lambda (x86_64) must get the Lambda Insights layer; image Lambdas cannot take layers."
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy_attachment.lambda_insights) == length([for f in aws_lambda_function.this : f if f.package_type != "Image"])
+    error_message = "Every Lambda with the layer must get CloudWatchLambdaInsightsExecutionRolePolicy."
+  }
+
+  assert {
+    condition     = alltrue([for a in aws_iam_role_policy_attachment.lambda_insights : a.policy_arn == "arn:aws:iam::aws:policy/CloudWatchLambdaInsightsExecutionRolePolicy"])
+    error_message = "Lambda Insights policy ARN."
+  }
+
+  assert {
+    condition     = length(aws_s3_bucket_logging.this) == length(aws_s3_bucket.this) && length(aws_s3_bucket_logging.bedrock_logs) == 1
+    error_message = "With log_bucket_id set, every pipeline bucket must log to it."
+  }
+
+  assert {
+    condition     = alltrue([for k, l in aws_s3_bucket_logging.this : l.target_bucket == "access-logs-bucket" && l.target_prefix == "s3-access/${k}/"])
+    error_message = "Each bucket logs under its own prefix <log_prefix><bucket key>/."
+  }
+}
+
+run "lambda_insights_arm64_layer_skips_x86_functions" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    lambda_insights_layer_arn   = "arn:aws:lambda:us-east-1:111122223333:layer:LambdaInsightsExtension-Arm64:99"
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy_attachment.lambda_insights) == 0 && alltrue([for f in aws_lambda_function.this : !contains(f.layers, var.lambda_insights_layer_arn)])
+    error_message = "An arm64 Lambda Insights layer must not be added to x86_64 functions."
+  }
+}
+
+run "name_prefix_over_32_characters_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    name_prefix                 = "mimirsaga-media-prof-1234-us-east-1"
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  expect_failures = [var.name_prefix]
+}
+
+run "name_prefix_of_32_characters" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    name_prefix                 = "mimirsaga-media-prof-1234-us-e-1"
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = alltrue(concat(
+      [for f in aws_lambda_function.this : length(f.function_name) <= 64],
+      [for r in aws_iam_role.lambda : length(r.name) <= 64],
+      [for r in aws_iam_role.service : length(r.name) <= 64],
+      [for r in aws_iam_role.sfn : length(r.name) <= 64],
+      [for r in aws_cloudwatch_event_rule.this : length(r.name) <= 64],
+      [for b in aws_s3_bucket.this : length(b.bucket) <= 63],
+      [for b in aws_s3_bucket.bedrock_logs : length(b.bucket) <= 63],
+      [length(aws_s3vectors_vector_bucket.this.vector_bucket_name) <= 63],
+      [for s in aws_sfn_state_machine.this : length(s.name) <= 80],
+      [for r in aws_bedrockagentcore_agent_runtime.this : can(regex("^[a-zA-Z][a-zA-Z0-9_]{0,47}$", r.agent_runtime_name))],
+      [can(regex("^[a-zA-Z][a-zA-Z0-9_]{0,47}$", aws_bedrockagentcore_memory.shared.name))],
+      [for d in aws_cloudwatch_log_delivery_source.agent_logs : length(d.name) <= 60],
+      [for d in aws_cloudwatch_log_delivery_source.agent_traces : length(d.name) <= 60],
+      [for d in aws_cloudwatch_log_delivery_destination.agent_logs : length(d.name) <= 60],
+      [for d in aws_cloudwatch_log_delivery_destination.agent_traces : length(d.name) <= 60],
+      [for d in aws_cognito_user_pool_domain.mcp_gateway : length(d.domain) <= 63],
+    ))
+    error_message = "Every physical name must be within its AWS limit."
+  }
+
+  assert {
+    condition = (
+      length(distinct([for f in aws_lambda_function.this : f.function_name])) == length(aws_lambda_function.this) &&
+      length(distinct([for b in aws_s3_bucket.this : b.bucket])) == length(aws_s3_bucket.this) &&
+      length(distinct([for r in aws_bedrockagentcore_agent_runtime.this : r.agent_runtime_name])) == length(aws_bedrockagentcore_agent_runtime.this)
+    )
+    error_message = "Shortened names must stay unique."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["mimir-handler"].function_name == "mimirsaga-media-prof-1234-us-e-1-mimir-handler" &&
+      aws_lambda_function.this["reframe-custom-scene-analysis-handler"].function_name == "${substr("mimirsaga-media-prof-1234-us-e-1-reframe-custom-scene-analysis-handler", 0, 55)}-${substr(sha1("mimirsaga-media-prof-1234-us-e-1-reframe-custom-scene-analysis-handler"), 0, 8)}"
+    )
+    error_message = "Names within the limit are unchanged; longer ones keep their start and end in 8 hex of the full name's SHA-1."
+  }
+}

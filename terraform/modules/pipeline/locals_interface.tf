@@ -22,7 +22,7 @@ locals {
   ssm_parameter_names = { for k, p in aws_ssm_parameter.this : k => p.name }
 
   # Name-derived so Lambda env vars and the SSM parameter need no resource reference.
-  vector_bucket_name = "${var.name_prefix}-video-embeddings-${local.account_id}"
+  vector_bucket_name = (length(local.vector_bucket_full_name) <= 63 ? local.vector_bucket_full_name : "${substr(local.vector_bucket_full_name, 0, 54)}-${substr(sha1(local.vector_bucket_full_name), 0, 8)}")
 
   api_urls = { for k, s in aws_api_gateway_stage.this : k => s.invoke_url }
 
