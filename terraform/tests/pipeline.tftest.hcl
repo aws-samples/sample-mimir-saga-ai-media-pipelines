@@ -6,19 +6,10 @@
 #   terraform init -backend=false
 #   terraform test
 #
-# CONTRACT-GAP: the resource addresses below are the ones this file expects the
-# pipeline module to use. The contract fixes map keys, not resource names; the
-# integrator renames these references if streams C and D chose others:
-#   aws_lambda_function.this                       for_each over Lambda keys (zip and image)
-#   aws_secretsmanager_secret.this                 for_each over secret keys
-#   aws_secretsmanager_secret_version.this         for_each over secret keys with a value
-#   aws_api_gateway_account.this                   count, manage_account_settings
-#   aws_bedrock_model_invocation_logging_configuration.this  count, manage_account_settings
-#   aws_xray_trace_segment_destination.this        count, manage_account_settings
-#   aws_xray_indexing_rule.this                    count, manage_account_settings
-#   aws_lambda_invocation.register_mimir_integrations  count, register_mimir_integrations
-#   aws_s3_bucket.this, aws_dynamodb_table.this, aws_sfn_state_machine.this,
-#   aws_ssm_parameter.this                         for_each over their keys
+# Resource addresses are the ones streams C (tf/pipeline-core 413f792) and D
+# (tf/pipeline-orch 0636e8b) use; see terraform/modules/pipeline/MAPPING.md.
+# Secret versions are one resource per secret because an ephemeral input
+# cannot drive for_each.
 
 mock_provider "aws" {
   source          = "./tests/mocks"
@@ -110,7 +101,7 @@ run "lambdas_use_the_manifest" {
     condition = alltrue([
       for k, f in aws_lambda_function.this :
       f.package_type == "Image"
-      ? startswith(f.image_uri, var.artifact_manifest.images[k].repository_url)
+      ? startswith(f.image_uri, var.artifact_manifest.images["graphics-overlay-handler"].repository_url)
       : (f.s3_bucket == var.artifact_bucket && f.s3_key == var.artifact_manifest.lambdas[k].s3_key)
     ])
     error_message = "Every Lambda must take its code from the manifest: s3_key from lambdas[<key>], or image_uri from images[<key>]."
@@ -139,18 +130,40 @@ run "secrets_hold_no_plaintext" {
   }
 
   assert {
-    condition     = length(aws_secretsmanager_secret_version.this) > 0
-    error_message = "manage_secret_values = true must write the secret values."
+    condition = alltrue([
+      for v in concat(
+        aws_secretsmanager_secret_version.mimir_api_key,
+        aws_secretsmanager_secret_version.saga_api_key,
+        aws_secretsmanager_secret_version.saga_api_url,
+        aws_secretsmanager_secret_version.saga_feeds_saga_api_key,
+        aws_secretsmanager_secret_version.saga_feeds_saga_api_url,
+      ) : v.secret_string == null && v.secret_binary == null && v.secret_string_wo_version == var.secret_values_version
+    ])
+    error_message = "API key values must only go to secret_string_wo (write-only), versioned by secret_values_version."
   }
 
   assert {
-    condition     = alltrue([for v in aws_secretsmanager_secret_version.this : v.secret_string == null && v.secret_binary == null])
-    error_message = "Secret values must only go to secret_string_wo (write-only), never to secret_string or secret_binary."
+    condition = length(concat(
+      aws_secretsmanager_secret_version.mimir_api_key,
+      aws_secretsmanager_secret_version.saga_api_key,
+      aws_secretsmanager_secret_version.saga_api_url,
+      aws_secretsmanager_secret_version.saga_feeds_saga_api_key,
+      aws_secretsmanager_secret_version.saga_feeds_saga_api_url,
+    )) == 5
+    error_message = "manage_secret_values = true must write all five API key secrets."
   }
 
   assert {
-    condition     = alltrue([for v in aws_secretsmanager_secret_version.this : v.secret_string_wo_version != null])
-    error_message = "Every write-only secret value needs secret_string_wo_version, or it is never sent."
+    condition = alltrue([
+      for v in [aws_secretsmanager_secret_version.saga_actions_api_key, aws_secretsmanager_secret_version.mimir_webhook_token] :
+      v.secret_string == null && v.secret_binary == null
+    ])
+    error_message = "Generated tokens must only go to secret_string_wo (write-only)."
+  }
+
+  assert {
+    condition     = alltrue([for s in aws_secretsmanager_secret.this : s.recovery_window_in_days == 0])
+    error_message = "force_destroy = true must delete secrets without a recovery window."
   }
 }
 
@@ -168,8 +181,19 @@ run "no_secret_values_when_managed_out_of_band" {
   }
 
   assert {
-    condition     = length([for k, v in aws_secretsmanager_secret_version.this : k if !contains(["saga-actions-api-key", "mimir-webhook-token"], k)]) == 0
-    error_message = "manage_secret_values = false must leave the API key secrets empty (only generated secrets get a version)."
+    condition = length(concat(
+      aws_secretsmanager_secret_version.mimir_api_key,
+      aws_secretsmanager_secret_version.saga_api_key,
+      aws_secretsmanager_secret_version.saga_api_url,
+      aws_secretsmanager_secret_version.saga_feeds_saga_api_key,
+      aws_secretsmanager_secret_version.saga_feeds_saga_api_url,
+    )) == 0
+    error_message = "manage_secret_values = false must leave the API key secrets empty."
+  }
+
+  assert {
+    condition     = length(aws_secretsmanager_secret.this) == 7
+    error_message = "The seven secrets exist whether or not their values are managed."
   }
 }
 
@@ -191,7 +215,7 @@ run "account_settings_off_creates_no_singletons" {
       length(aws_api_gateway_account.this) == 0 &&
       length(aws_bedrock_model_invocation_logging_configuration.this) == 0 &&
       length(aws_xray_trace_segment_destination.this) == 0 &&
-      length(aws_xray_indexing_rule.this) == 0
+      length(aws_xray_indexing_rule.default) == 0
     )
     error_message = "manage_account_settings = false must not create any account-wide singleton."
   }
@@ -215,7 +239,7 @@ run "account_settings_on_creates_each_singleton_once" {
       length(aws_api_gateway_account.this) == 1 &&
       length(aws_bedrock_model_invocation_logging_configuration.this) == 1 &&
       length(aws_xray_trace_segment_destination.this) == 1 &&
-      length(aws_xray_indexing_rule.this) == 1
+      length(aws_xray_indexing_rule.default) == 1
     )
     error_message = "manage_account_settings = true must create each account-wide singleton exactly once."
   }

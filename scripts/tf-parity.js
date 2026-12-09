@@ -19,8 +19,10 @@
 // (runtime, architecture, memory, timeout, environment variable keys, layer count),
 // IAM actions per role, SSM parameter names, Step Functions definitions (normalized),
 // S3 buckets, S3 Vectors buckets/indexes, DynamoDB tables, secrets, API Gateway
-// methods and AgentCore runtimes. CDK plumbing Lambdas (custom-resource providers,
-// no FunctionName) are not compared.
+// methods (APIs keyed by kebab-case Name) and AgentCore runtimes ("-" and "_"
+// are equivalent: AgentCore names allow only "_"). CDK plumbing Lambdas
+// (custom-resource providers, no FunctionName) are not compared, and neither are
+// resource types outside these categories (alarms, log deliveries, Cognito).
 //
 // Allowlist file (JSON, all keys optional):
 //   { "aliases":  { "<category>": { "<tf key>": "<cdk key>" } },
@@ -357,7 +359,7 @@ function extractCdk(templates, opts = {}) {
     }
   }
 
-  // API Gateway methods: "METHOD /path" per API (API keyed by construct id).
+  // API Gateway methods: "METHOD /path" per API.
   const pathOf = (resId, depth = 0) => {
     if (depth > 30) return '/?';
     if (resId && resId['Fn::GetAtt'] && resId['Fn::GetAtt'][1] === 'RootResourceId') return '';
@@ -370,7 +372,9 @@ function extractCdk(templates, opts = {}) {
     if (r.Type !== 'AWS::ApiGateway::Method') continue;
     const p = r.Properties;
     const apiId = p.RestApiId && p.RestApiId.Ref;
-    const api = apiId ? constructKey(all[L(apiId)] && all[L(apiId)].Metadata, apiId) : '?';
+    // Keyed by the API's Name (kebab-case), the attribute both sides set.
+    const apiRes = apiId && all[L(apiId)];
+    const api = apiRes ? kebab(stripPrefix(String(resolve(apiRes.Properties.Name) || constructKey(apiRes.Metadata, apiId)), prefix)) : '?';
     const sig = `${p.HttpMethod} ${pathOf(p.ResourceId) || '/'}`;
     (model.api[api] = model.api[api] || []).push(sig);
   }
