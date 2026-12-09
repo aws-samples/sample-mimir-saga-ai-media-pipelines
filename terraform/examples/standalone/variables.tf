@@ -74,6 +74,12 @@ variable "mimir_action_suffix" {
   default     = ""
 }
 
+variable "enable_embeddings_webhook" {
+  description = "Register the Mimir item webhook that starts video embeddings. Set false for a second deployment sharing a Mimir tenant."
+  type        = bool
+  default     = true
+}
+
 variable "mimir_instance" {
   description = "Mimir instance name: the API is https://<mimir_instance>.mjoll.no."
   type        = string

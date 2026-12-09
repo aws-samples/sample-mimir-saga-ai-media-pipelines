@@ -5,13 +5,34 @@
       "role:agentcore-runtime": "role:shared-memory-execution-role",
       "role:apigw-cloudwatch": "role:cloud-watch-role",
       "role:bedrock-logging": "role:bedrock-logging-role",
-      "role:mcp-gateway": "role:gateway-role"
+      "role:mcp-gateway": "role:gateway-role",
+      "role:saga-feeds-ingestion-state-machine-events-role": "role:events-role"
     }
   },
   "ignore": [
-    "iam:role:code-build-project-role"
+    "iam:role:code-build-project-role",
+    "iam:role:webhook-step-functions-role",
+    "iam:role:artifacts-codebuild",
+    "s3:artifacts",
+    "iam:role:bedrock-logging-role",
+    "iam:role:cloud-watch-role",
+    "s3:bedrock-logs",
+    "ssm:/agentcore/mimir_mcp_server/codebuild-project-name",
+    "ssm:/agentcore/rough_cut_agent/codebuild-project-name",
+    "ssm:/agentcore/xml_processor_agent/codebuild-project-name"
   ],
   "notes": {
-    "iam:role:code-build-project-role": "Image builds move from the CDK AgentCore stack to the artifacts module's CodeBuild projects, which the parity run does not plan."
+    "iam:role:code-build-project-role": "Image builds move from the CDK AgentCore stack to the artifacts module's CodeBuild projects, which the parity run does not plan.",
+    "iam:role:webhook-step-functions-role": "The CDK CoreStack creates WebhookStepFunctionsRole but no state machine uses it (SagaFeedsWebhookProcessor gets its own role, compared as sfn:saga-feeds-webhook). Terraform does not create the unused role.",
+    "iam:role:artifacts-codebuild": "Terraform builds artifacts in its own artifacts module (CodeBuild role); the CDK app builds with the CDK CLI and per-agent CodeBuild projects (code-build-project-role).",
+    "s3:artifacts": "Artifact bucket of the artifacts module; the CDK app uses the CDK bootstrap bucket instead.",
+    "iam:role:bedrock-logging-role": "Account-wide Bedrock invocation logging role: created only with manage_account_settings = true (the parity deploy sets false because the CDK stacks own it).",
+    "iam:role:cloud-watch-role": "API Gateway account CloudWatch role: created only with manage_account_settings = true (the parity deploy sets false because the CDK stacks own it).",
+    "s3:bedrock-logs": "Bedrock invocation log bucket: created only with manage_account_settings = true (the parity deploy sets false because the CDK stacks own it).",
+    "ssm:/agentcore/mimir_mcp_server/codebuild-project-name": "No per-agent CodeBuild project exists in Terraform (one artifacts project builds all images) and nothing reads this parameter.",
+    "ssm:/agentcore/rough_cut_agent/codebuild-project-name": "No per-agent CodeBuild project exists in Terraform (one artifacts project builds all images) and nothing reads this parameter.",
+    "ssm:/agentcore/xml_processor_agent/codebuild-project-name": "No per-agent CodeBuild project exists in Terraform (one artifacts project builds all images) and nothing reads this parameter.",
+    "aliases:role:saga-feeds-ingestion-state-machine-events-role": "CDK auto-names the EventBridge role of the ingestion rule after its construct (EventsRole); Terraform names it after the state machine it starts.",
+    "ecr": "Not compared by the script. ECR repositories are <name_prefix>-<image key> in the artifacts module; the CDK app names them bedrock-agentcore-<snake_case agent name> (and uses the bootstrap repository for the graphics image)."
   }
 }

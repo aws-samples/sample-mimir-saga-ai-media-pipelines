@@ -449,7 +449,8 @@ function extractTf(doc, opts = {}) {
       architecture: (v.architectures && v.architectures[0]) || 'x86_64',
       memory: v.memory_size || 128,
       timeout: v.timeout || 3,
-      env_keys: envKeys,
+      // A map with any unknown value is unknown as a whole at plan time.
+      env_keys: envU === true ? UNKNOWN : envKeys,
       layers: u.layers === true ? UNKNOWN : layersN,
     };
     if (typeof v.role === 'string') lambdaByRoleArn[v.role] = key;
@@ -494,9 +495,10 @@ function extractTf(doc, opts = {}) {
     if (typeof role !== 'string') return null;
     return roleKey[role] || roleKey[role.split('/').pop()] || null;
   };
+  let unplacedInline = 0;
   for (const i of byType('aws_iam_role_policy')) {
     const owner = ownerOfRole(i.v.role);
-    if (!owner) { unknown.push(`iam:${i.address}:role`); continue; }
+    if (!owner) { unplacedInline++; unknown.push(`iam:${i.address}:role`); continue; }
     if (isUnknown(i.u, 'policy') || typeof i.v.policy !== 'string') { model.iam[owner] = UNKNOWN; unknown.push(`iam:${owner}:policy`); continue; }
     if (model.iam[owner] !== UNKNOWN) model.iam[owner].push(...actionsFromPolicy(i.v.policy));
   }
@@ -505,6 +507,13 @@ function extractTf(doc, opts = {}) {
     if (!owner || model.iam[owner] === UNKNOWN) continue;
     if (typeof i.v.policy_arn === 'string') model.iam[owner].push(`managed:${i.v.policy_arn.split('/').pop()}`);
     else unknown.push(`iam:${owner}:policy_arn`);
+  }
+  // In a plan, an inline policy whose role is not known yet cannot be placed:
+  // a role holding no inline actions may own one, so it is unknown, not empty.
+  if (unplacedInline) {
+    for (const k of Object.keys(model.iam)) {
+      if (model.iam[k] !== UNKNOWN && model.iam[k].every((a) => a.startsWith('managed:'))) model.iam[k] = UNKNOWN;
+    }
   }
   for (const k of Object.keys(model.iam)) if (model.iam[k] !== UNKNOWN) model.iam[k] = uniqSorted(model.iam[k]);
 
@@ -534,22 +543,33 @@ function extractTf(doc, opts = {}) {
       hash_key: i.v.hash_key, range_key: i.v.range_key || null, billing_mode: i.v.billing_mode || 'PROVISIONED',
     };
   }
-  const generated = new Set(
-    byType('aws_secretsmanager_secret_version')
-      .filter((i) => i.v.secret_string_wo_version != null || i.u.secret_string_wo_version)
-      .map((i) => i.v.secret_id),
-  );
+  const versions = byType('aws_secretsmanager_secret_version')
+    .filter((i) => i.v.secret_string_wo_version != null || i.u.secret_string_wo_version);
+  const generated = new Set(versions.map((i) => i.v.secret_id).filter((x) => typeof x === 'string'));
+  // In a plan the secret ARN is unknown: match a version to its secret by the
+  // version's resource name (aws_secretsmanager_secret_version.mimir_api_key ->
+  // secret key "mimir-api-key") instead.
+  const generatedByName = new Set(versions.map((i) => {
+    const m = /aws_secretsmanager_secret_version\.([A-Za-z0-9_]+)/.exec(i.address);
+    return m ? m[1].replace(/_/g, '-') : null;
+  }).filter(Boolean));
   for (const i of byType('aws_secretsmanager_secret')) {
     if (typeof i.v.name !== 'string') { unknown.push(`secret:${i.address}:name`); continue; }
-    model.secret[kebab(stripPrefix(normalizeString(i.v.name, prefix), prefix))] = { generated: generated.has(i.v.arn) ? true : undefined };
+    const skey = kebab(stripPrefix(normalizeString(i.v.name, prefix), prefix));
+    const hasVersion = typeof i.v.arn === 'string' ? generated.has(i.v.arn) : generatedByName.has(skey);
+    model.secret[skey] = { generated: hasVersion ? true : undefined };
   }
   for (const i of byType('aws_bedrockagentcore_agent_runtime')) {
-    const { v } = i;
+    const { v, u } = i;
+    const envU = u.environment_variables;
     if (typeof v.agent_runtime_name !== 'string') { unknown.push(`agentcore:${i.address}:agent_runtime_name`); continue; }
     model.agentcore[kebab(stripPrefix(normalizeString(v.agent_runtime_name, prefix), prefix))] = {
       protocol: first(v.protocol_configuration).server_protocol || 'HTTP',
       network_mode: first(v.network_configuration).network_mode || 'PUBLIC',
-      env_keys: Object.keys(v.environment_variables || {}).sort(),
+      env_keys: envU === true ? UNKNOWN : uniqSorted([
+        ...Object.keys(v.environment_variables || {}),
+        ...(envU && typeof envU === 'object' ? Object.keys(envU) : []),
+      ]),
     };
   }
 

@@ -230,3 +230,32 @@ test('naming: AgentCore "_" names, service roles and the shipped allowlist', () 
   const allow = require('./tf-parity').loadAllowlist(path.join(__dirname, '..', 'terraform', 'tests', 'parity-allowlist.json'));
   for (const id of allow.ignore) assert.ok(allow.notes[id], `allowlist entry ${id} needs a note`);
 });
+
+test('plan-time unknowns: whole env maps, unplaced inline policies and secret versions are not mismatches', () => {
+  const plan = tfPlan();
+  const byIndex = (type, index) => plan.resource_changes.find((c) => c.type === type && c.index === index);
+  // Lambda env map unknown as a whole (any value depends on a resource not created yet).
+  const fn = byIndex('aws_lambda_function', 'summarizer-handler');
+  fn.change.after.environment = [{}];
+  fn.change.after_unknown.environment = [{ variables: true }];
+  // Inline policy whose role reference is unknown: cannot be placed.
+  const pol = byIndex('aws_iam_role_policy', 'summarizer-handler');
+  delete pol.change.after.role;
+  pol.change.after_unknown.role = true;
+  pol.change.after_unknown.policy = true;
+  delete pol.change.after.policy;
+  // A generated secret's version whose secret_id is unknown: matched by resource name.
+  plan.resource_changes.push({
+    address: 'module.pipeline.aws_secretsmanager_secret_version.mimir_webhook_token', mode: 'managed', type: 'aws_secretsmanager_secret_version',
+    change: { actions: ['create'], after: { secret_string_wo_version: 1 }, after_unknown: { secret_id: true } },
+  });
+  plan.resource_changes.push({
+    address: 'module.pipeline.aws_secretsmanager_secret.this["mimir-webhook-token"]', mode: 'managed', type: 'aws_secretsmanager_secret', index: 'mimir-webhook-token',
+    change: { actions: ['create'], after: { name: 'msaitf-mimir-webhook-token' }, after_unknown: { arn: true } },
+  });
+  const tf = extractTf(plan, OPTS).model;
+  assert.equal(tf.lambda['summarizer-handler'].env_keys, UNKNOWN);
+  assert.equal(tf.iam['lambda:summarizer-handler'], UNKNOWN);
+  assert.equal(tf.secret['mimir-webhook-token'].generated, true);
+  assert.equal(tf.secret['mimir-api-key'].generated, undefined, 'a secret without a version is not generated');
+});
