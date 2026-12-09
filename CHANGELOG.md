@@ -20,6 +20,13 @@ upgrade to that version; a version without it needs only a redeploy. The
   Lambda, not the rough-cut agent. If you set it to `false` on the agent, set
   it on that Lambda instead.
 
+### Added
+
+- Terraform modules (`terraform/modules/artifacts`, `terraform/modules/pipeline`),
+  a standalone example, `terraform test` suites, a Terraform CI workflow and
+  `scripts/tf-parity.js`, which compares a Terraform plan with the CDK templates.
+  See [terraform/README.md](terraform/README.md).
+
 ### Fixed
 
 - A Generate Package cut no longer comes out short or with a gap in V1 when
