@@ -2,6 +2,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
+import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { MultiAgentCore } from './constructs/multi-agent-core';
 
 export interface AgentCoreStackProps extends cdk.StackProps {
@@ -19,6 +20,8 @@ export class AgentCoreStack extends cdk.Stack {
 
     // Resource naming prefix derived from the product acronym (e.g. "msai")
     const resourcePrefix = props.acronym.toLowerCase();
+    // Same Mimir API base URL as the CoreStack functions (lib/mimir-api-base.ts).
+    const mimirApiBase = resolveMimirApiBase(this.node.tryGetContext('mimirInstance'), process.env.MIMIR_API_BASE);
 
     // Read secret ARNs and vector bucket name from SSM (exported by InfrastructureStack)
     const mimirApiKeySecretArn = ssm.StringParameter.valueForStringParameter(
@@ -62,6 +65,7 @@ export class AgentCoreStack extends cdk.Stack {
           enableLongTermMemory: true,
           environmentVariables: {
             MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecretArn,
+            MIMIR_API_BASE: mimirApiBase,
             SAGA_API_KEY_SECRET_ARN: sagaApiKeySecretArn,
             SAGA_API_URL_SECRET_ARN: sagaApiUrlSecretArn,
             VECTOR_BUCKET_NAME: vectorBucketName,
@@ -79,7 +83,7 @@ export class AgentCoreStack extends cdk.Stack {
           enableLongTermMemory: false,
           protocolConfiguration: 'MCP',
           environmentVariables: {
-            MIMIR_API_BASE: 'https://us.mjoll.no',
+            MIMIR_API_BASE: mimirApiBase,
             MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecretArn,
             SAGA_API_KEY_SECRET_ARN: sagaApiKeySecretArn,
             SAGA_API_URL_SECRET_ARN: sagaApiUrlSecretArn,

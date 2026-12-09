@@ -15,6 +15,7 @@ import { Construct } from 'constructs';
 import * as path from 'path';
 import { valueLessSecret } from './constructs/value-less-secret';
 import { resolveGraphicsTemplatePrefix } from './graphics-template-prefix';
+import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 
 export interface InfrastructureStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -33,7 +34,9 @@ export class InfrastructureStack extends cdk.Stack {
     // Read configuration from CDK context (populated from parameters.json in bin/).
     // MimirApiKey, SagaApiKey and SagaApiUrl are deliberately not read here:
     // they go straight from parameters.json into Secrets Manager.
-    const mimirInstance = this.node.tryGetContext('mimirInstance') || 'us';
+    // One Mimir API base URL for every function that calls Mimir (validated;
+    // https://us.mjoll.no when MimirInstance is blank). See lib/mimir-api-base.ts.
+    const mimirApiBase = resolveMimirApiBase(this.node.tryGetContext('mimirInstance'), process.env.MIMIR_API_BASE);
     const summaryFieldName = this.node.tryGetContext('summaryFieldName') || 'description';
     // Required for Mimir custom actions: the Cognito issuer of your Mimir
     // tenant. mimir-handler rejects every request (401) while it is blank,
@@ -141,6 +144,7 @@ export class InfrastructureStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(30),
       environment: {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
       },
     });
 
@@ -153,6 +157,7 @@ export class InfrastructureStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(30),
       environment: {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
         OUTPUT_BUCKET_NAME: outputBucket.bucketName,
         // Optional JSON map of content provider -> Mimir visibility group id,
         // e.g. {"ABC":"mytenant:GROUP-ABC","*":"mytenant:GROUP-DEFAULT"}.
@@ -201,7 +206,7 @@ export class InfrastructureStack extends cdk.Stack {
       ephemeralStorageSize: cdk.Size.mebibytes(10240),
       environment: {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
-        MIMIR_API_BASE: `https://${mimirInstance}.mjoll.no`,
+        MIMIR_API_BASE: mimirApiBase,
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
         SUMMARIZER_MODEL_ID: 'us.amazon.nova-pro-v1:0',
       },
@@ -216,6 +221,7 @@ export class InfrastructureStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(30),
       environment: {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
         SUMMARY_FIELD_NAME: summaryFieldName,
       },
     });
@@ -231,7 +237,7 @@ export class InfrastructureStack extends cdk.Stack {
       ephemeralStorageSize: cdk.Size.mebibytes(10240),
       environment: {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
-        MIMIR_API_BASE: `https://${mimirInstance}.mjoll.no`,
+        MIMIR_API_BASE: mimirApiBase,
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
         CHAPTERIZE_MODEL_ID: 'us.amazon.nova-pro-v1:0',
       },
@@ -246,6 +252,7 @@ export class InfrastructureStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(30),
       environment: {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
       },
     });
 
@@ -306,7 +313,7 @@ export class InfrastructureStack extends cdk.Stack {
       environment: {
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
-        MIMIR_API_BASE: `https://${mimirInstance}.mjoll.no`,
+        MIMIR_API_BASE: mimirApiBase,
       },
     });
 
@@ -983,6 +990,7 @@ export class InfrastructureStack extends cdk.Stack {
       code: lambda.Code.fromAsset(path.join(__dirname, '../lambda/item-change-webhook')),
       environment: {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
       },
       timeout: cdk.Duration.seconds(30),
     });
@@ -995,6 +1003,7 @@ export class InfrastructureStack extends cdk.Stack {
       code: lambda.Code.fromAsset(path.join(__dirname, '../lambda/item-create-webhook')),
       environment: {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
       },
       timeout: cdk.Duration.seconds(30),
     });
@@ -1043,6 +1052,7 @@ export class InfrastructureStack extends cdk.Stack {
         SAGA_API_KEY_SECRET_ARN: sagaApiKeySecret.secretArn,
         SAGA_API_URL_SECRET_ARN: sagaApiUrlSecret.secretArn,
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
         VECTOR_BUCKET_NAME: vectorBucket.vectorBucketName!,
         VECTOR_INDEX_NAME: 'video-embeddings-index',
       },
@@ -1099,6 +1109,7 @@ export class InfrastructureStack extends cdk.Stack {
       environment: {
         TRANSCRIPT_STAGING_BUCKET: videoStagingBucket.bucketName,
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
       },
     });
 
@@ -1118,7 +1129,7 @@ export class InfrastructureStack extends cdk.Stack {
           ...(embeddingsFilterFieldKey
             ? { EMBEDDINGS_FILTER_FIELD_KEY: embeddingsFilterFieldKey }
             // For the fieldId -> formData key (field UUID) lookup in the MDFs
-            : { MIMIR_API_BASE: `https://${mimirInstance}.mjoll.no`, MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn }),
+            : { MIMIR_API_BASE: mimirApiBase, MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn }),
         } : {}),
       },
     });
@@ -1976,6 +1987,7 @@ export class InfrastructureStack extends cdk.Stack {
       memorySize: 512,
       environment: {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_API_BASE: mimirApiBase,
         SAGA_API_KEY_SECRET_ARN: sagaApiKeySecret.secretArn,
         SAGA_API_URL_SECRET_ARN: sagaApiUrlSecret.secretArn,
         TRANSCRIPT_STAGING_BUCKET: videoStagingBucket.bucketName,
@@ -2623,7 +2635,7 @@ export class InfrastructureStack extends cdk.Stack {
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
         OUTPUT_BUCKET: outputBucket.bucketName,
         MEDIACONVERT_ROLE_ARN: mediaConvertRole.roleArn,
-        MIMIR_API_BASE: process.env.MIMIR_API_BASE || 'https://us.mjoll.no',
+        MIMIR_API_BASE: mimirApiBase,
       },
     });
 
@@ -3907,8 +3919,6 @@ export class InfrastructureStack extends cdk.Stack {
     });
 
     // Register Mimir custom actions and webhooks (idempotent)
-    const mimirBaseUrl = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
-    
     const registerIntegrationsHandler = new lambda.Function(this, 'RegisterMimirIntegrations', {
       functionName: `${resourcePrefix}-register-mimir-integrations`,
       runtime: lambda.Runtime.NODEJS_24_X,
@@ -3934,7 +3944,7 @@ export class InfrastructureStack extends cdk.Stack {
       properties: {
         MimirApiKeySecretArn: mimirApiKeySecret.secretArn,
         WebhookTokenSecretArn: webhookTokenSecret.secretArn,
-        MimirBaseUrl: mimirBaseUrl,
+        MimirBaseUrl: mimirApiBase,
         ActionsApiUrl: api.url + 'actions/',
         WebhookApiUrl: webhookApiBaseUrl,
         // '' = one unfiltered embed webhook; else one filtered webhook per value

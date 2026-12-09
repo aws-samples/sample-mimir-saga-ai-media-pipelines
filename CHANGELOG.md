@@ -29,6 +29,21 @@ upgrade to that version; a version without it needs only a redeploy. The
   often broke the escaped JSON (with HTML in it) inside a string argument,
   and the agent then failed `ModelErrorException` ("Model produced invalid
   sequence as part of ToolUse").
+- Every Lambda and AgentCore runtime that calls the Mimir API now uses the
+  host set by `MimirInstance` (`https://<MimirInstance>.mjoll.no`), and so
+  does the registration of the custom actions and webhooks. Before, only the
+  summarize, chapterize, transcribe and embeddings filter functions followed
+  it; Mimir details, asset creation, metadata and title updates, chapter
+  logging, the item webhooks, story context and research, clip
+  classification, vertical reframe, the rough cut agent, the Mimir MCP
+  server and the registration always called `us.mjoll.no`. One helper,
+  `lib/mimir-api-base.ts`, sets `MIMIR_API_BASE` on all of them. A blank
+  `MimirInstance` still means `us`, so a `us` deploy calls the same host as
+  before. `MimirInstance` must now be lowercase letters, digits and hyphens
+  (it is trimmed and lowercased first); synth fails on any other value
+  instead of building a hostname from it. An exported `MIMIR_API_BASE`
+  (`https://<host>`) overrides the instance for every function, as it
+  already did for the token issuer lookup in `./deploy.sh`.
 
 ## [1.1.4] - 2026-12-09
 

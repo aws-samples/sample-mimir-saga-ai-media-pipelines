@@ -1,6 +1,8 @@
 const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
 
 const secretsClient = new SecretsManagerClient();
+// Set by the stack from MimirInstance (lib/mimir-api-base.ts); us when unset.
+const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 let cachedMimirApiKey = null;
 
 async function getMimirApiKey() {
@@ -13,8 +15,8 @@ async function getMimirApiKey() {
   return cachedMimirApiKey;
 }
 
-async function copyMediaToPlaceholder(apiKey, sourceItemId, targetItemId, mimirInstance = 'us') {
-  const url = `https://${mimirInstance}.mjoll.no/api/v1/items/merge`;
+async function copyMediaToPlaceholder(apiKey, sourceItemId, targetItemId) {
+  const url = `${MIMIR_BASE_URL}/api/v1/items/merge`;
   
   const response = await fetch(url, {
     method: 'POST',
@@ -43,8 +45,8 @@ async function copyMediaToPlaceholder(apiKey, sourceItemId, targetItemId, mimirI
   }
 }
 
-async function updateMimirTitle(apiKey, itemId, newTitle, mimirInstance = 'us') {
-  const url = `https://${mimirInstance}.mjoll.no/api/v1/itemMetadata/${itemId}`;
+async function updateMimirTitle(apiKey, itemId, newTitle) {
+  const url = `${MIMIR_BASE_URL}/api/v1/itemMetadata/${itemId}`;
   
   const response = await fetch(url, {
     method: 'PATCH',
