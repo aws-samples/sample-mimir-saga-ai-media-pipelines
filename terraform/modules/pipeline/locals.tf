@@ -12,7 +12,11 @@ data "aws_s3_object" "manifest" {
 locals {
   manifest = var.artifact_manifest != null ? var.artifact_manifest : jsondecode(data.aws_s3_object.manifest[0].body)
 
-  mimir_api_base = "https://${var.mimir_instance}.mjoll.no"
+  # Same rule as lib/mimir-api-base.ts: trimmed and lowercased, blank means us.
+  # One base for every Lambda and runtime that calls Mimir, the integration
+  # registration and the JWT issuer discovery (mimir_auth.tf).
+  mimir_instance = lower(trimspace(var.mimir_instance)) == "" ? "us" : lower(trimspace(var.mimir_instance))
+  mimir_api_base = "https://${local.mimir_instance}.mjoll.no"
 
   embeddings_filter_enabled = var.embeddings_filter_field != ""
 

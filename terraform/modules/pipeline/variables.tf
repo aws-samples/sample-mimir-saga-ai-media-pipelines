@@ -51,13 +51,15 @@ variable "artifact_manifest" {
 # ---------------------------------------------------------------- config (CDK context / parameters.json)
 
 variable "mimir_instance" {
-  description = "Mimir instance short name; the API base is https://<instance>.mjoll.no (CDK mimirInstance)."
+  description = "Mimir instance short name; the API base is https://<instance>.mjoll.no (CDK mimirInstance). Trimmed and lowercased; blank means us. Same rule as lib/mimir-api-base.ts."
   type        = string
   default     = "us"
+  nullable    = false
 
   validation {
-    condition     = can(regex("^[a-z0-9-]+$", var.mimir_instance))
-    error_message = "mimir_instance must be lowercase letters, digits or hyphens."
+    # It becomes part of a hostname: lowercase letters, digits and inner hyphens only.
+    condition     = can(regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", lower(trimspace(var.mimir_instance)) == "" ? "us" : lower(trimspace(var.mimir_instance))))
+    error_message = "mimir_instance must be lowercase letters, digits and hyphens (e.g. us)."
   }
 }
 

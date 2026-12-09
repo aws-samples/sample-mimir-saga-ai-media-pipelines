@@ -19,7 +19,10 @@ upgrade to that version; a version without it needs only a redeploy. The
 - Terraform modules (`terraform/modules/artifacts`, `terraform/modules/pipeline`),
   a standalone example, `terraform test` suites, a Terraform CI workflow and
   `scripts/tf-parity.js`, which compares a Terraform plan with the CDK templates.
-  See [terraform/README.md](terraform/README.md).
+  See [terraform/README.md](terraform/README.md). The module variable
+  `mimir_instance` follows the same rule as `MimirInstance`
+  (`lib/mimir-api-base.ts`): it sets `MIMIR_API_BASE` on the same functions
+  and runtimes, the registration and the JWT issuer lookup.
 - A "CDK/Terraform drift check" CI job (`scripts/tf-drift-check.sh`) that fails
   a pull request changing infrastructure in `lib/` or `terraform/modules/` but
   not both, a pull request template, and a CDK and Terraform section in

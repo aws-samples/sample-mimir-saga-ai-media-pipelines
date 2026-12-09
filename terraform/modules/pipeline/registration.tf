@@ -28,7 +28,7 @@ locals {
   mimir_registration_input = {
     MimirApiKeySecretArn     = local.secret_arns["mimir-api-key"]
     WebhookTokenSecretArn    = local.secret_arns["mimir-webhook-token"]
-    MimirBaseUrl             = "https://${var.mimir_instance}.mjoll.no"
+    MimirBaseUrl             = local.mimir_api_base
     ActionsApiUrl            = "${local.api_urls["mimir-custom-actions-api"]}/actions/"
     WebhookApiUrl            = "${local.api_urls["item-change-webhook-api"]}/"
     EmbeddingsFilter         = local.mimir_embeddings_filter

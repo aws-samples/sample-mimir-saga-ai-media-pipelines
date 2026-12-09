@@ -87,7 +87,7 @@ variable "enable_embeddings_webhook" {
 }
 
 variable "mimir_instance" {
-  description = "Mimir instance name: the API is https://<mimir_instance>.mjoll.no."
+  description = "Mimir instance name: the API is https://<mimir_instance>.mjoll.no. Blank means us; lowercase letters, digits and hyphens (the module checks it, as CDK MimirInstance)."
   type        = string
   default     = "us"
 }

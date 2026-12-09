@@ -18,6 +18,7 @@ locals {
     "rough-cut-agent" = {
       protocol = "HTTP"
       env = {
+        MIMIR_API_BASE            = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN  = local.secret_arns["mimir-api-key"]
         SAGA_API_KEY_SECRET_ARN   = local.secret_arns["saga-api-key"]
         SAGA_API_URL_SECRET_ARN   = local.secret_arns["saga-api-url"]
@@ -33,9 +34,7 @@ locals {
     "mimir-mcp-server" = {
       protocol = "MCP"
       env = {
-        # CDK hard-codes https://us.mjoll.no here; derived from mimir_instance
-        # instead (same value for the default "us").
-        MIMIR_API_BASE           = "https://${var.mimir_instance}.mjoll.no"
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         SAGA_API_KEY_SECRET_ARN  = local.secret_arns["saga-api-key"]
         SAGA_API_URL_SECRET_ARN  = local.secret_arns["saga-api-url"]

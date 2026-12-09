@@ -846,3 +846,64 @@ run "existing_secret_arn_must_be_a_secrets_manager_arn" {
 
   expect_failures = [var.mimir_api_key_secret_arn, var.kms_key_arns]
 }
+
+# Same rule as lib/mimir-api-base.ts: the instance is trimmed and lowercased,
+# and every Lambda and runtime that calls Mimir, the registration and the JWT
+# issuer lookup use https://<instance>.mjoll.no.
+run "non_us_mimir_instance_sets_one_api_base_everywhere" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    mimir_instance       = " EU "
+    manage_secret_values = false
+  }
+
+  assert {
+    condition = alltrue([
+      for k in [
+        "classify-clip-handler", "item-change-webhook", "item-create-webhook",
+        "mimir-asset-handler", "mimir-asset-handler-infra", "mimir-details-handler",
+        "mimir-details-handler-infra", "mimir-logging-handler", "mimir-update-handler-infra",
+        "story-context-handler", "story-research-handler", "update-mimir-title",
+      ] : aws_lambda_function.this[k].environment[0].variables["MIMIR_API_BASE"] == "https://eu.mjoll.no"
+    ])
+    error_message = "Every Lambda that calls Mimir must get MIMIR_API_BASE https://eu.mjoll.no."
+  }
+
+  assert {
+    condition = alltrue([
+      for k in ["rough-cut-agent", "mimir-mcp-server"] :
+      aws_bedrockagentcore_agent_runtime.this[k].environment_variables["MIMIR_API_BASE"] == "https://eu.mjoll.no"
+    ])
+    error_message = "The rough cut and MCP runtimes must get MIMIR_API_BASE https://eu.mjoll.no."
+  }
+
+  assert {
+    condition     = jsondecode(aws_lambda_invocation.register_mimir_integrations[0].input).MimirBaseUrl == "https://eu.mjoll.no"
+    error_message = "The integration registration must use the same Mimir host."
+  }
+
+  assert {
+    condition     = data.http.mimir_client_config[0].url == "https://eu.mjoll.no/api/v1"
+    error_message = "The JWT issuer and audience must be read from the same Mimir host."
+  }
+}
+
+run "mimir_instance_that_is_not_a_host_label_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    mimir_instance       = "x@other.example/"
+    manage_secret_values = false
+  }
+
+  expect_failures = [var.mimir_instance]
+}

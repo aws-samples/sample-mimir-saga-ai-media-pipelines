@@ -112,6 +112,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
@@ -125,6 +126,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         OUTPUT_BUCKET_NAME       = aws_s3_bucket.this["reframed-videos"].id
         VISIBILITY_GROUP_MAP     = var.visibility_group_map
@@ -156,6 +158,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         SUMMARY_FIELD_NAME       = var.summary_field_name
       }
@@ -186,6 +189,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
@@ -279,6 +283,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
@@ -292,6 +297,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
@@ -307,6 +313,7 @@ locals {
       environment = {
         SAGA_API_KEY_SECRET_ARN  = local.secret_arns["saga-api-key"]
         SAGA_API_URL_SECRET_ARN  = local.secret_arns["saga-api-url"]
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         VECTOR_BUCKET_NAME       = local.vector_bucket_name
         VECTOR_INDEX_NAME        = "video-embeddings-index"
@@ -334,6 +341,7 @@ locals {
       layers            = []
       environment = {
         TRANSCRIPT_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
+        MIMIR_API_BASE            = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN  = local.secret_arns["mimir-api-key"]
       }
     }
@@ -374,6 +382,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
+        MIMIR_API_BASE            = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN  = local.secret_arns["mimir-api-key"]
         SAGA_API_KEY_SECRET_ARN   = local.secret_arns["saga-api-key"]
         SAGA_API_URL_SECRET_ARN   = local.secret_arns["saga-api-url"]
@@ -608,6 +617,7 @@ locals {
       layers            = []
       environment = {
         OUTPUT_BUCKET_NAME       = local.feeds_bucket_names["saga-feeds-processed"]
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         VISIBILITY_GROUP_MAP     = var.visibility_group_map
       }
@@ -622,6 +632,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
@@ -635,6 +646,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
+        MIMIR_API_BASE           = local.mimir_api_base
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
       }
     }
