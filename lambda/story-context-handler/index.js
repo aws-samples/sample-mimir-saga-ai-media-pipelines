@@ -110,6 +110,28 @@ async function checkTranscript(itemId, mimirApiKey) {
   }
 }
 
+// Assets enriched at once. Each asset makes one Mimir GET and one S3 Vectors
+// call; with every asset at once (160+ on a story with many rough cuts) the
+// 128 MB function spent its CPU opening a TLS connection per request and ran
+// past its timeout. A few at a time reuse kept-alive connections.
+const ENRICH_CONCURRENCY = 10;
+
+/**
+ * Maps items with at most `limit` calls of fn in flight; results keep input order.
+ */
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
 /**
  * Enriches a list of assets with embedding and transcript availability flags.
  * Assets with neither embeddings nor transcripts get a warning message.
@@ -118,8 +140,8 @@ async function checkTranscript(itemId, mimirApiKey) {
  * @returns {Promise<Array>} Enriched asset list with same length as input
  */
 async function enrichAssets(assets, mimirApiKey) {
-  const enriched = await Promise.all(
-    assets.map(async (asset) => {
+  const enriched = await mapWithConcurrency(
+    assets, ENRICH_CONCURRENCY, async (asset) => {
       // Saga uses 'externalId' for the Mimir item ID (when provider is 'mimir')
       const itemId = asset.externalId || asset.mimirItemId;
       if (!itemId) {
@@ -155,8 +177,7 @@ async function enrichAssets(assets, mimirApiKey) {
         timedTranscriptUrl: transcriptResult.timedTranscriptUrl,
         warning,
       };
-    })
-  );
+    });
 
   return enriched;
 }
@@ -282,3 +303,5 @@ exports.callSagaApi = callSagaApi;
 exports.checkEmbeddings = checkEmbeddings;
 exports.checkTranscript = checkTranscript;
 exports.enrichAssets = enrichAssets;
+exports.mapWithConcurrency = mapWithConcurrency;
+exports.ENRICH_CONCURRENCY = ENRICH_CONCURRENCY;

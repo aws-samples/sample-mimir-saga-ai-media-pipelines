@@ -1,6 +1,6 @@
 const { describe, it, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { callSagaApi, checkTranscript, enrichAssets } = require('./index.js');
+const { callSagaApi, checkTranscript, enrichAssets, mapWithConcurrency, ENRICH_CONCURRENCY } = require('./index.js');
 
 // Helper to mock global fetch
 function mockFetch(handler) {
@@ -261,5 +261,40 @@ describe('enrichAssets', () => {
   it('handles empty asset list', async () => {
     const result = await enrichAssets([], 'key');
     assert.equal(result.length, 0);
+  });
+
+  it('keeps at most ENRICH_CONCURRENCY Mimir calls in flight and keeps input order', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    mockFetch((url) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const id = url.split('/').pop();
+      return new Promise((resolve) => setTimeout(() => {
+        inFlight--;
+        resolve({
+          ok: true,
+          status: 200,
+          json: async () => (id.endsWith('7') ? { timedTranscriptUrl: `https://cdn.example.com/${id}.json` } : {}),
+        });
+      }, 2));
+    });
+
+    const assets = Array.from({ length: 45 }, (_, i) => (
+      { id: `a${i}`, mimirItemId: `mimir-${i}`, title: `Video ${i}`, itemType: 'video' }
+    ));
+    const result = await enrichAssets(assets, 'key');
+
+    assert.equal(maxInFlight, ENRICH_CONCURRENCY);
+    assert.deepEqual(result.map((r) => r.id), assets.map((a) => a.id));
+    assert.equal(result[7].timedTranscriptUrl, 'https://cdn.example.com/mimir-7.json');
+    assert.equal(result[8].hasTranscript, false);
+  });
+});
+
+describe('mapWithConcurrency', () => {
+  it('returns results in input order and handles fewer items than the limit', async () => {
+    const out = await mapWithConcurrency([30, 10, 20], 10, (ms, i) => new Promise((r) => setTimeout(() => r(i), ms)));
+    assert.deepEqual(out, [0, 1, 2]);
   });
 });

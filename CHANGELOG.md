@@ -79,6 +79,12 @@ and every function that calls Mimir now uses the host `MimirInstance` sets
 
 ### Fixed
 
+- A rough cut no longer fails `GatherStoryContext` with `Sandbox.Timedout`
+  on a story with many assets. `<prefix>-story-context-handler` checked
+  embeddings and transcripts for every asset at once, and on a story with
+  160 assets (rough-cut timelines and VO audio pile up on a story) the
+  128 MB function ran past its 30 s timeout. It now checks 10 assets at a
+  time, with the same result, and its timeout is 120 s (CDK and Terraform).
 - Saga feed ingestion now completes. The XML processor agent no longer puts
   the Step Functions task token in the model prompt and no longer asks the
   model to pass it back to the callback tool. The model did not copy the
