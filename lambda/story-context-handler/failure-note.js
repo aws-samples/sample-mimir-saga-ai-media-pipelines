@@ -10,9 +10,10 @@
  *
  * - Text is fixed per error: never the error cause, which can carry ids, URLs
  *   or model output. Only the execution name identifies the run.
- * - One note per run: the title carries the execution name, and an existing
- *   note with that title is updated instead of creating another, so a retried
- *   invocation never adds a duplicate.
+ * - One note per run: the first line of the description (which Saga keeps as
+ *   the title) carries the execution name, and an existing note naming that
+ *   run is updated instead of creating another, so a retried invocation never
+ *   adds a duplicate.
  * - Best effort: never throws. A failed write is logged with the HTTP status
  *   only, and the state machine still ends in HandleFailure with the original
  *   error.
@@ -61,15 +62,68 @@ function classify(error, failedState) {
   return FALLBACK;
 }
 
-/** { title, description } of the note. Fixed text plus the run name. */
+/**
+ * { title, description, run } of the note. Fixed text plus the run name.
+ *
+ * Saga stores the first line of the description as the note's title (and as
+ * the listed description), whatever title was sent. So the first line IS the
+ * title: it carries the run name and the [tag], and the note keeps its
+ * identity through that rewrite.
+ */
 function failureNoteText({ error, failedState, roughCutType, executionName }) {
   const label = LABELS[roughCutType] || LABELS['ai-vo'];
   const run = SAFE_NAME.test(String(executionName || '')) ? executionName : '';
   const [tag, reason, next] = classify(error, failedState);
+  const title = `Rough cut failed (${label})${run ? ` - run ${run}` : ''} [${tag}]`;
+  const why = reason.charAt(0).toUpperCase() + reason.slice(1);
   return {
-    title: `Rough cut failed (${label})${run ? ` - run ${run}` : ''}`,
-    description: `Rough cut failed (${label}): ${reason}\n${next}\n${run ? `Run: ${run} ` : ''}[${tag}]`,
+    title,
+    description: `${title}\n${why}\n${next}\n${run ? `Run: ${run} ` : ''}[${tag}]`,
+    run,
   };
+}
+
+/** True when `text` names run `run` ("- run <run>" or "Run: <run>"), not a run whose name extends it. */
+function namesRun(text, run) {
+  if (!run || !text) return false;
+  const s = String(text);
+  const NAME_CHAR = /[A-Za-z0-9_-]/;
+  for (const marker of [`- run ${run}`, `Run: ${run}`]) {
+    for (let i = s.indexOf(marker); i !== -1; i = s.indexOf(marker, i + 1)) {
+      const after = s.charAt(i + marker.length);
+      if (!after || !NAME_CHAR.test(after)) return true;
+    }
+  }
+  return false;
+}
+
+// How many older rough-cut notes to open (contentUrl) when none names the run
+// in its title, e.g. if Saga ever shortens a long title. shortcut: a fixed cap;
+// raise it if stories collect many failure notes.
+const CONTENT_CHECKS = 3;
+
+/**
+ * The story's note for this run, or undefined. Matches the run name in the
+ * stored title/description first, then in the content of the newest few
+ * "Rough cut failed" notes. A content fetch that fails counts as no match.
+ */
+async function findRunNote(fetchImpl, notes, run) {
+  const mine = notes.find((n) => n && (namesRun(n.title, run) || namesRun(n.description, run)));
+  if (mine) return mine;
+  const candidates = notes
+    .filter((n) => n && n.contentUrl && /^Rough cut failed/.test(String(n.title || n.description || '')))
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+    .slice(0, CONTENT_CHECKS);
+  const hits = await Promise.all(candidates.map(async (n) => {
+    try {
+      // Like the story content fetch in index.js: the URL is Saga's own, no key sent.
+      const resp = await fetchImpl(n.contentUrl, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      return resp.ok && namesRun(await resp.text(), run);
+    } catch {
+      return false;
+    }
+  }));
+  return candidates[hits.indexOf(true)];
 }
 
 // Slate rich text for the Saga UI, the same shape story-research-handler writes.
@@ -112,13 +166,14 @@ async function writeFailureNote(event, deps) {
     const [apiKey, baseUrl] = await Promise.all([deps.getSecret(keyArn), deps.getSecret(urlArn)]);
     const notesUrl = `${baseUrl}/stories/${encodeURIComponent(storyId)}/notes`;
 
-    const { title, description } = failureNoteText(event);
+    const { title, description, run } = failureNoteText(event);
     const body = { title, description, content: slate(description) };
 
-    // Dedupe: a retried invocation finds the note it already created.
+    // Dedupe: a retried invocation finds the note it already created, by the
+    // run name (the title Saga stores is our first line, not the sent title).
     const listed = await sagaCall(fetchImpl, notesUrl, apiKey, 'GET');
     const notes = Array.isArray(listed) ? listed : (listed.notes || []);
-    const existing = notes.find((n) => n && n.title && n.title.toLowerCase() === title.toLowerCase());
+    const existing = run ? await findRunNote(fetchImpl, notes, run) : undefined;
 
     let noteId = existing && existing.id;
     if (!noteId) {
@@ -138,4 +193,4 @@ async function writeFailureNote(event, deps) {
   }
 }
 
-module.exports = { writeFailureNote, failureNoteText, failureNoteEnabled, classify };
+module.exports = { writeFailureNote, failureNoteText, failureNoteEnabled, classify, namesRun };

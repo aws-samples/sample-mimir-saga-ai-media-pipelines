@@ -46,9 +46,13 @@ upgrade to that version; a version without it needs only a redeploy. The
   soundbite are dropped (that audio plays from V1) and the rest are trimmed to
   the end of V1. A2 is not part of the Cutter timeline, so a 92 s cut was
   reported as 217 s with an `audio-past-v1` warning.
-- A failed rough cut now leaves a note producers can see: a Saga story note
-  (`/stories/{id}/notes`, as story research writes) titled `Rough cut failed
-  (<type>) - run <execution name>`, with the reason and what to do next. It
+- A failed rough cut now leaves a Saga story note (`/stories/{id}/notes`, as
+  story research writes) titled `Rough cut failed (<type>) - run <execution
+  name> [<reason>]`, with the reason and what to do next. Saga keeps the
+  note's first line as its title, so that line carries the run name, and a
+  retried write updates the run's note instead of adding a second one.
+  Producers see the note only when the stack's Saga key is org-scoped: a
+  tenant-scoped key writes notes with bare `NTE-` ids. It
   also covers timeouts and story-read failures, which the agent never saw.
   The rough-cut state machine writes it through `story-context-handler`'s
   existing Saga access, so no new permissions or secrets; a failed write

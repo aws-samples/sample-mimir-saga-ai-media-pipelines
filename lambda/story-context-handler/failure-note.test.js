@@ -1,7 +1,7 @@
 // Run with: node --test   (from lambda/story-context-handler)
 //
 // The rough-cut failure note (#77): text per failure reason, one note per run
-// (dedupe by title), a failed write swallowed and logged, and the
+// (dedupe by the run name Saga keeps in the title), a failed write swallowed and logged, and the
 // ROUGH_CUT_FAILURE_NOTE switch. fetch is a fake; nothing reaches Saga.
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
@@ -64,8 +64,10 @@ describe('failure note text', () => {
   for (const [error, failedState, reason, next, tag] of cases) {
     it(`${error} from ${failedState}`, () => {
       const { title, description } = failureNoteText(event({ error, failedState }));
-      assert.equal(title, `Rough cut failed (Generate VOSOT) - run ${RUN}`);
-      assert.ok(description.startsWith(`Rough cut failed (Generate VOSOT): ${reason}`), description);
+      assert.equal(title, `Rough cut failed (Generate VOSOT) - run ${RUN} ${tag}`);
+      const lines = description.split('\n');
+      assert.equal(lines[0], title); // Saga keeps the first line as the title
+      assert.equal(lines[1].toLowerCase(), reason.toLowerCase());
       assert.ok(description.includes(next), description);
       assert.ok(description.endsWith(`Run: ${RUN} ${tag}`), description);
     });
@@ -81,7 +83,7 @@ describe('failure note text', () => {
     const { title, description } = failureNoteText(event({
       executionName: 'x arn:aws:states:us-east-1:123456789012:execution', cause: 'arn:aws:secret token=abc',
     }));
-    assert.equal(title, 'Rough cut failed (Generate VOSOT)');
+    assert.equal(title, 'Rough cut failed (Generate VOSOT) [RoughCutNoSoundbite]');
     assert.doesNotMatch(title + description, /arn|token|123456789012|story-1/);
   });
 });
@@ -96,25 +98,73 @@ describe('writeFailureNote', () => {
     assert.equal(saga.calls[2].url, 'https://saga.example.com/v1/stories/story-1/notes/ORG-NTE-new');
     assert.equal(saga.calls[0].headers['x-api-key'], 'FAKE-SAGA-KEY');
     const patch = saga.calls[2].body;
-    assert.equal(patch.title, `Rough cut failed (Generate VOSOT) - run ${RUN}`);
+    assert.equal(patch.title, `Rough cut failed (Generate VOSOT) - run ${RUN} [RoughCutNoSoundbite]`);
     assert.match(patch.description, /\[RoughCutNoSoundbite\]$/);
     assert.equal(patch.content.document[0].children[0].text, patch.description.split('\n')[0]);
   });
 
-  it('dedupes: a retry finds its own note by title and updates it instead of adding one', async () => {
-    const title = `Rough cut failed (Generate VOSOT) - run ${RUN}`;
-    const saga = fakeSaga({ notes: [{ id: 'ORG-NTE-other', title: 'Key Facts' }, { id: 'ORG-NTE-mine', title }] });
+  // A note as Saga's GET /stories/{id}/notes returns it after the write: the
+  // title and description are both the first line of the sent description.
+  const stored = (id, run = RUN, over = {}) => {
+    const first = failureNoteText(event({ executionName: run })).title;
+    return { contentUrl: `https://content.example.com/${id}`, createdAt: '2026-12-09T03:58:00.000Z', description: first,
+      entityId: 'story-1', id, title: first, type: 'note', updatedAt: '2026-12-09T03:58:01.000Z', ...over };
+  };
+
+  it('dedupes: a retry finds its own note under the title Saga stored and updates it', async () => {
+    const saga = fakeSaga({ notes: [{ id: 'NTE-other', title: 'Key Facts' }, stored('NTE-mine')] });
     const r = await writeFailureNote(event(), { getSecret, fetch: saga.fetch });
     assert.equal(r.written, true);
     assert.equal(r.updated, true);
     assert.deepEqual(saga.calls.map((c) => c.method), ['GET', 'PATCH']);
-    assert.match(saga.calls[1].url, /\/notes\/ORG-NTE-mine$/);
+    assert.match(saga.calls[1].url, /\/notes\/NTE-mine$/);
   });
 
-  it('a different run on the same story gets its own note', async () => {
-    const saga = fakeSaga({ notes: [{ id: 'ORG-NTE-old', title: 'Rough cut failed (Generate VOSOT) - run generate-vosot-1-old' }] });
+  it('dedupes on the stored title even when Saga drops the sent title entirely', async () => {
+    // The shape seen live before this fix: title = description = first line.
+    const first = failureNoteText(event()).description.split('\n')[0];
+    const saga = fakeSaga({ notes: [stored('NTE-mine', RUN, { title: first, description: first })] });
+    assert.equal((await writeFailureNote(event(), { getSecret, fetch: saga.fetch })).updated, true);
+  });
+
+  it('dedupes on the shape read live after this fix: title kept, description = second line', async () => {
+    const { title, description } = failureNoteText(event());
+    const saga = fakeSaga({ notes: [stored('NTE-mine', RUN, { title, description: description.split('\n')[1] })] });
+    const r = await writeFailureNote(event(), { getSecret, fetch: saga.fetch });
+    assert.equal(r.updated, true);
+    assert.deepEqual(saga.calls.map((c) => c.method), ['GET', 'PATCH']);
+  });
+
+  it('a different run on the same story gets its own note, also when its name extends this one', async () => {
+    const saga = fakeSaga({ notes: [stored('NTE-old', 'generate-vosot-1-old'), stored('NTE-longer', `${RUN}-2`)] });
     await writeFailureNote(event(), { getSecret, fetch: saga.fetch });
-    assert.deepEqual(saga.calls.map((c) => c.method), ['GET', 'POST', 'PATCH']);
+    const notesCalls = saga.calls.filter((c) => !c.url.startsWith('https://content.example.com/'));
+    assert.deepEqual(notesCalls.map((c) => c.method), ['GET', 'POST', 'PATCH']);
+  });
+
+  it('falls back to the Run line in contentUrl when the stored title does not name the run', async () => {
+    const cut = 'Rough cut failed (Generate VOSOT) - run generate-vo'; // e.g. a shortened title
+    const notes = [stored('NTE-mine', RUN, { title: cut, description: cut })];
+    const saga = fakeSaga({ notes });
+    const contentFetch = async (url, opts) => {
+      if (url === 'https://content.example.com/NTE-mine') {
+        assert.equal(opts.headers, undefined); // no Saga key to the content URL
+        return { ok: true, status: 200, text: async () => JSON.stringify({ document: [{ children: [{ text: `Run: ${RUN} [RoughCutNoSoundbite]` }] }] }) };
+      }
+      return saga.fetch(url, opts);
+    };
+    const r = await writeFailureNote(event(), { getSecret, fetch: contentFetch });
+    assert.equal(r.updated, true);
+    assert.deepEqual(saga.calls.map((c) => c.method), ['GET', 'PATCH']);
+  });
+
+  it('a content fetch that fails counts as no match: one new note, nothing thrown', async () => {
+    const cut = 'Rough cut failed (Generate VOSOT)';
+    const saga = fakeSaga({ notes: [stored('NTE-x', RUN, { title: cut, description: cut })] });
+    const f = async (url, opts) => (url.startsWith('https://content.example.com/') ? { ok: false, status: 403 } : saga.fetch(url, opts));
+    const r = await writeFailureNote(event(), { getSecret, fetch: f });
+    assert.equal(r.written, true);
+    assert.equal(r.updated, false);
   });
 
   for (const method of ['GET', 'POST', 'PATCH']) {
