@@ -16,6 +16,19 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ### Fixed
 
+- Saga feed ingestion now completes. The XML processor agent no longer puts
+  the Step Functions task token in the model prompt and no longer asks the
+  model to pass it back to the callback tool. The model did not copy the
+  ~1 KB token exactly, so `SendTaskSuccess` failed with `InvalidToken` and
+  the `InvokeXmlProcessorAgent` state waited out its 300 s timeout. The tool
+  now takes only the mapped JSON and sends it with the real token from the
+  request. If the agent finishes without calling the tool, or raises, the
+  agent sends `SendTaskFailure` (`NoCallback`, `ProcessingError`) with the
+  real token, and each invocation sends exactly one callback. The tool now
+  takes the mapped feed as an object instead of a JSON string: Nova Pro
+  often broke the escaped JSON (with HTML in it) inside a string argument,
+  and the agent then failed `ModelErrorException` ("Model produced invalid
+  sequence as part of ToolUse").
 - Every Lambda and AgentCore runtime that calls the Mimir API now uses the
   host set by `MimirInstance` (`https://<MimirInstance>.mjoll.no`), and so
   does the registration of the custom actions and webhooks. Before, only the

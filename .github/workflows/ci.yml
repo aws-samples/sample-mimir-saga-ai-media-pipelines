@@ -23,10 +23,12 @@ jobs:
       fail-fast: false
       matrix:
         # Each Python version matches that directory's container image
-        # (FROM line in its Dockerfile). The two requirements files pin
+        # (FROM line in its Dockerfile). The requirements files pin
         # conflicting boto3 versions, so each directory gets its own job.
         include:
           - dir: agents/rough-cut-agent
+            python: '3.13'
+          - dir: agents/xml-processor-agent
             python: '3.13'
           - dir: lambda/graphics-overlay-handler
             python: '3.12'
