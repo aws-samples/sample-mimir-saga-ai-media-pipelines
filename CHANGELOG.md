@@ -14,11 +14,37 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-09
+
+A patch release that makes a story's first rough cut work and run faster.
+A cut no longer fails `RoughCutNoVideo` or comes out short because its clips
+were embedded in the same run
+([#82](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/82)),
+and those clips are embedded 10 at a time instead of 3
+([#83](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/83)).
+A Generate Package cut fills V1 to its length floor when B-roll runs out, a
+failed rough cut leaves a Saga story note
+([#80](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/80)),
+and fresh builds of the Mimir MCP server start again
+([#40](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/40)).
+
 ### Upgrade steps
 
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.3 and v1.1.4. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no). The
+  redeploy rebuilds the `mimir-mcp-server` image.
+- One new optional deploy setting, `RoughCutEmbedConcurrency` (1-30,
+  default 10). Nothing to do in Mimir or Saga.
 - `ROUGH_CUT_FAILURE_NOTE` is now read by the `<prefix>-story-context-handler`
   Lambda, not the rough-cut agent. If you set it to `false` on the agent, set
   it on that Lambda instead.
+
+### Known issues
+
+- Producers see a failed rough cut's Saga note only when the stack's Saga key
+  is org-scoped. With a tenant-scoped key the note is written with a bare
+  `NTE-` id and does not show on the story.
 
 ### Changed
 
@@ -611,7 +637,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.0...v1.1.1
