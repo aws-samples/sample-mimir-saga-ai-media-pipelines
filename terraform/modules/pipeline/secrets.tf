@@ -21,7 +21,10 @@ resource "aws_secretsmanager_secret" "this" {
 
   name        = "${var.name_prefix}-${each.key}"
   description = each.value
-  tags        = local.tags
+  # force_destroy deletes at once (no recovery window) so a test copy can be
+  # recreated with the same names; otherwise the Secrets Manager default (30 days).
+  recovery_window_in_days = var.force_destroy ? 0 : null
+  tags                    = local.tags
 }
 
 # ---------------------------------------------------------------- input values

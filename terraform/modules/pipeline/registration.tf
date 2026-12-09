@@ -10,28 +10,12 @@
 # Secrets Manager, so no secret reaches state. The input and the Lambda's
 # result are stored in state.
 #
-# CONTRACT-GAP (stream B, lambda/register-mimir-integrations/index.js):
-#   1. Accept a Terraform event: when event.tf is present, map tf.action
-#      create|update|delete to RequestType Create|Update|Delete, read the
-#      properties from the top level of the event (same keys as the CFN
-#      ResourceProperties below), skip sendResponse (no ResponseURL), and
-#      return a JSON result instead.
-#   2. Support ActionSuffix: append "-<suffix>" to every custom action
-#      externalId and " (<suffix>)" to its label, and insert " (<suffix>)"
-#      after "Embed Video Content" in embed webhook labels (before the
-#      " [field=value]" part), in register AND delete paths, so two copies in
-#      one tenant never match each other's items. Empty suffix = today's names.
-#   3. Delete already tolerates missing items (non-2xx responses are not
-#      errors, a failed list is treated as empty, and the handler reports
-#      success on any error), so a destroy never blocks on Mimir. Keep that
-#      for tf.action "delete". For create/update the handler also reports
-#      success on errors (CDK: "don't fail the stack"); with Terraform that
-#      hides a failed registration, so returning {"warning": "..."} in the
-#      result (visible in state) is the minimum; throwing would fail apply.
-#
-# CONTRACT-GAP (stream C): the invocation must run after the Mimir API key and
-# webhook token secret VERSIONS exist (CDK needed a second deploy for this).
-# Add the version resources to depends_on below at integration.
+# The handler maps a Terraform event (event.tf.action create|update|delete)
+# to its CloudFormation RequestType, takes the same properties from the top of
+# the event, returns a JSON result instead of calling a ResponseURL, and
+# applies ActionSuffix to externalIds and labels (see the handler and its
+# terraform-invocation test). Delete tolerates missing items, so a destroy
+# never blocks on Mimir.
 
 locals {
   mimir_registration_enabled = var.register_mimir_integrations
@@ -66,6 +50,10 @@ resource "aws_lambda_invocation" "register_mimir_integrations" {
     trigger = var.mimir_registration_trigger
   }
 
-  # CONTRACT-GAP: add the secret version resources here, e.g.
-  # depends_on = [aws_secretsmanager_secret_version.mimir_api_key, aws_secretsmanager_secret_version.mimir_webhook_token]
+  # The Lambda reads these secrets, so their values must exist first (the CDK
+  # path needed a second deploy for this).
+  depends_on = [
+    aws_secretsmanager_secret_version.mimir_api_key,
+    aws_secretsmanager_secret_version.mimir_webhook_token,
+  ]
 }

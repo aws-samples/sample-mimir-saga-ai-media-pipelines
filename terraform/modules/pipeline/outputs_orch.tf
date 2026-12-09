@@ -29,9 +29,8 @@ locals {
   # they cannot be derived from the name. Consumers read them from SSM
   # (local.agentcore_ssm_parameter_names) or use this resource-derived map
   # where no cycle arises.
-  # CONTRACT-GAP: the contract asks for name-derived runtime ARNs; that is not
-  # possible. Stream C should grant bedrock-agentcore:InvokeAgentRuntime on
-  # local.agent_runtime_arn_pattern and pass SSM parameter names, not ARNs.
+  # Lambdas therefore read runtime ARNs from SSM (parameter names in env vars)
+  # and are granted bedrock-agentcore:InvokeAgentRuntime on runtime/*, as in CDK.
   agent_runtime_arns        = { for k, r in aws_bedrockagentcore_agent_runtime.this : k => r.agent_runtime_arn }
   agent_runtime_arn_pattern = "arn:${local.partition}:bedrock-agentcore:${local.region}:${local.account_id}:runtime/${local.agentcore_name_prefix}_*"
 

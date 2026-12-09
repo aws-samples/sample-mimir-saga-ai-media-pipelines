@@ -1,7 +1,8 @@
 # Step Functions: the 10 state machines, rendered from the same
 # state-machines/<file>.asl.json files the CDK stacks read, with the
 # placeholders listed in state-machines/substitutions.json resolved from the
-# module's interface locals. Logging ALL with execution data to
+# module's interface locals. Logging ALL (execution data only for the
+# Express webhook machine, as in CDK) to
 # /aws/vendedlogs/states/<name>, X-Ray tracing on. Timeouts live in the
 # definitions.
 #
@@ -84,8 +85,9 @@ resource "aws_sfn_state_machine" "this" {
   )))
 
   logging_configuration {
-    log_destination        = "${aws_cloudwatch_log_group.sfn[each.key].arn}:*"
-    include_execution_data = true
+    log_destination = "${aws_cloudwatch_log_group.sfn[each.key].arn}:*"
+    # CDK sets IncludeExecutionData only on the Express webhook state machine.
+    include_execution_data = each.key == "saga-feeds-webhook"
     level                  = "ALL"
   }
 

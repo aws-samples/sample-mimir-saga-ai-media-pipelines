@@ -281,11 +281,9 @@ resource "aws_cloudwatch_log_delivery" "agent_traces" {
 # -----------------------------------------------------------------------------
 # SSM parameters (CDK: /agentcore/... and /fonn-custom-actions/agentcore/...,
 # here under var.ssm_prefix). Runtime code reads runtime-arn and memory-id.
-# CONTRACT-GAP: stream B must make get-agentcore-parameters,
-# invoke-xml-processor-agent and invoke-rough-cut-agent read these paths from
-# env vars, and stream C must set those env vars to
-# local.agentcore_ssm_parameter_names (outputs_orch.tf) and grant ssm:GetParameter
-# on them. The CDK "codebuild-project-name" parameters are not created: no
+# get-agentcore-parameters, invoke-xml-processor-agent and
+# invoke-rough-cut-agent read these paths from env vars that lambda.tf sets
+# from local.agentcore_ssm_parameter_names (outputs_orch.tf). The CDK "codebuild-project-name" parameters are not created: no
 # CodeBuild project exists per agent here and nothing reads them.
 # -----------------------------------------------------------------------------
 
