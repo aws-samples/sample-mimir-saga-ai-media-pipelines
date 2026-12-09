@@ -29,6 +29,9 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ### Fixed
 
+- The Mimir MCP server image builds again: `mcp` is pinned below 2.0, which
+  removed `mcp.server.fastmcp`. A fresh image build exited at start-up and
+  AgentCore reported "The runtime process exited unexpectedly".
 - A Generate Package cut no longer comes out short or with a gap in V1 when
   the story's B-roll runs out
   ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78)).
