@@ -14,7 +14,7 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
-## [1.1.3] - TBD
+## [1.1.3] - 2026-12-09
 
 A patch release that makes rough cuts more reliable
 ([#76](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/76)).
@@ -42,8 +42,9 @@ stack.
 
 ### Known issues
 
-- A Generate Package cut can come out a little under the length floor
-  (67.5 s for the 90 s target) and is not padded.
+- A Generate Package cut can come out short (under the 67.5 s floor for
+  the 90 s target) or leave a gap in V1 when the story does not have enough
+  B-roll to fill the cut. Short cuts are not padded.
   ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78))
 - Saga does not return or show the `roughCutStatus` field, so producers do
   not see the rough-cut note yet.
