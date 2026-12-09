@@ -12,10 +12,179 @@ const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client
 
 const secretsClient = new SecretsManagerClient();
 
+// ---------------------------------------------------------------------------
+// MDF schema for the Reframe + Graphics custom action.
+//
+// Four producer-editable fields that each override one slot of the auto-
+// generated graphics overlay. The `fieldId` values here are the keys Mimir
+// posts back on the webhook as `actionData[fieldId]`, so downstream Lambdas
+// (mimir-handler, classify-category-handler, vertical-reframe-handler) read
+// them by these exact names.
+//
+// Schema shape follows Mimir's MdfField + LayoutSettings contract:
+//   fields[] carry the data model (id/fieldId/type/required/alternatives)
+//   view[]   carries the UI layout (id/fieldId/label/visible/flex)
+// Labels live on the view entry, not on the field itself. Setting a label on
+// the field is silently dropped and the admin UI then shows the Metadata tab
+// with empty rows (observed on the first deploy of this action).
+//
+// Field IDs are deterministic (fixed UUIDs) so re-registering the action in
+// place keeps a stable identity.
+// ---------------------------------------------------------------------------
+const REFRAME_WITH_GRAPHICS_FIELD_IDS = {
+  title:       'a1b2c3d4-0000-4000-8000-000000000001',
+  summary:     'a1b2c3d4-0000-4000-8000-000000000002',
+  gfxTemplate: 'a1b2c3d4-0000-4000-8000-000000000003',
+  toa:         'a1b2c3d4-0000-4000-8000-000000000004',
+};
+
+// Choice options for `gfx_template`. These values are the ONLY ones the
+// classifier Lambda is allowed to pick from when auto-selecting, so what the
+// producer sees in the dropdown and what the AI picks always align.
+const GFX_TEMPLATE_OPTIONS = [
+  'BREAKING NEWS',
+  'ENTERTAINMENT NEWS',
+  'LOCAL NEWS',
+  'NATIONAL NEWS',
+  'NEWS & POLITICS',
+  'SPORTS',
+  'WEATHER',
+  'WORLD NEWS',
+];
+
+// Exported so tests and the deploy-time dry-run can validate the shape
+// without executing the custom-resource handler.
+module.exports.REFRAME_WITH_GRAPHICS_FIELD_IDS = REFRAME_WITH_GRAPHICS_FIELD_IDS;
+module.exports.GFX_TEMPLATE_OPTIONS = GFX_TEMPLATE_OPTIONS;
+
+const REFRAME_WITH_GRAPHICS_MDF_SCHEMAS = {
+  mainSchema: {
+    id: 'a1b2c3d4-0000-4000-8000-000000000000',
+    label: 'Reframe + Graphics metadata',
+    active: true,
+    isSubtype: false,
+    fields: [
+      {
+        id: REFRAME_WITH_GRAPHICS_FIELD_IDS.title,
+        fieldId: 'title',
+        type: 'text',
+        required: false,
+      },
+      {
+        id: REFRAME_WITH_GRAPHICS_FIELD_IDS.summary,
+        fieldId: 'summary',
+        type: 'text',
+        required: false,
+      },
+      {
+        id: REFRAME_WITH_GRAPHICS_FIELD_IDS.gfxTemplate,
+        fieldId: 'gfx_template',
+        type: 'choice',
+        required: false,
+        alternatives: GFX_TEMPLATE_OPTIONS.map((v) => ({
+          value: v,
+          label: v,
+        })),
+      },
+      {
+        id: REFRAME_WITH_GRAPHICS_FIELD_IDS.toa,
+        fieldId: 'toa',
+        type: 'checkbox',
+        required: false,
+      },
+    ],
+    view: [
+      {
+        id: REFRAME_WITH_GRAPHICS_FIELD_IDS.title,
+        fieldId: 'title',
+        visible: true,
+        label: 'Title',
+        flex: 12,
+      },
+      {
+        id: REFRAME_WITH_GRAPHICS_FIELD_IDS.summary,
+        fieldId: 'summary',
+        visible: true,
+        label: 'Summary',
+        flex: 12,
+      },
+      {
+        id: REFRAME_WITH_GRAPHICS_FIELD_IDS.gfxTemplate,
+        fieldId: 'gfx_template',
+        visible: true,
+        label: 'GFX',
+        flex: 12,
+      },
+      {
+        id: REFRAME_WITH_GRAPHICS_FIELD_IDS.toa,
+        fieldId: 'toa',
+        visible: true,
+        label: 'Add Text on Scr',
+        flex: 12,
+      },
+    ],
+  },
+  subTypes: [],
+};
+
+module.exports.REFRAME_WITH_GRAPHICS_MDF_SCHEMAS = REFRAME_WITH_GRAPHICS_MDF_SCHEMAS;
+
 async function getMimirApiKey(secretArn) {
   const response = await secretsClient.send(new GetSecretValueCommand({ SecretId: secretArn }));
   return response.SecretString;
 }
+
+// ---------------------------------------------------------------------------
+// Webhook authentication.
+//
+// The Mimir Webhooks API rejects any request without this header (see
+// lambda/webhook-authorizer). Every webhook we register, and every other Mimir
+// webhook that points at our webhook API (for example ones created with
+// scripts/create-mimir-webhook.sh), gets the header on each deploy. The header
+// VALUE is a secret: it is never logged, and never returned to CloudFormation.
+// ---------------------------------------------------------------------------
+const WEBHOOK_TOKEN_HEADER = 'x-mimir-webhook-token';
+module.exports.WEBHOOK_TOKEN_HEADER = WEBHOOK_TOKEN_HEADER;
+
+/** Returns `headers` with exactly one WEBHOOK_TOKEN_HEADER entry set to `token`. */
+function withWebhookToken(headers, token) {
+  const others = (Array.isArray(headers) ? headers : [])
+    .filter((h) => String(h.headerField || '').toLowerCase() !== WEBHOOK_TOKEN_HEADER);
+  return [...others, { headerField: WEBHOOK_TOKEN_HEADER, headerValue: token }];
+}
+
+function hasWebhookToken(headers, token) {
+  return (Array.isArray(headers) ? headers : []).some(
+    (h) => String(h.headerField || '').toLowerCase() === WEBHOOK_TOKEN_HEADER && h.headerValue === token
+  );
+}
+
+/**
+ * Adds the token header to every existing Mimir webhook whose URL is on our
+ * webhook API and does not already carry the current token. Matching is by
+ * URL prefix, not label, so webhooks created outside this Lambda are covered.
+ */
+async function ensureWebhookTokenOnApiWebhooks(apiKey, mimirBaseUrl, webhookApiUrl, token) {
+  const existing = await mimirRequest('GET', '/config/api/v1/config/webhooks', apiKey, mimirBaseUrl);
+  if (!existing.ok || !Array.isArray(existing.data)) {
+    throw new Error(`Could not list Mimir webhooks to set the auth header (status ${existing.status})`);
+  }
+  const results = [];
+  for (const w of existing.data) {
+    if (typeof w.url !== 'string' || !w.url.startsWith(webhookApiUrl)) continue;
+    if (hasWebhookToken(w.headers, token)) continue;
+    const res = await mimirRequest('PUT', `/config/api/v1/config/webhooks/${w.id}`, apiKey, mimirBaseUrl, {
+      ...w,
+      headers: withWebhookToken(w.headers, token),
+    });
+    results.push({ webhook: w.label, operation: 'auth-header-added', status: res.status });
+    console.log(`Added ${WEBHOOK_TOKEN_HEADER} header to webhook: ${w.label} (id: ${w.id}) → ${res.status}`);
+  }
+  return results;
+}
+
+module.exports.withWebhookToken = withWebhookToken;
+module.exports.ensureWebhookTokenOnApiWebhooks = ensureWebhookTokenOnApiWebhooks;
 
 async function mimirRequest(method, path, apiKey, mimirBaseUrl, body = null) {
   const url = `${mimirBaseUrl}${path}`;
@@ -102,8 +271,12 @@ async function registerCustomActions(apiKey, mimirBaseUrl, actionsApiUrl) {
       icon: '',
       includeJWT: true,
       allowedBy: { type: 'everyone' },
-      mdfSchemas: null,
-      metadataEnabled: false
+      // Optional producer-supplied overrides for the graphics overlay.
+      // When a field is left blank the pipeline falls back to the AI-generated
+      // value (category, kicker lines, headline) for that slot. `toa` is a
+      // strict opt-in — captions are only burned in when the box is checked.
+      metadataEnabled: true,
+      mdfSchemas: REFRAME_WITH_GRAPHICS_MDF_SCHEMAS,
     },
     {
       label: 'Reframe Custom',
@@ -144,45 +317,124 @@ async function registerCustomActions(apiKey, mimirBaseUrl, actionsApiUrl) {
   return results;
 }
 
-async function registerWebhooks(apiKey, mimirBaseUrl, webhookApiUrl) {
-  const webhooks = [
-    {
-      type: 'itemCreation',
-      label: 'Embed Video Content',
-      url: `${webhookApiUrl}webhook/item-embed`,
-      condition: { criteria: 'itemTypeEquals', itemType: 'video' },
-      headers: [
-        { headerField: 'Content-Type', headerValue: 'application/json' }
-      ],
-      protected: false
-    }
-  ];
+// ---------------------------------------------------------------------------
+// Embedding webhook ('Embed Video Content').
+//
+// Without a filter: one itemCreation webhook for every video item.
+// With a filter (EmbeddingsFilterField + EmbeddingsFilterValues): Mimir
+// webhook conditions support `metadataEquals` (one field, one value) and
+// combine multiple conditions with AND only, so we register one webhook per
+// accepted value, each with condition
+//   itemTypeEquals video AND metadataEquals <field> = <value>.
+// Labels identify our webhooks (Mimir webhooks have no externalId):
+//   'Embed Video Content'                    unfiltered
+//   'Embed Video Content [<field>=<value>]'  one per filter value
+// EnableEmbeddingsWebhook=false registers none and removes any of ours.
+// ---------------------------------------------------------------------------
+const EMBED_WEBHOOK_LABEL = 'Embed Video Content';
 
-  // Get existing webhooks
+function isEmbedWebhookLabel(label) {
+  return label === EMBED_WEBHOOK_LABEL || (typeof label === 'string' && label.startsWith(`${EMBED_WEBHOOK_LABEL} [`));
+}
+
+/**
+ * Parses the EmbeddingsFilter custom-resource property: '' / undefined means
+ * no filter, otherwise a JSON string {"field": "...", "values": ["..."]}.
+ */
+function parseEmbeddingsFilter(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const field = typeof parsed?.field === 'string' ? parsed.field.trim() : '';
+  const values = Array.isArray(parsed?.values) ? parsed.values.map(String).filter((v) => v !== '') : [];
+  if (!field || values.length === 0) {
+    throw new Error('EmbeddingsFilter needs a non-empty "field" and at least one value');
+  }
+  return { field, values: [...new Set(values)] };
+}
+
+function buildEmbedWebhooks(webhookApiUrl, filter, webhookToken) {
+  const contentType = [{ headerField: 'Content-Type', headerValue: 'application/json' }];
+  const base = {
+    type: 'itemCreation',
+    url: `${webhookApiUrl}webhook/item-embed`,
+    // The webhook API rejects calls without the token header.
+    headers: webhookToken ? withWebhookToken(contentType, webhookToken) : contentType,
+    protected: false
+  };
+  const videoOnly = { criteria: 'itemTypeEquals', itemType: 'video' };
+
+  if (!filter) {
+    return [{ ...base, label: EMBED_WEBHOOK_LABEL, condition: videoOnly }];
+  }
+  return filter.values.map((value) => ({
+    ...base,
+    label: `${EMBED_WEBHOOK_LABEL} [${filter.field}=${value}]`,
+    condition: {
+      criteria: 'and',
+      conditions: [
+        videoOnly,
+        { criteria: 'metadataEquals', metadataField: filter.field, value },
+      ],
+    },
+  }));
+}
+
+/**
+ * Brings Mimir's embed webhooks in line with `desired`: updates same-label
+ * webhooks in place, creates missing ones, then deletes any other webhook
+ * with one of our labels (e.g. the unfiltered one after a filter is set, or
+ * duplicates). Deletes run only when every upsert succeeded, so a failed
+ * create never leaves the stack with no embed webhook.
+ */
+async function registerWebhooks(apiKey, mimirBaseUrl, webhookApiUrl, filter = null, enabled = true, webhookToken = null) {
+  const desired = enabled ? buildEmbedWebhooks(webhookApiUrl, filter, webhookToken) : [];
+
   const existing = await mimirRequest('GET', '/config/api/v1/config/webhooks', apiKey, mimirBaseUrl);
-  const existingWebhooks = existing.ok && Array.isArray(existing.data) ? existing.data : [];
+  if (!existing.ok || !Array.isArray(existing.data)) {
+    throw new Error(`Could not list Mimir webhooks (status ${existing.status})`);
+  }
+  const ours = existing.data.filter((w) => isEmbedWebhookLabel(w.label));
 
   const results = [];
+  const keptIds = new Set();
+  let allOk = true;
 
-  for (const webhook of webhooks) {
-    // Match by label (webhooks don't have externalId)
-    const match = existingWebhooks.find(w => w.label === webhook.label);
-
+  for (const webhook of desired) {
+    const match = ours.find((w) => w.label === webhook.label && !keptIds.has(w.id));
+    let res;
     if (match) {
-      // Update existing webhook
-      const res = await mimirRequest('PUT', `/config/api/v1/config/webhooks/${match.id}`, apiKey, mimirBaseUrl, { ...webhook, id: match.id });
+      keptIds.add(match.id);
+      res = await mimirRequest('PUT', `/config/api/v1/config/webhooks/${match.id}`, apiKey, mimirBaseUrl, { ...webhook, id: match.id });
       results.push({ webhook: webhook.label, operation: 'updated', status: res.status });
       console.log(`Updated webhook: ${webhook.label} (id: ${match.id}) → ${res.status}`);
     } else {
-      // Create new webhook
-      const res = await mimirRequest('POST', '/config/api/v1/config/webhooks', apiKey, mimirBaseUrl, webhook);
+      res = await mimirRequest('POST', '/config/api/v1/config/webhooks', apiKey, mimirBaseUrl, webhook);
+      if (res.ok && res.data && res.data.id) keptIds.add(res.data.id);
       results.push({ webhook: webhook.label, operation: 'created', status: res.status });
       console.log(`Created webhook: ${webhook.label} → ${res.status}`);
     }
+    if (!res.ok) allOk = false;
+  }
+
+  const stale = ours.filter((w) => !keptIds.has(w.id));
+  if (!allOk) {
+    console.warn(`Skipped removing ${stale.length} stale embed webhook(s): an update or create failed`);
+    return results;
+  }
+  for (const w of stale) {
+    const res = await mimirRequest('DELETE', `/config/api/v1/config/webhooks/${w.id}`, apiKey, mimirBaseUrl);
+    results.push({ webhook: w.label, operation: 'deleted', status: res.status });
+    console.log(`Deleted stale webhook: ${w.label} (id: ${w.id}) → ${res.status}`);
   }
 
   return results;
 }
+
+module.exports.EMBED_WEBHOOK_LABEL = EMBED_WEBHOOK_LABEL;
+module.exports.isEmbedWebhookLabel = isEmbedWebhookLabel;
+module.exports.parseEmbeddingsFilter = parseEmbeddingsFilter;
+module.exports.buildEmbedWebhooks = buildEmbedWebhooks;
+module.exports.registerWebhooks = registerWebhooks;
 
 async function deleteCustomActions(apiKey, mimirBaseUrl) {
   const existing = await mimirRequest('GET', '/config/api/v1/config/customActions', apiKey, mimirBaseUrl);
@@ -202,10 +454,8 @@ async function deleteWebhooks(apiKey, mimirBaseUrl) {
   const existing = await mimirRequest('GET', '/config/api/v1/config/webhooks', apiKey, mimirBaseUrl);
   const existingWebhooks = existing.ok && Array.isArray(existing.data) ? existing.data : [];
 
-  const ourLabels = ['Embed Video Content'];
-
   for (const webhook of existingWebhooks) {
-    if (ourLabels.includes(webhook.label)) {
+    if (isEmbedWebhookLabel(webhook.label)) {
       await mimirRequest('DELETE', `/config/api/v1/config/webhooks/${webhook.id}`, apiKey, mimirBaseUrl);
       console.log(`Deleted webhook: ${webhook.label} (id: ${webhook.id})`);
     }
@@ -251,22 +501,31 @@ exports.handler = async (event, context) => {
   const mimirBaseUrl = props.MimirBaseUrl;
   const actionsApiUrl = props.ActionsApiUrl;
   const webhookApiUrl = props.WebhookApiUrl;
+  const webhookTokenSecretArn = props.WebhookTokenSecretArn;
 
   try {
     const apiKey = await getMimirApiKey(mimirApiKeySecretArn);
 
     if (event.RequestType === 'Create' || event.RequestType === 'Update') {
+      const embeddingsFilter = parseEmbeddingsFilter(props.EmbeddingsFilter);
+      const embeddingsWebhookEnabled = props.EmbeddingsWebhookEnabled !== 'false';
       console.log(`Registering Mimir integrations (${event.RequestType})...`);
       console.log(`  Mimir: ${mimirBaseUrl}`);
       console.log(`  Actions API: ${actionsApiUrl}`);
       console.log(`  Webhook API: ${webhookApiUrl}`);
+      console.log(`  Embeddings webhook: ${!embeddingsWebhookEnabled ? 'disabled' : embeddingsFilter ? `${embeddingsFilter.field} in ${embeddingsFilter.values.length} value(s)` : 'all video items'}`);
+
+      // Same secret read as the Mimir key; the value stays in memory only.
+      const webhookToken = await getMimirApiKey(webhookTokenSecretArn);
+      if (!webhookToken) throw new Error('Webhook token secret is empty');
 
       const actionResults = await registerCustomActions(apiKey, mimirBaseUrl, actionsApiUrl);
-      const webhookResults = await registerWebhooks(apiKey, mimirBaseUrl, webhookApiUrl);
+      const webhookResults = await registerWebhooks(apiKey, mimirBaseUrl, webhookApiUrl, embeddingsFilter, embeddingsWebhookEnabled, webhookToken);
+      const authHeaderResults = await ensureWebhookTokenOnApiWebhooks(apiKey, mimirBaseUrl, webhookApiUrl, webhookToken);
 
       await sendResponse(event, context, 'SUCCESS', 'Mimir integrations registered', {
         CustomActions: JSON.stringify(actionResults),
-        Webhooks: JSON.stringify(webhookResults)
+        Webhooks: JSON.stringify([...webhookResults, ...authHeaderResults])
       });
 
     } else if (event.RequestType === 'Delete') {

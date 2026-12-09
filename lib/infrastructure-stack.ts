@@ -13,6 +13,8 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3vectors from 'aws-cdk-lib/aws-s3vectors';
 import { Construct } from 'constructs';
 import * as path from 'path';
+import { valueLessSecret } from './constructs/value-less-secret';
+import { resolveGraphicsTemplatePrefix } from './graphics-template-prefix';
 
 export interface InfrastructureStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -28,21 +30,77 @@ export class InfrastructureStack extends cdk.Stack {
     // Resource naming prefix derived from the product acronym (e.g. "msai")
     const resourcePrefix = props.acronym.toLowerCase();
 
-    // Read configuration from CDK context (populated from parameters.json in bin/)
-    const mimirApiKey = this.node.tryGetContext('mimirApiKey') || 'placeholder-update-after-deployment';
-    const sagaApiKey = this.node.tryGetContext('sagaApiKey') || 'placeholder-update-after-deployment';
-    const sagaApiUrl = this.node.tryGetContext('sagaApiUrl') || 'https://us.mjoll.no';
+    // Read configuration from CDK context (populated from parameters.json in bin/).
+    // MimirApiKey, SagaApiKey and SagaApiUrl are deliberately not read here:
+    // they go straight from parameters.json into Secrets Manager.
     const mimirInstance = this.node.tryGetContext('mimirInstance') || 'us';
     const summaryFieldName = this.node.tryGetContext('summaryFieldName') || 'description';
-    // Optional: pin the Cognito issuer allowed to invoke custom actions.
-    // Leave blank to accept any valid AWS Cognito issuer (token must still be
-    // signature-valid, unexpired, and a Cognito ID token).
-    const mimirAllowedIssuer = this.node.tryGetContext('mimirAllowedIssuer') || '';
+    // Required for Mimir custom actions: the Cognito issuer of your Mimir
+    // tenant. mimir-handler rejects every request (401) while it is blank,
+    // because any AWS account can mint valid tokens from its own Cognito pool.
+    const mimirAllowedIssuer = String(this.node.tryGetContext('mimirAllowedIssuer') || '').trim();
+    if (!mimirAllowedIssuer) {
+      cdk.Annotations.of(this).addWarningV2('msai:mimirAllowedIssuerUnset',
+        'MimirAllowedIssuer is not set: every Mimir custom action (Summarize, Chapterize, Reframe...) will be rejected with 401 until it is set. ./deploy.sh derives it from https://<MimirInstance>.mjoll.no/api/v1; when deploying another way, set it to clientConfig.cognitoEndpoint from that URL and redeploy. See README "Mimir custom action authentication".');
+    } else if (!/^https:\/\/cognito-idp\.[a-z0-9-]+\.amazonaws\.com\/[A-Za-z0-9_-]+$/.test(mimirAllowedIssuer)) {
+      throw new Error(`MimirAllowedIssuer must look like https://cognito-idp.<region>.amazonaws.com/<userPoolId>, got ${JSON.stringify(mimirAllowedIssuer)}`);
+    }
+    // Optional: comma-separated Mimir app client IDs to pin the token audience.
+    const mimirAllowedAudience = String(this.node.tryGetContext('mimirAllowedAudience') || '').trim();
+    // Recommended: your Mimir tenant id. The regional Mimir user pool and app
+    // client are shared by every tenant in the region, so without this any
+    // Mimir user in the region can trigger these custom actions.
+    const mimirAllowedTenant = String(this.node.tryGetContext('mimirAllowedTenant') || '').trim();
+    if (!mimirAllowedTenant) {
+      cdk.Annotations.of(this).addWarningV2('msai:mimirAllowedTenantUnset',
+        'MimirAllowedTenant is not set: any Mimir user in your Mimir region (not just your tenant) can trigger these custom actions. Set it to your Mimir tenant id (the mimir-handler log prints it after one action). See README "Mimir custom action authentication".');
+    }
     // When true, the Summarize action runs AWS Transcribe on items that lack a
     // Mimir transcript, publishes the transcript back to Mimir, and uses it in
     // the summary. Set to 'false' to keep summaries visual-only (avoids
     // Transcribe cost). Default: true.
     const enableTranscribeFallback = String(this.node.tryGetContext('enableTranscribeFallback') ?? 'true') !== 'false';
+    // How many clips the rough cut embeds at once when a story has clips with
+    // no embeddings (EnsureEmbeddings Map). Each clip holds one Nova 2
+    // Multimodal Embeddings async job for about 31 s. Bedrock allows 30
+    // concurrent async jobs per model per account and Region (quota
+    // L-44704E61, not adjustable), shared with the EmbedVideoContent state
+    // machine and any other rough cut running at the same time. Default 10
+    // leaves 20 for those. Integer 1-30.
+    const roughCutEmbedConcurrencyRaw = String(this.node.tryGetContext('roughCutEmbedConcurrency') ?? '').trim();
+    const roughCutEmbedConcurrency = roughCutEmbedConcurrencyRaw === '' ? 10 : Number(roughCutEmbedConcurrencyRaw);
+    if (!Number.isInteger(roughCutEmbedConcurrency) || roughCutEmbedConcurrency < 1 || roughCutEmbedConcurrency > 30) {
+      throw new Error(`RoughCutEmbedConcurrency ${JSON.stringify(roughCutEmbedConcurrencyRaw)} must be an integer from 1 to 30 (Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region).`);
+    }
+    // Optional: only embed items whose Mimir metadata field `embeddingsFilterField`
+    // equals one of `embeddingsFilterValues` (comma-separated, exact,
+    // case-sensitive). Both unset = embed every video item.
+    const embeddingsFilterField = String(this.node.tryGetContext('embeddingsFilterField') ?? '').trim();
+    const embeddingsFilterValues = [...new Set(String(this.node.tryGetContext('embeddingsFilterValues') ?? '')
+      .split(',').map((v) => v.trim()).filter((v) => v !== ''))];
+    if (embeddingsFilterField && embeddingsFilterValues.length === 0) {
+      throw new Error('EmbeddingsFilterField is set but EmbeddingsFilterValues is empty. Set both (values comma-separated) or clear both to embed every video item.');
+    }
+    if (!embeddingsFilterField && embeddingsFilterValues.length > 0) {
+      throw new Error('EmbeddingsFilterValues is set but EmbeddingsFilterField is empty. Set both or clear both to embed every video item.');
+    }
+    const embeddingsFilter = embeddingsFilterField
+      ? { field: embeddingsFilterField, values: embeddingsFilterValues }
+      : undefined;
+    // Optional explicit metadata.formData key for the defensive check (e.g. the
+    // field UUID). Blank = the handler resolves it from the Mimir MDFs. The
+    // webhook condition always uses embeddingsFilterField (the fieldId).
+    const embeddingsFilterFieldKey = embeddingsFilter
+      ? String(this.node.tryGetContext('embeddingsFilterFieldKey') ?? '').trim()
+      : '';
+    // 'false' = register no embed webhook in Mimir (removes an existing one).
+    // The embedding state machine stays deployed for scripts and Rough Cut.
+    const enableEmbeddingsWebhook = String(this.node.tryGetContext('enableEmbeddingsWebhook') ?? 'true') !== 'false';
+    // Base name of the Reframe + Graphics Lottie templates in the templates
+    // bucket (`templates/<prefix>-<w>x<h>-<aspect>.json`). Default
+    // 'graphics-overlay' is the reference template the bucket deployment
+    // uploads; give a customer template its own prefix. Throws on a bad value.
+    const graphicsTemplatePrefix = resolveGraphicsTemplatePrefix(this.node.tryGetContext('graphicsTemplatePrefix'));
 
     // S3 bucket for processed video outputs
     const outputBucket = new s3.Bucket(this, 'ReframedVideoBucket', {
@@ -53,22 +111,12 @@ export class InfrastructureStack extends cdk.Stack {
     });
 
 
-    // Create Mimir API key secret (for us to call Mimir)
-    const mimirApiKeySecret = new secretsmanager.Secret(this, 'MimirApiKey', {
-      description: 'API key for calling Mimir API',
-      secretStringValue: cdk.SecretValue.unsafePlainText(mimirApiKey),
-    });
-
-    // Create Saga API secrets
-    const sagaApiKeySecret = new secretsmanager.Secret(this, 'SagaApiKey', {
-      description: 'API key for calling Saga API',
-      secretStringValue: cdk.SecretValue.unsafePlainText(sagaApiKey),
-    });
-
-    const sagaApiUrlSecret = new secretsmanager.Secret(this, 'SagaApiUrl', {
-      description: 'Base URL for Saga API',
-      secretStringValue: cdk.SecretValue.unsafePlainText(sagaApiUrl),
-    });
+    // Mimir and Saga API secrets. Their values are NOT in this template:
+    // deploy.sh writes them from parameters.json after deploying this stack
+    // (scripts/sync-api-key-secrets.js). See lib/constructs/value-less-secret.ts.
+    const mimirApiKeySecret = valueLessSecret(this, 'MimirApiKey', 'API key for calling Mimir API');
+    const sagaApiKeySecret = valueLessSecret(this, 'SagaApiKey', 'API key for calling Saga API');
+    const sagaApiUrlSecret = valueLessSecret(this, 'SagaApiUrl', 'Base URL for Saga API');
 
     // Auto-generated key that Saga sends as the `x-api-key` header when triggering
     // story actions. After deploy, retrieve this value from Secrets Manager and set
@@ -290,11 +338,9 @@ export class InfrastructureStack extends cdk.Stack {
     const storeVariablesSummarizer = new stepfunctions.Pass(this, 'StoreVariablesSummarizer', {
       parameters: {
         'items.$': '$.items',
-        'userToken.$': '$.userToken',
         'actionData.$': '$.actionData',
         'userId.$': '$.userId',
         'userEmail.$': '$.userEmail',
-        'mimirApiKey.$': '$.mimirApiKey',
         'actionType.$': '$.actionType'
       }
     });
@@ -305,7 +351,6 @@ export class InfrastructureStack extends cdk.Stack {
         'id.$': '$.id',
         'itemType.$': '$.itemType',
         'metadata.$': '$.metadata',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey'
       }),
       outputPath: '$.Payload'
     });
@@ -314,7 +359,6 @@ export class InfrastructureStack extends cdk.Stack {
       lambdaFunction: summarizerHandler,
       payload: stepfunctions.TaskInput.fromObject({
         'itemDetails.$': '$',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey'
       }),
       outputPath: '$.Payload'
     });
@@ -324,7 +368,6 @@ export class InfrastructureStack extends cdk.Stack {
       payload: stepfunctions.TaskInput.fromObject({
         'itemId.$': '$.id',
         'summary.$': '$.summary',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey'
       })
     });
 
@@ -443,7 +486,6 @@ export class InfrastructureStack extends cdk.Stack {
         payload: stepfunctions.TaskInput.fromObject({
           action: 'publish-transcript',
           'itemId.$': '$.id',
-          'mimirApiKey.$': '$$.Execution.Input.mimirApiKey',
         }),
         payloadResponseOnly: true,
         resultPath: '$.transcribePublish',
@@ -547,11 +589,9 @@ export class InfrastructureStack extends cdk.Stack {
     const storeVariablesChapterize = new stepfunctions.Pass(this, 'StoreVariablesChapterize', {
       parameters: {
         'items.$': '$.items',
-        'userToken.$': '$.userToken',
         'actionData.$': '$.actionData',
         'userId.$': '$.userId',
         'userEmail.$': '$.userEmail',
-        'mimirApiKey.$': '$.mimirApiKey',
         'actionType.$': '$.actionType'
       }
     });
@@ -562,7 +602,6 @@ export class InfrastructureStack extends cdk.Stack {
         'id.$': '$.item.id',
         'itemType.$': '$.item.itemType',
         'metadata.$': '$.item.metadata',
-        'mimirApiKey.$': '$.mimirApiKey'
       }),
       outputPath: '$.Payload'
     });
@@ -571,7 +610,6 @@ export class InfrastructureStack extends cdk.Stack {
       lambdaFunction: chapterizeHandler,
       payload: stepfunctions.TaskInput.fromObject({
         'itemDetails.$': '$',
-        'mimirApiKey.$': '$.mimirApiKey'
       }),
       resultPath: '$.chapterizeResult'
     });
@@ -581,7 +619,6 @@ export class InfrastructureStack extends cdk.Stack {
       payload: stepfunctions.TaskInput.fromObject({
         'itemId.$': '$.chapterizeResult.Payload.id',
         'chapters.$': '$.chapterizeResult.Payload.chapters',
-        'mimirApiKey.$': '$.mimirApiKey'
       })
     });
 
@@ -679,7 +716,6 @@ export class InfrastructureStack extends cdk.Stack {
         payload: stepfunctions.TaskInput.fromObject({
           action: 'publish-transcript',
           'itemId.$': '$.id',
-          'mimirApiKey.$': '$.mimirApiKey',
         }),
         payloadResponseOnly: true,
         resultPath: '$.transcribePublish',
@@ -746,7 +782,6 @@ export class InfrastructureStack extends cdk.Stack {
       maxConcurrency: 3,
       itemSelector: {
         'item.$': '$$.Map.Item.Value',
-        'mimirApiKey.$': '$.mimirApiKey'
       }
     }).itemProcessor(checkItemTypeChapterize);
 
@@ -772,14 +807,16 @@ export class InfrastructureStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(30),
       environment: {
         MIMIR_ALLOWED_ISSUER: mimirAllowedIssuer,
-        MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        MIMIR_ALLOWED_AUDIENCE: mimirAllowedAudience,
+        MIMIR_ALLOWED_TENANT: mimirAllowedTenant,
+        LOTTIE_TEMPLATE_PREFIX: graphicsTemplatePrefix,
         SUMMARIZER_STATE_MACHINE_ARN: processSummarizerStateMachine.stateMachineArn,
         CHAPTERIZE_STATE_MACHINE_ARN: processChapterizeStateMachine.stateMachineArn,
       },
     });
 
-    // Grant Lambda permissions
-    mimirApiKeySecret.grantRead(mimirHandler);
+    // Grant Lambda permissions. mimir-handler no longer reads the Mimir key:
+    // it is not forwarded in execution input, each consumer reads it itself.
     processSummarizerStateMachine.grantStartExecution(mimirHandler);
     processChapterizeStateMachine.grantStartExecution(mimirHandler);
 
@@ -836,14 +873,13 @@ export class InfrastructureStack extends cdk.Stack {
       code: lambda.Code.fromAsset('lambda/saga-action-handler'),
       timeout: cdk.Duration.seconds(30),
       environment: {
-        MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
         SAGA_API_KEY_SECRET_ARN: sagaApiKeySecret.secretArn,
         SAGA_API_URL_SECRET_ARN: sagaApiUrlSecret.secretArn,
         SAGA_ACTIONS_API_KEY_SECRET_ARN: sagaActionsApiKeySecret.secretArn,
         ROUGH_CUT_STATE_MACHINE_ARN: 'placeholder', // set after state machine creation
       },
     });
-    mimirApiKeySecret.grantRead(sagaActionHandler);
+    // No Mimir key grant: the key is no longer forwarded in execution input.
     sagaActionsApiKeySecret.grantRead(sagaActionHandler);
 
     // The three rough-cut actions all run the SAME state machine and agent;
@@ -872,23 +908,72 @@ export class InfrastructureStack extends cdk.Stack {
     generatePackageResource.addMethod('POST', new apigateway.LambdaIntegration(sagaActionHandler));
 
     // Mimir Webhooks API Gateway
+    //
+    // Server-to-server only: Mimir calls these routes, no browser does, so there
+    // is no CORS. Every method requires the WebhookTokenAuthorizer below, which
+    // checks the x-mimir-webhook-token header against a generated secret before
+    // any integration (Lambda or Step Functions) runs. Mimir can only send static
+    // custom headers on webhooks (no request signing), so a shared token is the
+    // strongest credential it can present; register-mimir-integrations sets it
+    // on every Mimir webhook that targets this API.
+    const webhookTokenSecret = new secretsmanager.Secret(this, 'MimirWebhookToken', {
+      description: 'Shared token Mimir sends in the x-mimir-webhook-token header on every webhook call. Set automatically on Mimir webhooks by the MimirIntegrationsRegistration custom resource.',
+      generateSecretString: {
+        excludePunctuation: true,
+        passwordLength: 64,
+      },
+    });
+
+    const webhookAuthorizerHandler = new lambda.Function(this, 'WebhookTokenAuthorizerHandler', {
+      functionName: `${resourcePrefix}-webhook-authorizer`,
+      runtime: lambda.Runtime.NODEJS_24_X,
+      handler: 'index.handler',
+      code: lambda.Code.fromAsset(path.join(__dirname, '../lambda/webhook-authorizer')),
+      timeout: cdk.Duration.seconds(10),
+      environment: {
+        WEBHOOK_TOKEN_SECRET_ARN: webhookTokenSecret.secretArn,
+      },
+    });
+    webhookTokenSecret.grantRead(webhookAuthorizerHandler);
+
+    const webhookAuthorizer = new apigateway.RequestAuthorizer(this, 'WebhookTokenAuthorizer', {
+      handler: webhookAuthorizerHandler,
+      // A missing header is rejected by API Gateway with 401 before the
+      // authorizer Lambda is even invoked.
+      identitySources: [apigateway.IdentitySource.header('x-mimir-webhook-token')],
+      resultsCacheTtl: cdk.Duration.minutes(5),
+    });
+
+    // Plain string (not a Stage Ref) so the registration custom resource can
+    // build the URL without depending on the Stage; see webhookApiBaseUrl.
+    const webhookStageName = 'prod';
     const webhookApiLogGroup = new logs.LogGroup(this, 'MimirWebhooksApiLogs', { retention: logs.RetentionDays.ONE_MONTH });
     const webhookApi = new apigateway.RestApi(this, 'ItemChangeWebhookApi', {
       restApiName: 'Mimir Webhooks API',
       description: 'API Gateway for all Mimir webhooks',
       deployOptions: {
-        stageName: 'prod',
+        stageName: webhookStageName,
         accessLogDestination: new apigateway.LogGroupLogDestination(webhookApiLogGroup),
         accessLogFormat: apigateway.AccessLogFormat.jsonWithStandardFields(),
         loggingLevel: apigateway.MethodLoggingLevel.INFO,
+        // Never log full request data: it would put the token header in CloudWatch.
+        dataTraceEnabled: false,
         tracingEnabled: true,
+        // Second guard behind the authorizer: caps what anyone, including a
+        // caller with a leaked token, can push into the pipelines.
+        // shortcut: fixed limits sized for webhook traffic; raise them for
+        // large bulk ingests (Mimir gets 429s above the burst).
+        throttlingRateLimit: 50,
+        throttlingBurstLimit: 100,
       },
-      defaultCorsPreflightOptions: {
-        allowOrigins: apigateway.Cors.ALL_ORIGINS,
-        allowMethods: apigateway.Cors.ALL_METHODS,
-        allowHeaders: ['Content-Type', 'X-API-Key', 'Authorization'],
+      defaultMethodOptions: {
+        authorizer: webhookAuthorizer,
+        authorizationType: apigateway.AuthorizationType.CUSTOM,
       },
     });
+    // The CloudFormation-owned Deployment predates the removal of the OPTIONS
+    // mocks and still serves them; salting the logical id forces a clean one.
+    webhookApi.latestDeployment?.addToLogicalId({ snapshot: 'no-options-mocks-f1' });
 
     // Create Lambda for item change webhook
     const itemChangeHandler = new lambda.Function(this, 'ItemChangeWebhookHandler', {
@@ -1026,8 +1111,21 @@ export class InfrastructureStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(30),
       environment: {
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
+        // Read by the 'filter' action (defensive check in the embedding state machine)
+        ...(embeddingsFilter ? {
+          EMBEDDINGS_FILTER_FIELD: embeddingsFilter.field,
+          EMBEDDINGS_FILTER_VALUES: JSON.stringify(embeddingsFilter.values),
+          ...(embeddingsFilterFieldKey
+            ? { EMBEDDINGS_FILTER_FIELD_KEY: embeddingsFilterFieldKey }
+            // For the fieldId -> formData key (field UUID) lookup in the MDFs
+            : { MIMIR_API_BASE: `https://${mimirInstance}.mjoll.no`, MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn }),
+        } : {}),
       },
     });
+    // Read access only when the handler has to look the field up in Mimir.
+    if (embeddingsFilter && !embeddingsFilterFieldKey) {
+      mimirApiKeySecret.grantRead(embeddingTriggerHandler);
+    }
 
     const embeddingStoreHandler = new lambda.Function(this, 'EmbeddingStoreHandler', {
       functionName: `${resourcePrefix}-embedding-store-handler`,
@@ -1041,13 +1139,61 @@ export class InfrastructureStack extends cdk.Stack {
       },
     });
 
-    // RoughCutTimeline State Machine (JSONata, Standard, 35min timeout)
+    // RoughCutTimeline State Machine (JSONata, Standard, 60 min timeout)
     // Uses lambda:invoke.waitForTaskToken to invoke AgentCore via a Lambda.
     // The agent calls SendTaskSuccess/SendTaskFailure when done.
     // Defined after videoToS3Handler and transcribeHandler so all Lambda ARNs are available.
+    //
+    // One asset's error (no proxy URL, a Lambda capacity error) must not fail
+    // the whole Map: a failed Map skips transcripts, classification and
+    // embeddings for EVERY asset. Each per-asset task catches into a skip state.
+    // setsItemId: the first task in an iteration, before $mimirItemId is assigned.
+    const skipAssetCatch = (next: string, setsItemId = false) => [{
+      "ErrorEquals": ["States.ALL"],
+      "Next": next,
+      "Assign": {
+        "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}",
+        ...(setsItemId ? { "mimirItemId": "{% $states.input.mimirItemId %}" } : {}),
+      },
+    }];
+    // Poll caps for the Transcribe (15 s wait) and embedding (35 s first wait,
+    // then 30 s) loops: 10 and 20 minutes. Past the cap the asset is skipped
+    // like any other per-asset failure. The longest pre-agent phase seen is 386 s.
+    const transcribeMaxPolls = 40;
+    const embedMaxPolls = 40;
+    // GetAsyncInvoke reports a Nova embedding job Completed 30-32 s after it
+    // was submitted (168 of 168 jobs in the Dec 2026 cold runs), so a first
+    // poll at 30 s just misses it and each clip waited 60 s. Waiting 35 s
+    // first finds it in one poll.
+    const embedFirstWaitSeconds = 35;
+    const embedPollWaitSeconds = 30;
+    // Bedrock and Lambda throttling (or the async-job quota being full) is
+    // retried with backoff instead of failing the clip into EmbedFailed.
+    // Up to 10+20+40+80+120+120 s, with jitter.
+    const embedThrottleRetry = {
+      "ErrorEquals": ["ThrottlingException", "ServiceQuotaExceededException", "TooManyRequestsException",
+        "ServiceUnavailableException", "Lambda.TooManyRequestsException"],
+      "IntervalSeconds": 10,
+      "MaxAttempts": 6,
+      "BackoffRate": 2,
+      "MaxDelaySeconds": 120,
+      "JitterStrategy": "FULL",
+    };
+    const failureCatch = (state: string) => ({
+      "ErrorEquals": ["States.ALL"],
+      "Next": "WriteFailureNote",
+      "Assign": {
+        "errorMessage": `{% '${state}: ' & $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 1000) : '') %}`,
+        "failedState": state,
+        "failureError": "{% $states.errorOutput.Error %}",
+      },
+    });
     const roughCutDefinition = {
       "Comment": "Rough Cut Timeline generation pipeline",
       "QueryLanguage": "JSONata",
+      // In the definition itself: StateMachine's `timeout` prop only applies to
+      // fromChainable definitions and is dropped for fromString.
+      "TimeoutSeconds": 3600,
       "StartAt": "GatherStoryContext",
       "States": {
         "GatherStoryContext": {
@@ -1055,7 +1201,9 @@ export class InfrastructureStack extends cdk.Stack {
           "Resource": "arn:aws:states:::lambda:invoke",
           "Arguments": {
             "FunctionName": storyContextHandler.functionArn,
-            "Payload": "{% $states.input %}"
+            // The Mimir key ARN goes in the task input (not the execution
+            // input), so the handler does not depend on its env var alone.
+            "Payload": `{% $merge([$states.input, {'mimirApiKeySecretArn': '${mimirApiKeySecret.secretArn}'}]) %}`
           },
           "Retry": [
             {
@@ -1070,15 +1218,9 @@ export class InfrastructureStack extends cdk.Stack {
             "storyId": "{% $states.input.storyId %}",
             "story": "{% $states.input.story %}",
             "triggeredByUserId": "{% $states.input.triggeredByUserId %}",
-            "mimirApiKey": "{% $states.input.mimirApiKey %}",
             "roughCutType": "{% $states.input.roughCutType ? $states.input.roughCutType : 'ai-vo' %}"
           },
-          "Catch": [
-            {
-              "ErrorEquals": ["States.ALL"],
-              "Next": "HandleFailure"
-            }
-          ],
+          "Catch": [failureCatch('GatherStoryContext')],
           "Next": "NeedTranscription"
         },
         "NeedTranscription": {
@@ -1093,7 +1235,7 @@ export class InfrastructureStack extends cdk.Stack {
         },
         "TranscribeAssets": {
           "Type": "Map",
-          "Items": "{% $storyContext.assets[itemType = 'video'] %}",
+          "Items": "{% [$storyContext.assets[itemType = 'video']] %}",
           "MaxConcurrency": 5,
           "ItemSelector": {
             "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}",
@@ -1123,6 +1265,7 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('SkipFailedAsset', true),
                 "Assign": {
                   "mimirItemId": "{% $states.input.mimirItemId %}",
                   "hasMimirTranscript": "{% $states.input.hasMimirTranscript %}",
@@ -1160,7 +1303,6 @@ export class InfrastructureStack extends cdk.Stack {
                   "Payload": {
                     "action": "import-mimir-transcript",
                     "itemId": "{% $mimirItemId %}",
-                    "mimirApiKey": "{% $mimirApiKey %}"
                   }
                 },
                 "Retry": [
@@ -1171,6 +1313,7 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('SkipFailedAsset'),
                 "Assign": {
                   "importedTranscript": "{% $states.result.Payload.imported %}",
                   "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}"
@@ -1205,6 +1348,7 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('SkipFailedAsset'),
                 "Assign": {
                   "videoExists": "{% $states.result.Payload.exists %}",
                   "s3Uri": "{% $states.result.Payload.exists ? $states.result.Payload.s3Uri : '' %}"
@@ -1239,6 +1383,7 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('SkipFailedAsset'),
                 "Assign": {
                   "proxyUrl": "{% $states.result.Payload.proxyUrl %}"
                 },
@@ -1262,6 +1407,7 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('SkipFailedAsset'),
                 "Assign": {
                   "s3Uri": "{% $states.result.Payload.s3Uri %}"
                 },
@@ -1286,8 +1432,10 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('SkipFailedAsset'),
                 "Assign": {
-                  "jobName": "{% $states.result.Payload.jobName %}"
+                  "jobName": "{% $states.result.Payload.jobName %}",
+                  "transcribePolls": 0
                 },
                 "Next": "WaitForTranscribe"
               },
@@ -1315,10 +1463,13 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('SkipFailedAsset'),
                 "Assign": {
                   "transcribeStatus": "{% $states.result.Payload.status %}",
                   "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}",
-                  "transcribeError": "{% $states.result.Payload.error ? $states.result.Payload.error : '' %}"
+                  // Assign reads the values from before this state, so this poll is number $transcribePolls + 1.
+                  "transcribeError": `{% $states.result.Payload.error ? $states.result.Payload.error : (($states.result.Payload.status = 'IN_PROGRESS' and $transcribePolls + 1 >= ${transcribeMaxPolls}) ? 'TranscribePollLimit: job still IN_PROGRESS after ${transcribeMaxPolls} polls' : '') %}`,
+                  "transcribePolls": "{% $transcribePolls + 1 %}"
                 },
                 "Next": "TranscribeStatusChoice"
               },
@@ -1327,7 +1478,7 @@ export class InfrastructureStack extends cdk.Stack {
                 "Choices": [
                   {
                     "Next": "WaitForTranscribe",
-                    "Condition": "{% $transcribeStatus = 'IN_PROGRESS' %}"
+                    "Condition": `{% $transcribeStatus = 'IN_PROGRESS' and $transcribePolls < ${transcribeMaxPolls} %}`
                   },
                   {
                     "Next": "TranscribeComplete",
@@ -1350,7 +1501,7 @@ export class InfrastructureStack extends cdk.Stack {
                 "Output": {
                   "mimirItemId": "{% $mimirItemId %}",
                   "status": "failed",
-                  "error": "{% $transcribeError %}"
+                  "error": "{% $assetError ? $assetError : $transcribeError %}"
                 },
                 "End": true
               }
@@ -1362,7 +1513,7 @@ export class InfrastructureStack extends cdk.Stack {
           "Catch": [
             {
               "ErrorEquals": ["States.ALL"],
-              "Next": "InvokeRoughCutAgent"
+              "Next": "ClassifyAssets"
             }
           ],
           "Next": "MergeTranscriptResults"
@@ -1373,7 +1524,7 @@ export class InfrastructureStack extends cdk.Stack {
         },
         "ClassifyAssets": {
           "Type": "Map",
-          "Items": "{% $storyContext.assets[itemType = 'video'] %}",
+          "Items": "{% [$storyContext.assets[itemType = 'video']] %}",
           "MaxConcurrency": 5,
           "ItemSelector": {
             "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}"
@@ -1401,7 +1552,17 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('ClassifySkipped', true),
                 "Output": "{% $states.result.Payload %}",
+                "End": true
+              },
+              "ClassifySkipped": {
+                "Type": "Pass",
+                "Output": {
+                  "mimirItemId": "{% $mimirItemId %}",
+                  "status": "failed",
+                  "error": "{% $assetError %}"
+                },
                 "End": true
               }
             }
@@ -1409,7 +1570,7 @@ export class InfrastructureStack extends cdk.Stack {
           "Catch": [
             {
               "ErrorEquals": ["States.ALL"],
-              "Next": "InvokeRoughCutAgent"
+              "Next": "NeedEmbeddings"
             }
           ],
           "Next": "NeedEmbeddings"
@@ -1426,8 +1587,8 @@ export class InfrastructureStack extends cdk.Stack {
         },
         "EnsureEmbeddings": {
           "Type": "Map",
-          "Items": "{% $storyContext.assets[hasEmbeddings != true and itemType = 'video'] %}",
-          "MaxConcurrency": 3,
+          "Items": "{% [$storyContext.assets[hasEmbeddings != true and itemType = 'video']] %}",
+          "MaxConcurrency": roughCutEmbedConcurrency,
           "ItemSelector": {
             "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}",
             "title": "{% $states.context.Map.Item.Value.title ? $states.context.Map.Item.Value.title : '' %}"
@@ -1456,6 +1617,7 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('EmbedFailed', true),
                 "Assign": {
                   "mimirItemId": "{% $states.input.mimirItemId %}",
                   "title": "{% $states.input.title %}",
@@ -1492,6 +1654,7 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('EmbedFailed'),
                 "Assign": {
                   "sourceAccessible": "{% $states.result.Payload.accessible %}"
                 },
@@ -1526,6 +1689,7 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('EmbedFailed'),
                 "Assign": {
                   "videoExists": "{% $states.result.Payload.exists %}",
                   "sourceS3Uri": "{% $states.result.Payload.exists ? $states.result.Payload.s3Uri : $sourceS3Uri %}"
@@ -1560,6 +1724,7 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('EmbedFailed'),
                 "Assign": {
                   "sourceS3Uri": "{% $states.result.Payload.s3Uri %}"
                 },
@@ -1577,6 +1742,7 @@ export class InfrastructureStack extends cdk.Stack {
                   }
                 },
                 "Retry": [
+                  embedThrottleRetry,
                   {
                     "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
                     "IntervalSeconds": 2,
@@ -1584,14 +1750,16 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('EmbedFailed'),
                 "Assign": {
-                  "invocationArn": "{% $states.result.Payload.invocationArn %}"
+                  "invocationArn": "{% $states.result.Payload.invocationArn %}",
+                  "embedPolls": 0
                 },
                 "Next": "WaitForEmbedGen"
               },
               "WaitForEmbedGen": {
                 "Type": "Wait",
-                "Seconds": 30,
+                "Seconds": `{% $embedPolls = 0 ? ${embedFirstWaitSeconds} : ${embedPollWaitSeconds} %}`,
                 "Next": "PollEmbeddingStatus"
               },
               "PollEmbeddingStatus": {
@@ -1605,6 +1773,7 @@ export class InfrastructureStack extends cdk.Stack {
                   }
                 },
                 "Retry": [
+                  embedThrottleRetry,
                   {
                     "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
                     "IntervalSeconds": 2,
@@ -1612,9 +1781,13 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('EmbedFailed'),
                 "Assign": {
                   "embedStatus": "{% $states.result.Payload.status %}",
-                  "outputS3Uri": "{% $states.result.Payload.outputS3Uri ? $states.result.Payload.outputS3Uri : '' %}"
+                  "outputS3Uri": "{% $states.result.Payload.outputS3Uri ? $states.result.Payload.outputS3Uri : '' %}",
+                  // No earlier error can be set on this path (a caught error goes to EmbedFailed).
+                  "assetError": `{% ($states.result.Payload.status in ['Completed', 'Failed'] or $embedPolls + 1 < ${embedMaxPolls}) ? '' : 'EmbedPollLimit: embedding not finished after ${embedMaxPolls} polls' %}`,
+                  "embedPolls": "{% $embedPolls + 1 %}"
                 },
                 "Next": "EmbedStatusChoice"
               },
@@ -1628,6 +1801,10 @@ export class InfrastructureStack extends cdk.Stack {
                   {
                     "Next": "EmbedFailed",
                     "Condition": "{% $embedStatus = 'Failed' %}"
+                  },
+                  {
+                    "Next": "EmbedFailed",
+                    "Condition": `{% $embedPolls >= ${embedMaxPolls} %}`
                   }
                 ],
                 "Default": "WaitForEmbedGen"
@@ -1644,6 +1821,7 @@ export class InfrastructureStack extends cdk.Stack {
                   }
                 },
                 "Retry": [
+                  embedThrottleRetry,
                   {
                     "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
                     "IntervalSeconds": 2,
@@ -1651,6 +1829,7 @@ export class InfrastructureStack extends cdk.Stack {
                     "BackoffRate": 2
                   }
                 ],
+                "Catch": skipAssetCatch('EmbedFailed'),
                 "Output": {
                   "mimirItemId": "{% $mimirItemId %}",
                   "status": "completed",
@@ -1662,7 +1841,8 @@ export class InfrastructureStack extends cdk.Stack {
                 "Type": "Pass",
                 "Output": {
                   "mimirItemId": "{% $mimirItemId %}",
-                  "status": "failed"
+                  "status": "failed",
+                  "error": "{% $assetError ? $assetError : '' %}"
                 },
                 "End": true
               }
@@ -1686,30 +1866,64 @@ export class InfrastructureStack extends cdk.Stack {
             "FunctionName": invokeRoughCutAgent.functionArn,
             "Payload": {
               "TaskToken": "{% $states.context.Task.Token %}",
-              "storyContext": "{% $merge([$storyContext, {'assets': $storyContext.assets ~> $map(function($a) { ($m := $transcribeResults[mimirItemId = $a.mimirItemId and status = 'completed']; $m ? $merge([$a, {'generatedTranscriptS3Uri': $m.transcriptS3Uri}]) : $a) })}]) %}",
+              // invoke-rough-cut-agent adds generatedTranscriptS3Uri to each asset.
+              "storyContext": "{% $storyContext %}",
+              "transcribeResults": "{% $exists($transcribeResults) ? $transcribeResults : [] %}",
+              // invoke-rough-cut-agent sets hasEmbeddings on the clips embedded
+              // in this run: $storyContext still has the value from before it.
+              "embeddingResults": "{% $exists($embeddingResults) ? $embeddingResults : [] %}",
               "storyId": "{% $storyId %}",
               "story": "{% $story %}",
               "triggeredByUserId": "{% $triggeredByUserId %}",
-              "mimirApiKey": "{% $mimirApiKey %}",
               "roughCutType": "{% $roughCutType %}"
             }
           },
           "TimeoutSeconds": 1800,
-          "Catch": [
-            {
-              "ErrorEquals": ["States.ALL"],
-              "Next": "HandleFailure"
-            }
-          ],
+          "Catch": [failureCatch('InvokeRoughCutAgent')],
           "Next": "HandleSuccess"
         },
         "HandleSuccess": {
           "Type": "Succeed"
         },
+        // Best effort: leave the producer a note on the story (#77), through
+        // story-context-handler's existing Saga access. Its result is
+        // discarded and any error goes on to HandleFailure, which still
+        // reports $errorMessage, so the note can never change the outcome.
+        "WriteFailureNote": {
+          "Type": "Task",
+          "Resource": "arn:aws:states:::lambda:invoke",
+          "Arguments": {
+            "FunctionName": storyContextHandler.functionArn,
+            "Payload": {
+              "action": "roughCutFailureNote",
+              // Passed explicitly, as GatherStoryContext gets them, so the
+              // note does not depend on the Lambda's environment.
+              "sagaApiKeySecretArn": sagaApiKeySecret.secretArn,
+              "sagaApiUrlSecretArn": sagaApiUrlSecret.secretArn,
+              "storyId": "{% $states.context.Execution.Input.storyId ? $states.context.Execution.Input.storyId : '' %}",
+              "roughCutType": "{% $states.context.Execution.Input.roughCutType ? $states.context.Execution.Input.roughCutType : 'ai-vo' %}",
+              "executionName": "{% $states.context.Execution.Name %}",
+              "error": "{% $failureError %}",
+              "failedState": "{% $failedState %}"
+            }
+          },
+          "TimeoutSeconds": 60,
+          "Retry": [
+            {
+              "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.TooManyRequestsException"],
+              "IntervalSeconds": 2,
+              "MaxAttempts": 2,
+              "BackoffRate": 2
+            }
+          ],
+          "Catch": [{ "ErrorEquals": ["States.ALL"], "Next": "HandleFailure" }],
+          "Next": "HandleFailure"
+        },
         "HandleFailure": {
           "Type": "Fail",
           "Error": "RoughCutPipelineError",
-          "Cause": "Rough cut timeline generation failed"
+          // Carry the failing state and the real error, not a fixed string.
+          "Cause": "{% $errorMessage ? $errorMessage : 'Rough cut timeline generation failed' %}"
         }
       }
     };
@@ -1718,7 +1932,7 @@ export class InfrastructureStack extends cdk.Stack {
       stateMachineName: `${resourcePrefix}-rough-cut-timeline`,
       definitionBody: stepfunctions.DefinitionBody.fromString(JSON.stringify(roughCutDefinition)),
       stateMachineType: stepfunctions.StateMachineType.STANDARD,
-      timeout: cdk.Duration.minutes(60),
+      // No `timeout` here: fromString ignores it. TimeoutSeconds is in the definition.
       tracingEnabled: true,
       logs: {
         destination: new logs.LogGroup(this, 'RoughCutStateMachineLogs', { retention: logs.RetentionDays.ONE_MONTH }),
@@ -1785,6 +1999,8 @@ export class InfrastructureStack extends cdk.Stack {
     const storyResearchDefinition = {
       Comment: 'Story Research pipeline — gathers story context, generates research items via Bedrock, writes back to Saga',
       QueryLanguage: 'JSONata',
+      // 15 minutes. In the definition because fromString ignores the `timeout` prop.
+      TimeoutSeconds: 900,
       StartAt: 'GatherStoryContext',
       States: {
         GatherStoryContext: {
@@ -1792,7 +2008,7 @@ export class InfrastructureStack extends cdk.Stack {
           Resource: 'arn:aws:states:::lambda:invoke',
           Arguments: {
             'FunctionName': storyContextHandler.functionArn,
-            'Payload': '{% $states.input %}',
+            'Payload': `{% $merge([$states.input, {'mimirApiKeySecretArn': '${mimirApiKeySecret.secretArn}'}]) %}`,
           },
           Retry: [{ ErrorEquals: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'], IntervalSeconds: 2, MaxAttempts: 3, BackoffRate: 2 }],
           Assign: {
@@ -1832,7 +2048,7 @@ export class InfrastructureStack extends cdk.Stack {
       stateMachineName: `${resourcePrefix}-story-research`,
       definitionBody: stepfunctions.DefinitionBody.fromString(JSON.stringify(storyResearchDefinition)),
       stateMachineType: stepfunctions.StateMachineType.STANDARD,
-      timeout: cdk.Duration.minutes(15),
+      // No `timeout` here: fromString ignores it. TimeoutSeconds is in the definition.
       tracingEnabled: true,
       logs: {
         destination: new logs.LogGroup(this, 'StoryResearchStateMachineLogs', { retention: logs.RetentionDays.ONE_MONTH }),
@@ -2169,8 +2385,41 @@ export class InfrastructureStack extends cdk.Stack {
       comment: 'Item is not a video — skipping embedding',
     });
 
+    // Optional metadata filter (EmbeddingsFilterField/Values). The Mimir webhook
+    // already carries the filter; this is the defensive second check for
+    // executions started any other way. Non-matching items end as Succeeded.
+    let afterItemTypeCheck: stepfunctions.IChainable = checkItemReadyInitial;
+    if (embeddingsFilter) {
+      const checkEmbeddingsFilter = new stepfunctionsTasks.LambdaInvoke(this, 'CheckEmbeddingsFilter', {
+        lambdaFunction: embeddingTriggerHandler,
+        payload: stepfunctions.TaskInput.fromObject({
+          'action': 'filter',
+          'itemId.$': '$.id',
+          'metadata.$': '$.metadata',
+          'mimirDetails.$': '$.mimirDetails',
+        }),
+        resultSelector: { 'match.$': '$.Payload.match' },
+        resultPath: '$.filterResult',
+      });
+      checkEmbeddingsFilter.addRetry({
+        errors: ['Lambda.ServiceException', 'Lambda.AWSLambdaException'],
+        interval: cdk.Duration.seconds(2),
+        maxAttempts: 3,
+        backoffRate: 2,
+      });
+      checkEmbeddingsFilter.addCatch(embeddingFailed, { resultPath: '$.error' });
+      const embeddingFilteredOut = new stepfunctions.Succeed(this, 'EmbeddingSkippedFilterMismatch', {
+        comment: 'Item does not match EmbeddingsFilterField/EmbeddingsFilterValues — skipping embedding',
+      });
+      afterItemTypeCheck = checkEmbeddingsFilter.next(
+        new stepfunctions.Choice(this, 'EmbeddingsFilterChoice')
+          .when(stepfunctions.Condition.booleanEquals('$.filterResult.match', true), checkItemReadyInitial)
+          .otherwise(embeddingFilteredOut),
+      );
+    }
+
     const checkItemTypeForEmbedding = new stepfunctions.Choice(this, 'CheckItemTypeForEmbedding')
-      .when(stepfunctions.Condition.stringEquals('$.itemType', 'video'), checkItemReadyInitial)
+      .when(stepfunctions.Condition.stringEquals('$.itemType', 'video'), afterItemTypeCheck)
       .otherwise(embeddingSkipped);
 
     const embeddingDefinition = getMimirDetailsEmbed
@@ -2400,7 +2649,6 @@ export class InfrastructureStack extends cdk.Stack {
       payload: stepfunctions.TaskInput.fromObject({
         'action': 'start',
         'itemDetails.$': '$',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey',
         'aspectRatio.$': '$$.Execution.Input.aspectRatio'
       }),
       outputPath: '$.Payload'
@@ -2431,7 +2679,6 @@ export class InfrastructureStack extends cdk.Stack {
         'title.$': '$.title',
         'outputUri.$': '$.outputUri',
         'aspectRatio.$': '$.aspectRatio',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey'
       }),
       outputPath: '$.Payload'
     });
@@ -2462,7 +2709,6 @@ export class InfrastructureStack extends cdk.Stack {
         'id.$': '$.id',
         'itemType.$': '$.itemType',
         'metadata.$': '$.metadata',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey'
       }),
       outputPath: '$.Payload'
     });
@@ -2479,7 +2725,6 @@ export class InfrastructureStack extends cdk.Stack {
     const storeVariablesReframe = new stepfunctions.Pass(this, 'StoreVariablesReframe', {
       parameters: {
         'items.$': '$.items',
-        'mimirApiKey.$': '$.mimirApiKey',
         'actionType.$': '$.actionType'
       }
     });
@@ -2532,6 +2777,7 @@ export class InfrastructureStack extends cdk.Stack {
       environment: {
         CLASSIFY_MODEL_ID: 'us.amazon.nova-pro-v1:0',
         TRANSCRIPT_STAGING_BUCKET: videoStagingBucket.bucketName,
+        MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
       },
     });
 
@@ -2541,6 +2787,9 @@ export class InfrastructureStack extends cdk.Stack {
       resources: ['*'],
     }));
     videoStagingBucket.grantRead(classifyCategoryHandler);
+    // Reads the Mimir key itself (to fetch timedTranscriptUrl); it is no longer
+    // passed in the Step Functions execution input.
+    mimirApiKeySecret.grantRead(classifyCategoryHandler);
 
     // Graphics Overlay Handler — Docker Lambda (rlottie-python + FFmpeg)
     const graphicsOverlayHandler = new lambda.DockerImageFunction(this, 'GraphicsOverlayHandler', {
@@ -2571,7 +2820,11 @@ export class InfrastructureStack extends cdk.Stack {
         'description.$': '$$.Execution.Input.description',
         'transcript.$': '$$.Execution.Input.transcript',
         'mimirDetails.$': '$.mimirDetails',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey',
+        // Producer-supplied overrides from the Mimir custom-action metadata
+        // form. Always an object (mimir-handler normalises null fields when
+        // the producer leaves them blank), so classify-category-handler can
+        // selectively bypass or short-circuit the Bedrock call.
+        'userMetadata.$': '$$.Execution.Input.userMetadata',
       }),
       resultPath: '$.classification',
       outputPath: '$',
@@ -2584,12 +2837,15 @@ export class InfrastructureStack extends cdk.Stack {
         'id.$': '$$.Execution.Input.itemId',
         'itemType': 'video',
         'metadata': {},
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey',
       }),
-      // Extract mimirDetails and proxyUrl; baseFilename derived from originalFileName
+      // Extract mimirDetails, proxyUrl, and the normalised videoDurationMs
+      // (always a number, 0 when technicalMetadata hasn't populated yet).
+      // The RenderOverlay task reads videoDurationMs to size the combined
+      // overlay MOV to match the clip length.
       resultSelector: {
         'mimirDetails.$': '$.Payload.mimirDetails',
         'proxyUrl.$': '$.Payload.proxyUrl',
+        'videoDurationMs.$': '$.Payload.videoDurationMs',
       },
       resultPath: '$',
     });
@@ -2606,6 +2862,16 @@ export class InfrastructureStack extends cdk.Stack {
         'mimirDetails.$': '$.mimirDetails',
         'lottieTemplates.$': '$.lottieTemplates',
         'templateKey.$': '$.lottieTemplates[\'9:16\']',
+        'videoDurationMs.$': '$.videoDurationMs',
+        // Lower-third placement: calibrated against customer reference art,
+        // which lands the title top around 72% of frame height. Yoffsets
+        // scale with frame height so all three aspects share a visual
+        // position (300 / 1920 ≈ 15.6%, applied proportionally below).
+        // Font size held constant since the frame width is 1080 for every
+        // aspect — the kicker lines (Line 1/2/3) overran 100pt at 16 chars
+        // so the override brings them to 80pt.
+        'textYOffset': 300,
+        'textFontSize': 80,
       },
     });
     const setTemplate11 = new stepfunctions.Pass(this, 'SetTemplate11', {
@@ -2617,6 +2883,10 @@ export class InfrastructureStack extends cdk.Stack {
         'mimirDetails.$': '$.mimirDetails',
         'lottieTemplates.$': '$.lottieTemplates',
         'templateKey.$': '$.lottieTemplates[\'1:1\']',
+        'videoDurationMs.$': '$.videoDurationMs',
+        // 300 * (1080 / 1920) ≈ 170
+        'textYOffset': 170,
+        'textFontSize': 80,
       },
     });
     const setTemplate45 = new stepfunctions.Pass(this, 'SetTemplate45', {
@@ -2628,6 +2898,10 @@ export class InfrastructureStack extends cdk.Stack {
         'mimirDetails.$': '$.mimirDetails',
         'lottieTemplates.$': '$.lottieTemplates',
         'templateKey.$': '$.lottieTemplates[\'4:5\']',
+        'videoDurationMs.$': '$.videoDurationMs',
+        // 300 * (1350 / 1920) ≈ 210
+        'textYOffset': 210,
+        'textFontSize': 80,
       },
     });
 
@@ -2654,9 +2928,24 @@ export class InfrastructureStack extends cdk.Stack {
         'line3.$': '$.classification.Payload.line3',
         'location.$': '$.classification.Payload.location',
         'headline.$': '$.classification.Payload.headline',
-        // Cap at 450 frames (15s at 29.97fps) — MediaConvert loops the overlay
-        // via Playback: REPEAT so we don't need to match the full video duration.
-        'maxFrames': 450,
+        // Target TEXT overlay timeline: 8 seconds total, dissolving out
+        // over the final 2 seconds (frames 180–240 ramp alpha from 1.0 →
+        // 0.0 via FFmpeg `fade=t=out:alpha=1`). The persistent variant
+        // (sidebar/logo/category label) is rendered separately at frame
+        // 90 and extended by FFmpeg tpad to the clip duration before the
+        // text is composited on top. MediaConvert then plays the combined
+        // MOV with `Playback: ONCE` for exactly the clip length.
+        'maxFrames': 240,
+        'fadeOutDurationSeconds': 2,
+        // Clip duration (ms) normalised by mimir-details-handler — always a
+        // number, 0 if the Mimir item's technicalMetadata hadn't finished
+        // populating yet. The handler falls back to 60s when it sees 0 so
+        // the pipeline degrades gracefully instead of failing the state.
+        'videoDurationMs.$': '$.videoDurationMs',
+        // Per-aspect lower-third placement + kicker-line font size override,
+        // set in the SetTemplate91X passes above and threaded through here.
+        'textYOffset.$': '$.textYOffset',
+        'textFontSize.$': '$.textFontSize',
       }),
       resultPath: '$.overlayResult',
     });
@@ -2717,6 +3006,10 @@ export class InfrastructureStack extends cdk.Stack {
         // burned in. Resolved to "" upstream when the item has no VTT, so a
         // caption-less item doesn't fail this state with States.Runtime.
         'vttUrl.$': '$.vttUrlResolved',
+        // Strict producer opt-in — only true (checkbox checked) triggers
+        // caption burn-in; false / undefined keeps the composite caption-free
+        // even when the item has a VTT.
+        'burnCaptions.$': '$$.Execution.Input.userMetadata.burnCaptions',
       }),
       resultPath: '$.compositedResult',
     });
@@ -2752,7 +3045,6 @@ export class InfrastructureStack extends cdk.Stack {
         'title.$': '$.compositedPoll.Payload.title',
         'outputUri.$': '$.compositedPoll.Payload.outputUri',
         'aspectRatio.$': '$.aspectRatio',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey',
       }),
       outputPath: '$.Payload',
     });
@@ -2824,6 +3116,9 @@ export class InfrastructureStack extends cdk.Stack {
         // Pass the full lottieTemplates map into each branch so RenderOverlay
         // can reference the correct key via a States.Format expression
         'lottieTemplates.$': '$$.Execution.Input.lottieTemplates',
+        // Clip duration (ms) — RenderOverlay needs this to size the FFmpeg
+        // tpad extension on the persistent variant to the full clip length.
+        'videoDurationMs.$': '$.videoDurationMs',
       },
     }).itemProcessor(perAspectRatioBranch);
 
@@ -3043,15 +3338,25 @@ export class InfrastructureStack extends cdk.Stack {
         'id.$': '$$.Execution.Input.itemId',
         'itemType': 'video',
         'metadata': {},
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey',
+        // Throw MimirItemNotReady when the item has no highRes or proxy yet.
+        'requireRendition': true,
       }),
       resultSelector: {
         'mimirDetails.$': '$.Payload.mimirDetails',
         'proxyUrl.$': '$.Payload.proxyUrl',
-        // Use highRes (full resolution) for best quality; falls back to proxy if unavailable
-        'sourceVideoUri.$': '$.Payload.mimirDetails.highRes',
+        // highRes (full resolution) when Mimir has it, else proxy (set by the handler)
+        'sourceVideoUri.$': '$.Payload.sourceVideoUri',
       },
       resultPath: '$',
+    });
+    // A freshly generated item can 404 or have no renditions for a while after
+    // Mimir creates it (#25). Retry for about 75 s (5 + 10 + 20 + 40) before the
+    // catch below fails the run with ReframeCustom.MimirDetailsFailed.
+    rcGetMimirDetails.addRetry({
+      errors: ['MimirItemNotReady'],
+      interval: cdk.Duration.seconds(5),
+      backoffRate: 2,
+      maxAttempts: 4,
     });
 
     const rcClassifyCategory = new stepfunctionsTasks.LambdaInvoke(this, 'RCClassifyCategory', {
@@ -3062,7 +3367,6 @@ export class InfrastructureStack extends cdk.Stack {
         'description.$': '$$.Execution.Input.description',
         'transcript.$': '$$.Execution.Input.transcript',
         'mimirDetails.$': '$.mimirDetails',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey',
       }),
       resultPath: '$.classification',
       outputPath: '$',
@@ -3148,7 +3452,7 @@ export class InfrastructureStack extends cdk.Stack {
       lambdaFunction: graphicsOverlayHandler,
       payload: stepfunctions.TaskInput.fromObject({
         'templateBucket': lottieTemplatesBucket.bucketName,
-        'templateKey': 'templates/graphics-overlay-1080x1920-9x16.json',
+        'templateKey': `templates/${graphicsTemplatePrefix}-1080x1920-9x16.json`,
         'outputBucket': outputBucket.bucketName,
         'itemId.$': '$$.Execution.Input.itemId',
         'baseFilename.$': '$$.Execution.Input.baseFilename',
@@ -3230,6 +3534,9 @@ export class InfrastructureStack extends cdk.Stack {
         'representativeX.$': '$.representativeX',
         'representativeY.$': '$.representativeY',
         'sourceVideoUri.$': '$.sourceVideoUri',
+        'sourceWidth.$': '$.sourceWidth',
+        'sourceHeight.$': '$.sourceHeight',
+        'sourceRotation.$': '$.sourceRotation',
         'overlayS3Uri.$': '$.overlayS3Uri',
         'outputBucket': outputBucket.bucketName,
         'baseFilename.$': '$$.Execution.Input.baseFilename',
@@ -3250,6 +3557,8 @@ export class InfrastructureStack extends cdk.Stack {
         'representativeX.$': '$.representativeX',
         'representativeY.$': '$.representativeY',
         'sourceVideoUri.$': '$.sourceVideoUri',
+        'sourceWidth.$': '$.sourceWidth',
+        'sourceHeight.$': '$.sourceHeight',
         'executionTimestamp.$': '$$.Execution.Input.executionTimestamp',
       }),
       resultPath: '$.encodePoll',  // same path as poll result so downstream works
@@ -3271,17 +3580,27 @@ export class InfrastructureStack extends cdk.Stack {
       resultPath: '$.encodePoll',
     });
 
-    const rcSceneEncodeFailed = new stepfunctions.Pass(this, 'RCSceneEncodeFailed', {
-      parameters: {
-        'sceneIndex.$': '$.sceneIndex',
-        'outputUri.$': '$.encodeJob.Payload.expectedOutputUri',
-        'status': 'ERROR',
-      },
+    // A failed scene fails the whole run. The Map stops at the first failed
+    // iteration and the execution fails with this error and cause, which names
+    // the scene and its MediaConvert error. Stitching only the scenes that
+    // worked would upload a video with gaps as if it were complete.
+    const rcSceneEncodeFailed = new stepfunctions.Fail(this, 'RCSceneEncodeFailed', {
+      error: 'ReframeCustom.SceneEncodeFailed',
+      causePath: stepfunctions.JsonPath.format(
+        'Scene {} encode failed (MediaConvert job {}, status {}): {}',
+        stepfunctions.JsonPath.stringAt('$.sceneIndex'),
+        stepfunctions.JsonPath.stringAt('$.encodePoll.Payload.jobId'),
+        stepfunctions.JsonPath.stringAt('$.encodePoll.Payload.status'),
+        stepfunctions.JsonPath.stringAt('$.encodePoll.Payload.errorMessage'),
+      ),
     });
 
     const rcCheckSceneEncodeStatus = new stepfunctions.Choice(this, 'RCCheckSceneEncodeStatus')
       .when(stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'COMPLETE'), new stepfunctions.Pass(this, 'RCSceneEncodeComplete'))
-      .when(stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'ERROR'), rcSceneEncodeFailed)
+      .when(stepfunctions.Condition.or(
+        stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'ERROR'),
+        stepfunctions.Condition.stringEquals('$.encodePoll.Payload.status', 'CANCELED'),
+      ), rcSceneEncodeFailed)
       .otherwise(rcWaitForSceneEncode);
 
     rcWaitForSceneEncode.next(rcPollSceneEncode).next(rcCheckSceneEncodeStatus);
@@ -3310,6 +3629,10 @@ export class InfrastructureStack extends cdk.Stack {
         'representativeX.$': '$$.Map.Item.Value.representativeX',
         'representativeY.$': '$$.Map.Item.Value.representativeY',
         'sourceVideoUri.$': '$$.Map.Item.Value.sourceVideoUri',
+        // Real source frame size, probed by RCConvertToCmaf from the same file
+        'sourceWidth.$': '$.cmafResult.sourceWidth',
+        'sourceHeight.$': '$.cmafResult.sourceHeight',
+        'sourceRotation.$': '$.cmafResult.sourceRotation',
         'overlayS3Uri.$': '$.overlayResult.overlayS3Uri',
       },
     }).itemProcessor(rcEncodeSceneBranch);
@@ -3342,15 +3665,23 @@ export class InfrastructureStack extends cdk.Stack {
       resultPath: '$.stitchPoll',
     });
 
-    const rcStitchFailed = new stepfunctions.Pass(this, 'RCStitchFailed', {
-      result: stepfunctions.Result.fromObject({ status: 'failed', reason: 'Stitch job failed' }),
+    // A failed stitch fails the run, as a failed scene encode does. A Pass here
+    // ended the execution SUCCEEDED with nothing uploaded. JSONata, not
+    // States.Format: the stitch poll returns no errorMessage today, and a
+    // missing field would make States.Format raise States.Runtime instead.
+    const rcStitchFailed = stepfunctions.Fail.jsonata(this, 'RCStitchFailed', {
+      error: 'ReframeCustom.StitchFailed',
+      cause: "{% 'Stitch failed (job ' & $states.input.stitchJob.Payload.jobId & ', status ' & $states.input.stitchPoll.Payload.status & ')' & ($states.input.stitchPoll.Payload.errorMessage ? ': ' & $states.input.stitchPoll.Payload.errorMessage : '') %}",
     });
 
     const rcStitchComplete = new stepfunctions.Pass(this, 'RCStitchComplete');
 
     const rcCheckStitchStatus = new stepfunctions.Choice(this, 'RCCheckStitchStatus')
       .when(stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'COMPLETE'), rcStitchComplete)
-      .when(stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'ERROR'), rcStitchFailed)
+      .when(stepfunctions.Condition.or(
+        stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'ERROR'),
+        stepfunctions.Condition.stringEquals('$.stitchPoll.Payload.status', 'CANCELED'),
+      ), rcStitchFailed)
       .otherwise(rcWaitForStitch);
 
     rcWaitForStitch.next(rcPollStitch).next(rcCheckStitchStatus);
@@ -3368,7 +3699,6 @@ export class InfrastructureStack extends cdk.Stack {
         'title.$': '$$.Execution.Input.title',
         'outputUri.$': '$.stitchPoll.Payload.outputUri',
         'aspectRatio': '9:16',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey',
       }),
       outputPath: '$.Payload',
     });
@@ -3405,10 +3735,17 @@ export class InfrastructureStack extends cdk.Stack {
         'transcript.$': '$$.Execution.Input.transcript',
         'lottieTemplates.$': '$$.Execution.Input.lottieTemplates',
         'aspectRatios.$': '$$.Execution.Input.aspectRatios',
-        'mimirApiKey.$': '$$.Execution.Input.mimirApiKey',
-        'userToken.$': '$$.Execution.Input.userToken',
         'userId.$': '$$.Execution.Input.userId',
         'userEmail.$': '$$.Execution.Input.userEmail',
+        // ReframeWithGraphics reads $$.Execution.Input.userMetadata (ClassifyCategory)
+        // and $$.Execution.Input.userMetadata.burnCaptions (StartOverlayJob), so both
+        // must resolve or the child fails with States.Runtime, so an empty object is
+        // not enough. classify-category-handler treats absent title/summary/gfxTemplate
+        // as "no override" (same as the nulls mimir-handler sends for a blank form).
+        // shortcut: Reframe Custom has no metadata form (metadataEnabled: false), so
+        // there is nothing to pass through; pass $$.Execution.Input.userMetadata here
+        // if that action ever gets one.
+        'userMetadata': { burnCaptions: false },
       }),
       integrationPattern: stepfunctions.IntegrationPattern.RUN_JOB,
       resultPath: '$.fallbackResult',
@@ -3416,9 +3753,20 @@ export class InfrastructureStack extends cdk.Stack {
 
     const rcFallbackChain = rcEmitFallbackMetric.next(rcInvokeFallback);
 
-    const rcTerminalFailure = new stepfunctions.Pass(this, 'RCTerminalFailure', {
-      result: stepfunctions.Result.fromObject({ status: 'failed' }),
-    });
+    // A failure in these steps fails the run, one Fail state per step so the
+    // error name says which one. A Pass here ended the execution SUCCEEDED with
+    // nothing in Mimir. The cause carries the caught error name and cause, which
+    // the task's failure event already records in the execution history.
+    // JSONata, not States.Format: a caught error without Cause (or Error) would
+    // make States.Format raise States.Runtime instead of this error name.
+    const rcTerminalFail = (id: string, error: string, step: string) =>
+      stepfunctions.Fail.jsonata(this, id, {
+        error,
+        cause: `{% '${step} failed (' & ($states.input.error.Error ? $states.input.error.Error : 'unknown error') & ')' & ($states.input.error.Cause ? ': ' & $states.input.error.Cause : '') %}`,
+      });
+    const rcMimirDetailsFailed = rcTerminalFail('RCMimirDetailsFailed', 'ReframeCustom.MimirDetailsFailed', 'Get Mimir details');
+    const rcClassifyFailed = rcTerminalFail('RCClassifyFailed', 'ReframeCustom.ClassifyFailed', 'Classify category');
+    const rcUploadFailed = rcTerminalFail('RCUploadFailed', 'ReframeCustom.UploadFailed', 'Upload to Mimir');
 
     // Wire catch blocks
     // Parallel (CMAF+overlay) failure → fallback
@@ -3435,9 +3783,9 @@ export class InfrastructureStack extends cdk.Stack {
 
     rcParallelCmafAndOverlay.addCatch(rcCmafFailed, { errors: ['States.ALL'], resultPath: '$.error' });
     rcEiFeedManagement.addCatch(rcEiFailed, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcGetMimirDetails.addCatch(rcTerminalFailure, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcClassifyCategory.addCatch(rcTerminalFailure, { errors: ['States.ALL'], resultPath: '$.error' });
-    rcUploadToMimir.addCatch(rcTerminalFailure, { errors: ['States.ALL'], resultPath: '$.error' });
+    rcGetMimirDetails.addCatch(rcMimirDetailsFailed, { errors: ['States.ALL'], resultPath: '$.error' });
+    rcClassifyCategory.addCatch(rcClassifyFailed, { errors: ['States.ALL'], resultPath: '$.error' });
+    rcUploadToMimir.addCatch(rcUploadFailed, { errors: ['States.ALL'], resultPath: '$.error' });
 
     // State machine definition
     // The Rekognition poll loop is wired separately above:
@@ -3572,18 +3920,31 @@ export class InfrastructureStack extends cdk.Stack {
       },
     });
     mimirApiKeySecret.grantRead(registerIntegrationsHandler);
+    webhookTokenSecret.grantRead(registerIntegrationsHandler);
+
+    // Built from the RestApi id rather than webhookApi.url so the custom resource
+    // does not depend on the webhook Stage. That lets the Stage depend on the
+    // custom resource (below): CloudFormation first puts the token header on the
+    // Mimir webhooks, and only then deploys the Stage that starts enforcing it.
+    // The old Stage ignores the extra header, so no webhook is rejected in between.
+    const webhookApiBaseUrl = `https://${webhookApi.restApiId}.execute-api.${this.region}.${this.urlSuffix}/${webhookStageName}/`;
 
     const registerIntegrations = new cdk.CustomResource(this, 'MimirIntegrationsRegistration', {
       serviceToken: registerIntegrationsHandler.functionArn,
       properties: {
         MimirApiKeySecretArn: mimirApiKeySecret.secretArn,
+        WebhookTokenSecretArn: webhookTokenSecret.secretArn,
         MimirBaseUrl: mimirBaseUrl,
         ActionsApiUrl: api.url + 'actions/',
-        WebhookApiUrl: webhookApi.url,
+        WebhookApiUrl: webhookApiBaseUrl,
+        // '' = one unfiltered embed webhook; else one filtered webhook per value
+        EmbeddingsFilter: embeddingsFilter ? JSON.stringify(embeddingsFilter) : '',
+        EmbeddingsWebhookEnabled: String(enableEmbeddingsWebhook),
         // Force update on every deploy to keep URLs in sync
         DeployTimestamp: Date.now().toString(),
       },
     });
+    webhookApi.deploymentStage.node.addDependency(registerIntegrations);
 
     // Outputs
 
@@ -3620,6 +3981,17 @@ export class InfrastructureStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'MimirApiKeyArn', {
       value: mimirApiKeySecret.secretArn,
       description: 'ARN of the Mimir API key (for us to authenticate with Mimir)',
+    });
+
+    // scripts/sync-api-key-secrets.js finds the secrets to fill through these outputs.
+    new cdk.CfnOutput(this, 'SagaApiKeyArn', {
+      value: sagaApiKeySecret.secretArn,
+      description: 'ARN of the Saga API key secret',
+    });
+
+    new cdk.CfnOutput(this, 'SagaApiUrlArn', {
+      value: sagaApiUrlSecret.secretArn,
+      description: 'ARN of the Saga API URL secret',
     });
 
     // Export Mimir API key secret ARN to Parameter Store for cross-stack reference
@@ -3669,6 +4041,13 @@ export class InfrastructureStack extends cdk.Stack {
       parameterName: '/infrastructure/webhook-api-base-url',
       stringValue: webhookApi.url,
       description: 'Base URL of the Mimir Webhooks API Gateway',
+    });
+
+    // ARN (not value) of the webhook token, for scripts/create-mimir-webhook.sh
+    new ssm.StringParameter(this, 'WebhookTokenSecretArnParameter', {
+      parameterName: '/infrastructure/webhook-token-secret-arn',
+      stringValue: webhookTokenSecret.secretArn,
+      description: 'ARN of the secret Mimir sends in the x-mimir-webhook-token header',
     });
 
     new cdk.CfnOutput(this, 'OutputBucketName', {

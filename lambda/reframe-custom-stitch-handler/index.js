@@ -64,6 +64,16 @@ exports.handler = async (event) => {
 
   console.log(JSON.stringify({ action: 'stitch-start', itemId, sceneCount: sceneOutputUris?.length }));
 
+  // An empty list would reach FFmpeg as an empty concat file and fail with
+  // "Invalid data found when processing input". Refuse it in plain words.
+  if (!Array.isArray(sceneOutputUris) || sceneOutputUris.length === 0) {
+    const err = new Error(
+      `Nothing to stitch for item ${itemId}: sceneOutputUris is empty, so no scene clip was encoded. ` +
+      'Check the RCEncodeScenes results for the scene encode errors.');
+    err.name = 'NoScenesToStitch';
+    throw err;
+  }
+
   const tmpDir = `/tmp/stitch-${itemId}`;
   fs.mkdirSync(tmpDir, { recursive: true });
   const concatListPath = path.join(tmpDir, 'concat.txt');

@@ -13,6 +13,17 @@ async function getMimirApiKey() {
   return cachedMimirApiKey;
 }
 
+// Thrown while Mimir has no usable item yet: a 404 for an item it is still
+// ingesting or, when the caller sets requireRendition, an item with neither a
+// highRes nor a proxy URL. Step Functions matches on error.name, so a caller can
+// retry on 'MimirItemNotReady' alone.
+class MimirItemNotReady extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'MimirItemNotReady';
+  }
+}
+
 async function getMimirItemDetails(apiKey, itemId, mimirInstance = 'us') {
   const url = `https://${mimirInstance}.mjoll.no/api/v1/items/${itemId}`;
   
@@ -24,6 +35,9 @@ async function getMimirItemDetails(apiKey, itemId, mimirInstance = 'us') {
     }
   });
   
+  if (response.status === 404) {
+    throw new MimirItemNotReady(`Mimir item ${itemId} not found (404); it may still be ingesting`);
+  }
   if (!response.ok) {
     throw new Error(`Mimir API error: ${response.status} ${response.statusText}`);
   }
@@ -40,15 +54,36 @@ exports.handler = async (event) => {
     
     console.log('Mimir API response:', JSON.stringify(details, null, 2));
     
+    // Normalise technical_media_duration onto a stable top-level field so
+    // Step Functions `.$:` references never hard-fail on items whose
+    // technicalMetadata is still being populated by Mimir's ingest pipeline.
+    // Mimir reports media duration in MILLISECONDS; keep that unit here and
+    // let callers divide if they need seconds.
+    const technicalDurationMs = details?.technicalMetadata?.formData?.technical_media_duration;
+    const videoDurationMs = typeof technicalDurationMs === 'number' ? technicalDurationMs : 0;
+
+    // Full resolution when Mimir has it, else the proxy. A new item can have
+    // its proxy before its highRes.
+    const sourceVideoUri = details.highRes || details.proxy || '';
+    const rendition = details.highRes ? 'highRes' : details.proxy ? 'proxy' : 'none';
+    console.log(`Mimir item ${event.id}: source rendition ${rendition}`);
+    // Opt-in: other callers (the embedding poll loop, saga feeds) handle an item
+    // with no renditions yet themselves and must keep getting a normal result.
+    if (event.requireRendition && !sourceVideoUri) {
+      throw new MimirItemNotReady(`Mimir item ${event.id} has no highRes or proxy URL yet`);
+    }
+
     return {
       ...event,
       proxyUrl: details.proxy,
       highRes: details.highRes,
       highResUrl: details.highRes,
       thumbnailUrl: details.thumbnail,
+      sourceVideoUri,
       ingestSourceS3Bucket: details.ingestSourceS3Bucket || '',
       ingestSourceFullPath: details.ingestSourceFullPath || '',
       sourceFileLocation: details.sourceFileLocation || details.source?.scheme || '',
+      videoDurationMs,
       mimirDetails: details
     };
   } catch (error) {

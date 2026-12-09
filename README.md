@@ -40,6 +40,7 @@ Five CDK stacks deployed to a single AWS account:
 | **ChapterizeContent** | Mimir custom action | Transcript-informed chapters via Amazon Nova Pro, written as Mimir timed metadata |
 | **VerticalReframe** | Mimir custom action | Smart crops video to 9:16, 1:1, or 4:5 using MediaConvert Smart Cropping |
 | **ReframeWithGraphics** | Mimir custom action | Smart crop + Lottie motion-graphics overlay composited per aspect ratio |
+| **ReframeCustom** | Mimir custom action | Per-scene 9:16 reframe: Amazon Rekognition scene detection, CROP or TILE layout per scene, graphics overlay |
 | **SagaFeedsWebhook** | Mimir webhook (item creation) | Matches wire feed items to Saga stories |
 
 ### Summarizer Pipeline
@@ -166,10 +167,15 @@ Deploy without a local development environment. A small CloudFormation stack cre
      --parameters \
        ParameterKey=MimirApiKey,ParameterValue='sakm....' \
        ParameterKey=SagaApiKey,ParameterValue='...' \
-       ParameterKey=MimirInstance,ParameterValue=us
+       ParameterKey=MimirInstance,ParameterValue=us \
+       ParameterKey=MimirAllowedTenant,ParameterValue='<your-mimir-tenant-id>'
    ```
 
+   The Mimir token issuer and audience are derived from `MimirInstance` at deploy time. Set `MimirAllowedTenant`, or any Mimir user in your region can trigger your custom actions; see [Mimir custom action authentication](#mimir-custom-action-authentication).
+
    Or upload `scripts/deploy-pipeline.yaml` in the [CloudFormation console](https://console.aws.amazon.com/cloudformation/home#/stacks/create) and fill in the parameters.
+
+   The stack stores each key in its own Secrets Manager secret (see the `MimirApiKeySecretArn` and `SagaApiKeySecretArn` outputs). The CodeBuild project references those secrets as `SECRETS_MANAGER` environment variables, so no key value appears in the project or build definitions. When you update the pipeline stack later, keep the existing key values ("Use existing value" in the console, `UsePreviousValue=true` in the CLI); clearing a key deletes its secret.
 
 2. Stack creation automatically starts the first build (~30–45 minutes). Follow progress via the `BuildConsoleUrl` stack output.
 3. Your `parameters.json` is persisted as an SSM SecureString parameter (`/MimirSagaAI/DeploymentConfig/parameters`), so re-deploys are one command:
@@ -188,7 +194,9 @@ aws codebuild start-build --project-name MSAI-DeployPipeline-build \
     name=MSAI_PARAM_OVERRIDES,value='{"SummaryFieldName":"ai_summary"}',type=PLAINTEXT
 ```
 
-> **Note**: The CodeBuild role uses `AdministratorAccess` because CDK deploys resources across many services. Scope it down for production accounts.
+Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: override values are stored on the build record. To change a key, update the `MimirApiKey`/`SagaApiKey` stack parameters (which updates the pipeline secrets) and update the same values in the SSM config parameter, which is authoritative after the first build. Then start a new build.
+
+> **Note**: The CodeBuild role uses `AdministratorAccess` because CDK deploys resources across many services. Scope it down for production accounts. The role also has an explicit `secretsmanager:GetSecretValue` grant on just the two API key secrets, so CodeBuild can still resolve them after you scope it down.
 
 ## Local Deployment (for developers)
 
@@ -201,10 +209,11 @@ aws codebuild start-build --project-name MSAI-DeployPipeline-build \
      { "ParameterKey": "MimirApiKey",   "ParameterValue": "sakm...." },
      { "ParameterKey": "SagaApiKey",    "ParameterValue": "..." },
      { "ParameterKey": "SagaApiUrl",    "ParameterValue": "https://<your-saga-api>/v1" },
-     { "ParameterKey": "MimirInstance", "ParameterValue": "us" }
+     { "ParameterKey": "MimirInstance", "ParameterValue": "us" },
+     { "ParameterKey": "MimirAllowedTenant", "ParameterValue": "<your-mimir-tenant-id>" }
    ]
    ```
-   Optional parameters: `SummaryFieldName`, `MimirAllowedIssuer`, `EnableTranscribeFallback` — see `parameters.example.json` for descriptions.
+   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `EmbeddingsFilterFieldKey`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
 3. Install dependencies:
    ```bash
    npm install
@@ -224,9 +233,10 @@ Deploys all 5 stacks in dependency order: Observability → Infrastructure → A
 
 The rough-cut-agent model is configured via environment variables in `lib/agentcore-stack.ts`:
 
-- `AGENT_MODEL_ID` — Model for source material and timeline assembly (default: Claude Sonnet 4)
+- `AGENT_MODEL_ID` — Model for source material and timeline assembly (default: Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6`). If it is not accessible, the agent falls back to Amazon Nova Pro (`us.amazon.nova-pro-v1:0`)
 - `SCRIPT_ANALYSIS_MODEL_ID` — Model for script analysis (falls back to `AGENT_MODEL_ID`)
-- `POLLY_VOICE_ID` — Amazon Polly voice for VO synthesis (default: `Matthew`)
+- `POLLY_VOICE_ID` — Amazon Polly voice for VO synthesis (default: `Stephen`, set with `PollyVoiceId`)
+- `POLLY_ENGINE` — Amazon Polly engine (default: `generative`, set with `PollyEngine`). Matthew on the neural engine costs about half as much ($16 vs $30 per 1M characters): set `PollyVoiceId` to `Matthew` and `PollyEngine` to `neural` in `parameters.json` and redeploy. Matthew generative is also available.
 
 ### Mimir Integrations (Auto-Registered)
 
@@ -237,19 +247,86 @@ The following are automatically registered in Mimir on every deploy via a CDK cu
 - **Reframe 9:16** custom action → `POST /actions/reframe-9-16`
 - **Reframe 1:1** custom action → `POST /actions/reframe-1-1`
 - **Reframe 4:5** custom action → `POST /actions/reframe-4-5`
-- **Embed Video Content** webhook → `POST /webhook/item-embed` (triggers on video item creation)
+- **Reframe + Graphics** custom action → `POST /actions/reframe-with-graphics` (with the producer-editable Title, Summary, GFX and Add Text on Scr fields)
+- **Reframe Custom** custom action → `POST /actions/reframe-custom`
+- **Embed Video Content** webhook → `POST /webhook/item-embed` (triggers on video item creation; optionally filtered, see [Embeddings Filter](#embeddings-filter-optional))
 
 These are idempotent — safe to run on every deploy. If someone deletes them in the Mimir UI, the next deploy recreates them.
 
+#### Mimir custom action authentication
+
+Mimir sends the user's Cognito ID token with every custom action (`includeJWT`). `mimir-handler` verifies it in three steps:
+
+| Check | Parameter | Set by | Fails with |
+|---|---|---|---|
+| Token issued and signed by your Mimir region's user pool | `MimirAllowedIssuer` | derived by `./deploy.sh` | `401` (every action, while blank) |
+| Token audience is Mimir's web-app client | `MimirAllowedAudience` | derived by `./deploy.sh` | `401` |
+| Token belongs to **your** Mimir tenant (`mimir:tenant_id` claim) | `MimirAllowedTenant` | **you** | `403` |
+
+Mimir uses one Cognito user pool and one app client for **all tenants in a region** (published at `https://<MimirInstance>.mjoll.no/api/v1`). The issuer and audience checks therefore only prove the caller is *some* Mimir user in that region. **Without `MimirAllowedTenant`, any Mimir user in the same region, in any tenant, can trigger your custom actions.** Each such request is allowed and logs a warning naming the caller's tenant; `cdk synth`/`deploy` also warn.
+
+Deployer steps:
+
+1. Set `MimirInstance` (e.g. `us`). `./deploy.sh` reads `https://<MimirInstance>.mjoll.no/api/v1` (public, no login) and passes the issuer and audience to CDK. Values you put in `MimirAllowedIssuer` / `MimirAllowedAudience` win. If your Mimir host is not `<instance>.mjoll.no`, export `MIMIR_API_BASE=https://<your-mimir-host>` before `./deploy.sh`.
+2. Set `MimirAllowedTenant` to your Mimir tenant id. If you don't know it, either ask Mimir support, or deploy once without it, run any custom action (e.g. **Summarize**), and search the `<prefix>-mimir-handler` CloudWatch log for `MIMIR_ALLOWED_TENANT is not set; allowing tenant`. The quoted value is the tenant of the user who ran the action; confirm it is yours.
+3. Redeploy. For the CodeBuild deployment, pass `MSAI_PARAM_OVERRIDES='{"MimirAllowedTenant":"<id>"}'` to `start-build`.
+
+If the issuer lookup fails at deploy time, `./deploy.sh` prints a warning and deploys with the issuer blank: every custom action is then rejected with `401` until you set `MimirAllowedIssuer` (the `clientConfig.cognitoEndpoint` value at that URL) and redeploy. Deploying with plain `cdk deploy` skips the lookup, so set both values yourself.
+
+### Embeddings Filter (Optional)
+
+By default every new video item in Mimir is embedded. Set `EnableEmbeddingsWebhook` to `false` to turn automatic embedding off entirely (the deploy then removes the webhook from Mimir). To embed only items whose metadata matches a value (for example, one station), set both parameters:
+
+| Parameter | Value | Notes |
+|---|---|---|
+| `EmbeddingsFilterField` | Mimir metadata **fieldId**, e.g. `Station` | The field id from the metadata form definition (`node scripts/get-mimir-metadata-fields.js` lists the default form's fields with their UUIDs), not the label shown in the UI. The Mimir webhook condition uses this id. |
+| `EmbeddingsFilterValues` | One value or a comma-separated list, e.g. `STATION1` or `STATION1,STATION2` | Exact, case-sensitive match on the stored value (for choice fields, the option value, not its label). |
+| `EmbeddingsFilterFieldKey` | Optional, usually blank | The explicit key in the item's `metadata.formData` for the pipeline check, e.g. the field UUID. Leave blank to have the pipeline look it up (see below). |
+
+Example: embed only items whose `Station` field is `STATION1`. Here `Station` is a dropdown field on the default metadata form whose stored value equals its label:
+
+```json
+{ "ParameterKey": "EmbeddingsFilterField",  "ParameterValue": "Station" },
+{ "ParameterKey": "EmbeddingsFilterValues", "ParameterValue": "STATION1" }
+```
+
+With the CodeBuild deployment, pass them once with `MSAI_PARAM_OVERRIDES='{"EmbeddingsFilterField":"Station","EmbeddingsFilterValues":"STATION1"}'`; they are then kept in the SSM config.
+
+How it works:
+
+- **In Mimir (the primary gate).** Instead of the single `Embed Video Content` webhook, the deploy registers one webhook per value, labelled `Embed Video Content [<field>=<value>]`, with the condition *item type equals video AND metadata field `<field>` equals `<value>`*. Mimir webhook conditions match one value per condition and combine conditions with AND only, hence one webhook per value. The previous unfiltered webhook is removed on the same deploy; clearing both parameters restores it.
+- **In the pipeline (defensive second check).** The EmbedVideoContent state machine re-checks the item's current metadata before staging the video (`CheckEmbeddingsFilter`). Items that do not match end as `Succeeded` at `EmbeddingSkippedFilterMismatch`. Mimir does not key `metadata.formData` by fieldId: default-form text and date fields use `default_<fieldId>`, choice fields use the field's UUID (for `Station`, `formData['<uuid>'] = 'STATION1'`). The check therefore tries `formData[<fieldId>]`, then `formData['default_<fieldId>']`, then `formData[<field UUID>]`, looking the UUID up once per Lambda container in the default metadata form, then in the form list (`GET /api/v1/mdfs/default`, `GET /api/v1/mdfs`). Set `EmbeddingsFilterFieldKey` to skip the lookup (needed for a field on a non-default form). Values can be plain, arrays (multiple choice, tree choice: any element matches) or `{value,label}` objects (the value is compared).
+- **Fail open.** If the pipeline cannot resolve the field (unknown fieldId or the lookup fails), it logs one line `filter field unresolved, letting item through: field=<field> …` and embeds the item, so a configuration mistake never silently stops all embeddings. The Mimir webhook remains the gate.
+- Setting only one of `EmbeddingsFilterField` / `EmbeddingsFilterValues` fails `cdk synth` with an error.
+- The webhook fires on item creation, so the filter field must already be set when Mimir creates the item (for example by the upload form or the ingest that creates it). Items whose field is filled in later raise an item-change event instead and are not embedded. Items embedded on demand by the Rough Cut pipeline are not filtered.
+
+### Webhook Authentication
+
+The Mimir Webhooks API (`/webhook/item-embed`, `/webhook/item-change`, `/webhook/item-create`) only accepts requests that carry the `x-mimir-webhook-token` header. A Lambda authorizer compares it, in constant time, with the `MimirWebhookToken` secret that CDK generates in Secrets Manager (ARN in SSM `/infrastructure/webhook-token-secret-arn`). A request with no header gets `401`, a wrong value gets `403`, and in both cases no Lambda or Step Functions execution starts. The stage is also throttled (50 requests/second, burst 100).
+
+You do not need to configure anything in Mimir: on every deploy, the registration custom resource adds the header to each Mimir webhook whose URL points at this API, including webhooks you created yourself with `scripts/create-mimir-webhook.sh` or in the Mimir UI. CloudFormation runs that step before it deploys the API stage that enforces the header, so existing webhooks keep working through the upgrade. If you create a webhook by hand between deploys, add the header with the secret value in Mimir's **Custom headers** (header field `x-mimir-webhook-token`), or redeploy.
+
+To rotate the token, put a new value in the `MimirWebhookToken` secret and redeploy. Until the redeploy updates Mimir, webhooks are rejected (the authorizer re-reads the secret within 5 minutes).
+
 ### Saga Custom Actions (Manual One-Time Setup)
 
-The Saga custom actions (**Generate Rough Cut** and **Research Story**) must be configured manually via the Saga web UI:
+The Saga custom actions must be configured manually via the Saga web UI. The InfrastructureStack (deployed as `<prefix>-CoreStack`) outputs one endpoint per action, each a `POST` route on the `Mimir Custom Actions API` (stage `prod`) handled by `saga-action-handler`:
+
+| Stack output | Path | Action |
+|---|---|---|
+| `GenerateVoEndpoint` | `/actions/generate-vo` | Generate VO: script + B-roll for linear TV, read live by the anchor. No AI voice. |
+| `GenerateVosotEndpoint` | `/actions/generate-vosot` | Generate VOSOT: VO plus sound-on-tape interview clips and natural sound. No AI voice. |
+| `GenerateAiVoEndpoint` | `/actions/generate-ai-vo` | Generate AI VO: script + B-roll with narration synthesized by Amazon Polly, for digital and social. |
+| `GeneratePackageEndpoint` | `/actions/generate-package` | Generate Package: the full rough cut (script, B-roll, SOT and AI voice). |
+| `StoryResearchEndpoint` | `/actions/story-research` | Research Story: AI research notes for the story (StoryResearch state machine). |
+
+The four `generate-*` actions all start the RoughCutTimeline state machine; the action only selects the rough-cut type (`vo`, `vosot`, `ai-vo`, `package`) the agent works to. Configure only the ones you need.
 
 1. Go to **Settings → Integrations → Custom actions** in Saga
 2. Create a Custom Action per endpoint, with Types = `Story`
-3. Set the endpoint URL from the stack outputs (`RoughCutEndpoint` / `StoryResearchEndpoint`), appending the shared API key as a query parameter:
-   `https://<api-id>.execute-api.<region>.amazonaws.com/prod/actions/rough-cut?apiKey=<key>`
-4. The key value is generated at deploy time — read it from the `SagaActionsApiKey` secret in AWS Secrets Manager
+3. Set the endpoint URL from the stack output, appending the shared API key as a query parameter, for example:
+   `https://<api-id>.execute-api.<region>.amazonaws.com/prod/actions/generate-package?apiKey=<key>`
+4. The key value is generated at deploy time — read it from the `SagaActionsApiKey` secret in AWS Secrets Manager (ARN in the `SagaActionsApiKeyArn` output)
 
 This is required because Saga's integration config is only available via its GraphQL API (AppSync), which requires user-level Cognito authentication not available to the CDK deploy process.
 
@@ -298,6 +375,19 @@ After exporting, name the files per the convention in
 [graphics/README.md](graphics/README.md), drop them in `graphics/templates/`,
 and deploy.
 
+### Choosing the template
+
+The pipeline reads `templates/<GraphicsTemplatePrefix>-1080x1920-9x16.json`,
+`-1080x1080-1x1.json` and `-1080x1350-4x5.json` from the templates bucket.
+The default prefix, `graphics-overlay`, is the committed reference template,
+and every deploy that changes `graphics/templates/` re-uploads it. For a
+customer template, export it under its own name (for example
+`my-station-1080x1920-9x16.json`) and set `GraphicsTemplatePrefix` to that
+name (`my-station`). With the CodeBuild deployment, pass
+`MSAI_PARAM_OVERRIDES='{"GraphicsTemplatePrefix":"my-station"}'` once; it
+is then kept in the SSM config. The value must be 1-100 letters, digits, `.`,
+`_` or `-` with no `/` or `..`, or `cdk synth` fails.
+
 ### Authoring guidelines
 
 Start from `graphics/reframe-graphics-overlay-template.aep` rather than a blank
@@ -329,6 +419,7 @@ Two constraints worth knowing before you design anything:
 | `backfill-stability.sh` | Run camera-stability analysis for clips ingested before the feature existed |
 | `upload-video-to-mimir.py` | Upload a video from S3 into an existing Mimir item |
 | `create-mimir-webhook.sh` | Interactive webhook creation |
+| `derive-mimir-auth.js` | Called by `deploy.sh`: reads the Mimir token issuer and audience from `https://<MimirInstance>.mjoll.no/api/v1` when `parameters.json` leaves them blank |
 | `clear-timed-metadata.js` | Clear chapter/marker data from a Mimir item (for testing) |
 | `test-vector-search.js` | Test embedding search queries |
 | `get-mimir-item-details.js` | Fetch item details from Mimir API |
@@ -345,7 +436,7 @@ You are responsible for the cost of the AWS services used while running this sam
 | Amazon Bedrock AgentCore | Agent runtimes + gateway | Per invocation / runtime-seconds |
 | Amazon Transcribe | Transcript fallback + rough-cut transcription | Per audio minute (skipped when Mimir already has a transcript) |
 | AWS Elemental MediaConvert | Smart-crop reframes + graphics compositing | Per output minute |
-| Amazon Polly | Voice-over synthesis | Per character |
+| Amazon Polly | Voice-over synthesis | Per character (generative $30, neural $16 per 1M; set with `PollyEngine`) |
 | AWS Lambda / Step Functions / S3 / DynamoDB | Orchestration, staging, state | Minor at sample scale |
 
 Costs scale with the number and length of videos processed. Delete the stacks when finished evaluating (see Cleanup).
@@ -360,11 +451,19 @@ npx cdk destroy --all
 
 S3 buckets created by this sample use `autoDeleteObjects`, so their contents are removed with the stacks. Also remove the custom actions/webhooks registered in Mimir and the custom actions configured in Saga if you no longer need them.
 
+The Mimir/Saga API key secrets are retained when the stacks are deleted, so a stack update can never delete a key. Delete them yourself when you are done (Secrets Manager console, descriptions "API key for calling Mimir API", "API key for calling Saga API" and "Base URL for Saga API").
+
 ## Security
 
 See [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications) for more information.
 
-This sample is intended for evaluation in non-production environments. Review IAM policies, S3 bucket policies, and API authentication settings before adapting it for production use. API keys for Mimir and Saga are stored in AWS Secrets Manager; the `parameters.json` file containing your keys is gitignored and must never be committed.
+This sample is intended for evaluation in non-production environments. Review IAM policies, S3 bucket policies, and API authentication settings before adapting it for production use. API keys for Mimir and Saga are stored in AWS Secrets Manager; the `parameters.json` file containing your keys is gitignored and must never be committed. The keys are not part of any CloudFormation template: the stacks create the secrets empty, and `deploy.sh` writes the values from `parameters.json` with `PutSecretValue` (`scripts/sync-api-key-secrets.js`). To change a key, update `parameters.json` (or the SSM config parameter for the CodeBuild deployment) and redeploy. The deploying identity needs `secretsmanager:GetSecretValue` and `secretsmanager:PutSecretValue` on these secrets.
+
+API authentication in this sample:
+
+- **Mimir Webhooks API**: every route requires the `x-mimir-webhook-token` header, checked by a Lambda authorizer before any integration runs (see [Webhook authentication](#webhook-authentication)).
+- **Mimir custom actions** (`/actions/*` handled by `mimir-handler`): each request must carry a valid Mimir-issued Cognito ID token (`includeJWT`), pinned to your Mimir region's issuer and, with `MimirAllowedTenant`, to your tenant. With no issuer configured every action is rejected; without a tenant any Mimir user in your region is accepted (see [Mimir custom action authentication](#mimir-custom-action-authentication)).
+- **Saga custom actions** (`/actions/generate-*`, `/actions/story-research`): the shared `SagaActionsApiKey` is checked in `saga-action-handler`.
 
 ## License
 

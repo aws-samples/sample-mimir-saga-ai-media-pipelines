@@ -1,0 +1,613 @@
+# Changelog
+
+All notable changes to Mimir & Saga AI Media Pipelines are listed here. The
+format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). See
+[Versioning and Releases](docs/RELEASING.md#versioning-and-releases) for what
+makes a patch, minor or major release.
+
+Each version lists changes under **Added**, **Changed**, **Fixed** and
+**Security**. **Upgrade steps** lists what operators must do when they
+upgrade to that version; a version without it needs only a redeploy. The
+[upgrade guide](docs/UPGRADING.md) has the general steps.
+
+## [Unreleased]
+
+### Upgrade steps
+
+- `ROUGH_CUT_FAILURE_NOTE` is now read by the `<prefix>-story-context-handler`
+  Lambda, not the rough-cut agent. If you set it to `false` on the agent, set
+  it on that Lambda instead.
+
+### Changed
+
+- A story's first rough cut embeds its clips faster. The
+  `EnsureEmbeddings` Map runs 10 clips at once instead of 3 (new optional
+  deploy setting `RoughCutEmbedConcurrency`, 1-30, default 10), and waits 35 s
+  before the first status poll instead of 30 s: Bedrock reports a Nova
+  embedding job `Completed` 30-32 s after it starts, so the 30 s poll just
+  missed it and every clip waited 60 s. Bedrock and Lambda throttling on the
+  embedding tasks is now retried with backoff instead of skipping the clip.
+  Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per
+  account and Region (shared with the Embed Video Content pipeline), so keep
+  the setting well under 30.
+
+### Fixed
+
+- A story's first rough cut no longer fails `RoughCutNoVideo` or comes out
+  short when its clips are embedded during that run. `GatherStoryContext`
+  reads `hasEmbeddings` before `EnsureEmbeddings` runs, so the agent skipped
+  the vector search for every clip embedded in the run. The Invoke Rough Cut
+  Agent Lambda now marks those clips from the embedding results, a vector
+  query that comes back short for clips embedded in the run is retried
+  briefly, and a cut with no vector hits covers V1 from the story's own clips.
+  `RoughCutNoVideo` remains for stories with no usable video.
+
+- A Generate Package cut no longer comes out short or with a gap in V1 when
+  the story's B-roll runs out
+  ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78)).
+  A Package shorter than its length floor (67.5 s for the 90 s target) gets
+  trailing B-roll cover up to 68 s. When the vector query returns fewer cover
+  segments than the cut needs, the agent adds the story's other low-speech
+  clips, then cuts unused parts of clips it already used, then repeats
+  clips, before it leaves a gap. Only a story with no usable cover still
+  leaves one. Cuts that the first pool can fill are laid out as before.
+- The rough-cut summary length matches V1. The model's soundbite audio on A2
+  no longer outlives the soundbite cap and the re-layout: A2 clips of a V1
+  soundbite are dropped (that audio plays from V1) and the rest are trimmed to
+  the end of V1. A2 is not part of the Cutter timeline, so a 92 s cut was
+  reported as 217 s with an `audio-past-v1` warning.
+- A failed rough cut now leaves a Saga story note (`/stories/{id}/notes`, as
+  story research writes) titled `Rough cut failed (<type>) - run <execution
+  name> [<reason>]`, with the reason and what to do next. Saga keeps the
+  note's first line as its title, so that line carries the run name, and a
+  retried write updates the run's note instead of adding a second one.
+  Producers see the note only when the stack's Saga key is org-scoped: a
+  tenant-scoped key writes notes with bare `NTE-` ids. It
+  also covers timeouts and story-read failures, which the agent never saw.
+  The rough-cut state machine writes it through `story-context-handler`'s
+  existing Saga access, so no new permissions or secrets; a failed write
+  never changes the run's result. The `roughCutStatus` write is removed,
+  since Saga drops that field.
+  ([#77](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/77))
+
+## [1.1.3] - 2026-12-09
+
+A patch release that makes rough cuts more reliable
+([#76](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/76)).
+A rough cut with no usable video fails with `RoughCutNoVideo` instead of
+producing a voice-over-only timeline. Every VOSOT gets a soundbite, and
+soundbites are capped so a VOSOT or Package keeps to its target length.
+Talking clips no longer play under the voice-over. The rough-cut and
+story-research state machines now stop after 60 and 15 minutes, and the run
+output describes the timeline that was built. A post-deploy smoke check,
+`scripts/rough-cut-smoke.js`, grades the four rough-cut actions on a test
+stack.
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.2 and v1.1.3. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no).
+- **No new or changed parameters,** and nothing to do in Mimir or Saga. The
+  deploy sets `TimeoutSeconds` on the rough-cut (3600) and story-research
+  (900) state machines. The rough-cut agent's failure note is on by default;
+  set `ROUGH_CUT_FAILURE_NOTE=false` on the agent to turn it off.
+- To run the smoke check, copy `scripts/rough-cut-smoke.fixtures.example.json`
+  to `scripts/rough-cut-smoke.fixtures.json` (git-ignored) and name
+  reference executions from your own test stack.
+
+### Known issues
+
+- A Generate Package cut can come out short (under the 67.5 s floor for
+  the 90 s target) or leave a gap in V1 when the story does not have enough
+  B-roll to fill the cut. Short cuts are not padded.
+  ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78))
+- Saga does not return or show the `roughCutStatus` field, so producers do
+  not see the rough-cut note yet.
+
+### Added
+
+- On failure, the rough-cut agent writes a short note to the story's
+  `roughCutStatus` field. Saga does not currently return or show that
+  field, so producers do not see the note yet; showing it through Saga
+  story notes is a follow-up. An example note is `Rough cut failed
+  (Generate VOSOT): no soundbite was found in the story's video
+  [RoughCutNoSoundbite]`. The agent writes it through the same story
+  update (`PATCH /stories/{id}`) that links a finished cut. A finished cut
+  writes `Rough cut ready (<type>)`
+  there, so an earlier failure note does not stay. The note is fixed text
+  per error and carries no ids, URLs or error details; it needs no new
+  permissions. Set `ROUGH_CUT_FAILURE_NOTE=false` on the rough-cut agent to
+  turn it off.
+- A post-deploy smoke check for the rough cut, `scripts/rough-cut-smoke.js`.
+  `run` starts Generate VO, VOSOT, AI VO and Package on fixed test stories
+  (copied from reference executions listed in a git-ignored fixtures file)
+  and grades each cut: video on V1, gapless V1, length near the target,
+  soundbite present and share, no talking clip audible under the
+  voice-over, the AI voice track, the `roughCutStatus` note, and negative
+  fixtures that must fail with `RoughCutNoVideo` or `RoughCutNoSoundbite`.
+  `check` grades existing runs. It calls Bedrock and Polly and writes to
+  Mimir, so run it on a test stack only.
+
+### Fixed
+
+- A rough cut with no usable video now fails the run with
+  `RoughCutNoVideo` instead of succeeding with a timeline of voice-over
+  audio only. The agent checks before any model call that the story has at
+  least one video asset, and checks again before it creates the timeline
+  that V1 is not empty. The execution's cause names the reason.
+- A VOSOT no longer comes out as a plain VO when the model places no
+  soundbite. The agent places the best soundbite that Source Material
+  matched (one that leaves room for the live read first, then match
+  confidence, then relevance), centred between B-roll cover. When Source
+  Material matched no soundbite (for example, script analysis wrote no
+  soundbite section), the agent takes one from the story's own talking
+  clips: the video item whose transcript best matches the story, cut to
+  whole sentences, skipping the interviewer's questions. Only a story with
+  no talking clip fails, with `RoughCutNoSoundbite`. Fixes
+  [#27](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/27).
+- The rough-cut state machine now stops after 60 minutes and the
+  story-research state machine after 15. Both timeouts were set in CDK but
+  never reached the deployed definitions, because CDK drops `timeout` for a
+  definition passed as a string. The Transcribe and embedding poll loops
+  stop after 40 polls (10 and 20 minutes) and skip that asset, as for any
+  other per-asset failure.
+- The rough-cut run output describes the timeline that was built, so an
+  off-spec cut shows up in the execution output. `summary.clipCount` now
+  counts the built clips instead of repeating the model's count, and the
+  summary adds `v1DurationMs`, `targetMs`, `soundbiteCount`,
+  `soundbiteShare`, `a1ClipCount` and a `warnings` list
+  (`v1-not-gapless`, `v1-length-off-target`, `no-soundbite`,
+  `soundbite-share-high`, `no-ai-voice`, `audio-past-v1`). The other
+  summary fields are unchanged.
+- Soundbites no longer run a VOSOT or Package far past its target length.
+  A VOSOT keeps one soundbite of at most 10 s (the time the 20 s live read
+  leaves in the 30 s target), so it stays at 30 s. In a Package,
+  soundbites fill at most half of V1 and V1 stays within 25% of the 90 s
+  target: the lowest-ranked soundbites (match confidence, then relevance)
+  are dropped first. Soundbites are trimmed at the end of a transcript
+  sentence, else a word, else a whole frame. The caps are in the profile
+  config (`VOSOT_MAX_SOUNDBITE_S`, `PACKAGE_MAX_SOUNDBITE_SHARE_PCT`). VO
+  and AI VO are unchanged. Fixes
+  [#29](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/29);
+  part of
+  [#13](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/13),
+  which also covers cuts that come out too short.
+- A talking clip (an interview, a standup or a pre-produced package, 50 or
+  more transcript words) no longer plays under the voice-over in AI VO,
+  Package and VOSOT cover. The cover pool leaves talking clips out, as the
+  live-read VO path already did. A story with fewer than three quiet clips
+  keeps the whole pool so V1 has no gap, and any talking clip that lands in
+  cover is muted. The run summary adds `coverFromTalkingClips` and a
+  `cover-from-talking-clip` warning. Refs
+  [#22](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/22).
+
+## [1.1.2] - 2026-12-08
+
+A patch release. Reframe Custom now fails the run, with a named error, when
+the stitch, Mimir details, classify or upload step fails, and it waits for a
+freshly generated Mimir item to be ready instead of failing straight away.
+Short-form rough cuts run to the profile's target length with a nat-sound
+head and tail. Dependency updates clear the `fast-xml-parser` alerts and
+`minimatch` alert #51, and the custom actions guide matches the code again.
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.1 and v1.1.2. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no).
+- **No new or changed parameters,** and nothing to do in Mimir or Saga. The
+  deploy updates the Step Functions state machine roles in place: they now
+  trust `states.amazonaws.com` only for state machines in the same account.
+- `deploy.sh` and the pipeline run the repo's `aws-cdk` CLI (2.1149.0)
+  through `npx`. If you run `cdk` from a global install instead, upgrade it
+  to 2.1149.0 or later first; older CLIs cannot read the cloud assembly that
+  `aws-cdk-lib` 2.278.0 writes.
+
+### Changed
+
+- The `aws-cdk` CLI devDependency moves to 2.1149.0. `aws-cdk-lib` 2.278.0
+  writes cloud assembly schema 55, which older CLIs cannot read. If you run
+  `cdk` from a global install instead of `npx cdk` in the repo, upgrade it
+  to 2.1149.0 or later.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- With `aws-cdk-lib` 2.278.0, the Step Functions state machine roles trust
+  `states.amazonaws.com` only for state machines in the same account
+  (`aws:SourceAccount` and `aws:SourceArn` conditions). The roles update in
+  place on the next deploy.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- The cdk-nag `AwsSolutions-L1` (latest Lambda runtime) suppression now
+  covers every stack. `aws-cdk-lib` 2.278.0 lists Node.js 26 and Python 3.15
+  as the newest runtimes; the functions stay on Node.js 24 and Python 3.14.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- `CUSTOM_ACTIONS_GUIDE.md` matches the code again: it lists every action
+  route (the four `generate-*` Saga actions and `story-research` instead of
+  `/actions/rough-cut`, and the reframe actions), describes token
+  authentication for Mimir actions and the `SagaActionsApiKey` for Saga
+  actions instead of an `X-API-Key` API Gateway key, names Amazon Nova Pro
+  and the `<prefix>-CoreStack` stack, and adds the registration step in
+  `lambda/register-mimir-integrations`. The README lists the Reframe +
+  Graphics and Reframe Custom actions among the auto-registered Mimir
+  integrations.
+  ([#74](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/74))
+
+### Fixed
+
+- The graphics overlay image installs its Node.js packages with `npm ci`
+  from `package-lock.json`, so builds use the locked versions.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- A Reframe Custom stitch that reports `ERROR` or `CANCELED` now fails the
+  run with `ReframeCustom.StitchFailed`, naming the stitch job and its error.
+  Before, an `ERROR` ended the run as succeeded with nothing uploaded, and a
+  `CANCELED` kept polling until the run timed out.
+  ([#71](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/71))
+- A Reframe Custom failure in the Mimir details, classify or upload step now
+  fails the run with `ReframeCustom.MimirDetailsFailed`,
+  `ReframeCustom.ClassifyFailed` or `ReframeCustom.UploadFailed`, with the
+  caught error in the cause. Before, these failures ended the run as
+  succeeded with nothing published to Mimir.
+  ([#71](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/71))
+- Reframe Custom on a freshly generated Mimir item no longer fails straight
+  away with "cannot find asset". The Mimir details step retries for about
+  75 seconds while Mimir returns 404 or has no rendition yet
+  (`MimirItemNotReady`), and uses the proxy when the high-res file is not
+  there yet.
+  ([#72](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/72),
+  [#25](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/25))
+- Short-form rough cuts (VO, VOSOT and AI VO) run to the profile's ~30-second
+  target. The narrative is centered between a nat-sound B-roll head and tail
+  instead of V1 ending with the voice-over. Package timelines keep their
+  layout. Every rough cut now reports the built timeline length as
+  `totalDurationMs` rather than the model's estimate.
+  ([#73](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/73),
+  [#34](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/34))
+
+### Security
+
+- Dependency update: `aws-cdk-lib` 2.278.0, which bundles `minimatch`
+  11.0.9 (Dependabot alert #51). Replaces #61.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- Dependency update: `@aws-sdk/xml-builder` 3.972.43 in the root lockfile
+  and all 27 Lambda lockfiles that resolved it. It no longer depends on
+  `fast-xml-parser`, which clears the `fast-xml-parser` alerts (#18-#45 and
+  #52-#79). Replaces #41, #42, #60, #63, #64, #65 and #66.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+- Dependency update: `puppeteer` 25.19.0 (Chrome headless shell 158) in
+  `lambda/graphics-overlay-handler`. Replaces #62.
+  ([#70](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/70))
+
+## [1.1.1] - 2026-11-30
+
+A patch release. Reframe Custom now works on sources that are not 1920x1080,
+and it fails with a clear error when a scene encode fails. The graphics
+overlay renderer moves to Puppeteer 25 for security fixes and launches
+`chrome-headless-shell`, so Reframe + Graphics works on cold starts. Pull
+requests now run the unit tests and a credential-free `cdk synth` in CI.
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.0 and v1.1.1. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no).
+- **No new or changed parameters,** and nothing to do in Mimir or Saga. The
+  build rebuilds the graphics overlay container image (Node.js 22,
+  `chrome-headless-shell`). Right after the deploy, the first overlay render
+  in each new Lambda environment can take about 30 seconds longer while
+  Lambda loads the new image.
+
+### Added
+
+- A GitHub Actions workflow runs the unit tests, `tsc` and a credential-free
+  `cdk synth` on every pull request and on pushes to `main`.
+  ([#57](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/57))
+
+### Fixed
+
+- Reframe Custom sizes its crops from the source video's real dimensions
+  (read with `ffprobe`), so sources other than 1920x1080 no longer fail in
+  MediaConvert. A failed or cancelled scene encode now fails the run with
+  `ReframeCustom.SceneEncodeFailed`, naming the scene and the MediaConvert
+  error, instead of stitching a partial video or waiting until the run times
+  out.
+  ([#67](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/67))
+- The graphics overlay renderer launches `chrome-headless-shell` instead of
+  full Chrome. With Puppeteer 25, full Chrome 158 did not start within 60
+  seconds on a cold Lambda container, so Reframe + Graphics failed at
+  `RenderOverlay`. The image is also about 860 MB smaller, and the log line
+  for each render now includes the browser launch time.
+  ([#68](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/68))
+
+### Security
+
+- Dependency update: `aws-cdk-lib` 2.273.0 for the patched `brace-expansion`
+  it bundles in the root lockfile (Dependabot alerts #2, #5, #12 and #13).
+  ([#58](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/58))
+- Dependency update: `puppeteer` 25.18.1 in
+  `lambda/graphics-overlay-handler`, which drops the vulnerable `extract-zip`,
+  `js-yaml`, `basic-ftp`, `ip-address` and `zod` 3 (Dependabot alerts #8-#11,
+  #14-#17, #46 and #47). The image now installs Node.js 22. Replaces #4 and
+  #39.
+  ([#59](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/59))
+
+## [1.1.0] - 2026-11-29
+
+Four Saga rough-cut actions (Generate VO, Generate VOSOT, Generate AI VO and
+Generate Package), producer-editable overlay fields on Reframe + Graphics, an
+optional metadata filter for the embeddings webhook, and a configurable Polly
+voice and Lottie template name. Security fixes keep API keys out of
+templates, CodeBuild and Step Functions input, require a token on the
+Webhooks API, and make Mimir custom actions fail closed. Rough Cut moves off
+Bedrock models that reached end of life. Two changes reject requests that
+1.0.0 accepted, and the Saga action paths changed, so read the upgrade steps
+before you deploy.
+
+### Upgrade steps
+
+- **Pipeline template changed: yes.** `scripts/deploy-pipeline.yaml` differs
+  between v1.0.0 and v1.1.0. Update the pipeline stack with the new template
+  before the build; see the
+  [full path](docs/UPGRADING.md#pipeline-template-changed-yes). Keep the
+  existing `MimirApiKey` and `SagaApiKey` values when you update the stack
+  (`UsePreviousValue=true`, or "Use existing value" in the console): a blank
+  key creates no secret.
+  ([#31](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/31),
+  [#47](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/47),
+  [#52](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/52),
+  [#53](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/53))
+- **The SSM config is authoritative after the first build.** In 1.0.0 every
+  build copied the pipeline stack's parameters into the saved config. Now
+  they only seed it on the first build. On an existing deploy, set a new or
+  changed parameter with `MSAI_PARAM_OVERRIDES` on `start-build` (the value
+  is then saved to SSM), not by changing the stack parameter. This includes
+  the new `MimirAllowedTenant` and `GraphicsTemplatePrefix` stack parameters.
+  `GitBranch`, `RepoUrl`, `ProductName` and `VisibilityGroupMap` still apply
+  from the stack on every build.
+  ([#31](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/31))
+- **New parameters.** All are optional. A parameter missing from
+  `parameters.json` or the SSM config takes its default.
+
+  | Parameter | Default | What it does |
+  |---|---|---|
+  | `MimirAllowedTenant` | blank | Your Mimir tenant id. Recommended: while blank, any Mimir user in your region can trigger your custom actions. ([#52](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/52)) |
+  | `MimirAllowedAudience` | blank, derived by `./deploy.sh` | Token audience for custom actions. ([#52](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/52)) |
+  | `GraphicsTemplatePrefix` | `graphics-overlay` | Base name of the Reframe + Graphics Lottie templates in the templates bucket. ([#53](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/53)) |
+  | `PollyEngine` | `generative` | Polly engine for AI voice-over: `standard`, `neural`, `long-form` or `generative`. ([#51](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/51)) |
+  | `PollyVoiceId` | `Stephen` | Polly voice for AI voice-over. ([#51](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/51)) |
+  | `EnableEmbeddingsWebhook` | `true` | `false` removes the **Embed Video Content** webhook from Mimir. ([#43](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/43)) |
+  | `EmbeddingsFilterField` | blank | Mimir metadata field id to filter embeddings on. Set it together with `EmbeddingsFilterValues`, or `cdk synth` fails. ([#43](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/43)) |
+  | `EmbeddingsFilterValues` | blank | One value or a comma-separated list to match. ([#43](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/43)) |
+  | `EmbeddingsFilterFieldKey` | blank | Optional `metadata.formData` key for the pipeline check; blank looks it up. ([#43](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/43)) |
+
+  Changed parameters: a blank `MimirAllowedIssuer` now means "derive it at
+  deploy time" instead of "accept any Cognito issuer", and the pipeline
+  template's `SagaApiUrl` has no default and must be an `http(s)://` URL.
+- **Mimir custom actions fail closed without an issuer.** While
+  `MimirAllowedIssuer` is blank, `mimir-handler` rejects every custom action
+  with `401`. `./deploy.sh` fills in `MimirAllowedIssuer` and
+  `MimirAllowedAudience` from `https://<MimirInstance>.mjoll.no/api/v1` when
+  they are blank, so a deploy through `./deploy.sh` or the pipeline needs no
+  action. Export `MIMIR_API_BASE` if your Mimir host is not
+  `<instance>.mjoll.no`. If the lookup fails, the deploy prints a warning and
+  the actions return `401` until you set the issuer. A plain `cdk deploy`
+  skips the lookup, so set both values yourself. Then set
+  `MimirAllowedTenant`.
+  ([#52](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/52))
+- **Webhook calls need the `x-mimir-webhook-token` header.** Every
+  `/webhook/*` route returns `401` without it and `403` with a wrong value.
+  No action is needed for webhooks that point at this API: the deploy
+  creates the `MimirWebhookToken` secret, and the registration custom
+  resource adds the header to each of them before the API stage that
+  enforces it is deployed. A webhook you create by hand between deploys
+  needs the header too, or a redeploy.
+  ([#44](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/44),
+  [#50](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/50))
+- **Repoint the Saga custom actions.** `/actions/rough-cut` is gone. Point
+  your Saga custom actions at `/actions/generate-vo`,
+  `/actions/generate-vosot`, `/actions/generate-ai-vo` and
+  `/actions/generate-package` (the `GenerateVoEndpoint`,
+  `GenerateVosotEndpoint`, `GenerateAiVoEndpoint` and
+  `GeneratePackageEndpoint` outputs of `<prefix>-CoreStack`), with the same
+  `?apiKey=<key>` query parameter.
+  ([#6](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/6))
+- **API keys live only in Secrets Manager; rotate them after the upgrade.**
+  The stacks create the API key secrets without a value, and `./deploy.sh`
+  writes the values from `parameters.json` with `PutSecretValue`
+  (`scripts/sync-api-key-secrets.js`). The deploying identity needs
+  `secretsmanager:GetSecretValue` and `secretsmanager:PutSecretValue` on
+  them. The secrets are now retained when a stack is deleted. Keys are no
+  longer in templates, the CodeBuild project definition or Step Functions
+  execution input, but templates, CDK assets, build records and execution
+  history from earlier deploys still hold the old values. Rotate the Mimir
+  and Saga API keys once 1.1.0 is deployed.
+  ([#45](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/45),
+  [#46](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/46),
+  [#47](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/47))
+- **Rough Cut uses Claude Sonnet 4.6.** `AGENT_MODEL_ID` changes from
+  `us.anthropic.claude-sonnet-4-20250514-v1:0` to
+  `us.anthropic.claude-sonnet-4-6`, and the fallback from
+  `us.amazon.nova-premier-v1:0` to `us.amazon.nova-pro-v1:0`. Make sure the
+  account can invoke Claude Sonnet 4.6 in Amazon Bedrock; if it can't, the
+  agent falls back to Nova Pro. The deploy rebuilds the AgentCore runtime
+  image.
+  ([#48](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/48))
+- **AI voice-over sounds different and costs more.** The default changes
+  from Polly neural `Matthew` to generative `Stephen` (about $30 against $16
+  per 1M characters). To keep the 1.0.0 voice, set `PollyVoiceId=Matthew`
+  and `PollyEngine=neural`.
+  ([#51](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/51))
+- **Custom Lottie templates.** Don't upload your own templates over the
+  `templates/graphics-overlay-*` keys: a deploy that changes
+  `graphics/templates/` overwrites them. Upload them under your own name,
+  for example `templates/my-station-1080x1920-9x16.json` and the 1x1 and 4x5
+  files, and set `GraphicsTemplatePrefix=my-station`.
+  ([#53](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/53))
+- **MCP Gateway connectors.** The `GatewayMcpEndpoint` output is removed.
+  Use `GatewayUrl`, which already ends in `/mcp`; `scripts/get-mcp-config.sh`
+  prints it.
+  ([#28](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/28))
+
+### Added
+
+- **Generate VO**, **Generate VOSOT** and **Generate AI VO** rough-cut
+  workflows, with per-section B-roll alignment and a script written to a new
+  Saga linear instance, plus customer-agnostic graphics reference templates,
+  authoring docs and After Effects scripts.
+  ([#3](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/3))
+- **Generate Package** Saga action for the full rough cut (script, B-roll,
+  SOT and AI voice).
+  ([#6](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/6))
+- Generate VOSOT writes two linear instances, `<story> - VOSOT VO` and
+  `<story> - VOSOT SOT`, so the anchor can start the SOT on their own timing.
+  ([#8](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/8))
+- B-roll guardrails: no sub-minimum flash-frame shots, no same-source jump
+  cuts, and rotation across source clips.
+  ([#11](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/11))
+- Producer-editable **Title**, **Summary**, **GFX** and **Add Text on Scr**
+  fields on the Reframe + Graphics Mimir custom action. A blank field keeps
+  the AI-generated value.
+  ([#38](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/38))
+- Optional metadata filter for the embeddings webhook (one Mimir webhook per
+  value, plus a fail-open check in the pipeline), and
+  `EnableEmbeddingsWebhook`.
+  ([#43](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/43))
+- `PollyEngine` and `PollyVoiceId` parameters. A `PollyEngine` other than
+  `standard`, `neural`, `long-form` or `generative` fails `cdk synth`.
+  ([#51](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/51))
+- `GraphicsTemplatePrefix` parameter, and a test that every overlay
+  category has a dropdown index and a colour, and a seamless ticker loop in
+  each template with per-category sidebars.
+  ([#53](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/53))
+- Post-deploy smoke test in the pipeline: the build fails when `SagaApiUrl`
+  doesn't return JSON.
+  ([#31](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/31))
+- MCP Gateway: a `CognitoScope` output, connector settings in SSM under
+  `/fonn-custom-actions/mcp-gateway/`, and a live `tools/list` check in
+  `scripts/get-mcp-config.sh` (skip it with `--no-verify`).
+  ([#28](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/28))
+
+### Changed
+
+- Saga actions are `generate-vo`, `generate-vosot`, `generate-ai-vo` and
+  `generate-package`; `/actions/rough-cut` is removed.
+  ([#6](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/6))
+- Re-running an action updates its own linear instance, matched by title,
+  instead of the first unassigned one.
+  ([#7](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/7))
+- Linear instances hold the script only; the media deliverable is the
+  Cutter sequence.
+  ([#8](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/8))
+- The agent trusts a reporter script only when exactly one substantive
+  linear instance exists, and never uses `story.content` as the script;
+  otherwise it writes the script from the story context. Short-form scripts
+  target the profile's duration, and Generate Package targets about 1:30.
+  ([#9](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/9),
+  [#33](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/33))
+- Natural sound plays at 10% instead of 20%.
+  ([#5](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/5))
+- Reframe + Graphics burns in captions only when the producer ticks **Add
+  Text on Scr**. Before, every item with a Mimir WebVTT got captions.
+  ([#38](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/38))
+- The pipeline's SSM config is authoritative after the first build, and
+  `SagaApiUrl` has no default.
+  ([#31](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/31))
+- Rough Cut uses Claude Sonnet 4.6, falling back to Amazon Nova Pro.
+  ([#48](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/48))
+- AI voice-over defaults to Polly generative `Stephen`.
+  ([#51](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/51))
+- README: a one-line `curl` command launches the pipeline stack without a
+  clone.
+  ([2a026fb](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/commit/2a026fb))
+
+### Fixed
+
+- Reframe + Graphics completes for items without captions instead of
+  failing with `States.Runtime`.
+  ([#3](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/3))
+- AI voice-over no longer reads newsroom cues such as "PKG VO" aloud.
+  ([#5](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/5))
+- A thin placeholder instance or a script the agent wrote earlier is no
+  longer used as the input script.
+  ([#9](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/9))
+- `cdk synth` fails when the FFmpeg layer binaries are missing, so an empty
+  layer is never published. Run `./deploy.sh`, which downloads them, before
+  a plain `cdk deploy`.
+  ([#10](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/10))
+- The MCP Gateway stack no longer outputs an endpoint ending in `/mcp/mcp`,
+  and `scripts/get-mcp-config.sh` finds the prefixed stack name.
+  ([#28](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/28))
+- No single black frames between adjacent clips: Cutter boundaries snap to
+  29.97 fps frames, and source durations come from the item's technical
+  metadata instead of a 60-second default.
+  ([#30](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/30),
+  [#14](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/14))
+- Builds no longer overwrite operator fixes to the saved config, and new
+  stacks no longer default `SagaApiUrl` to the Mimir web URL.
+  ([#31](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/31))
+- AI VO scripts name the station at most once, at the sign-off.
+  ([#33](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/33),
+  [#21](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/21))
+- Reframe outputs are tagged `content_type = 02_social_post` (Social Post)
+  instead of inheriting the source's value.
+  ([#36](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/36),
+  [#37](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/37))
+- Rough Cut no longer fails at Script Analysis with `ResourceNotFoundException`
+  because its model reached end of life.
+  ([#48](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/48))
+- The Reframe Custom fallback to Reframe + Graphics passes `userMetadata`
+  again, and `mimir-handler` returns `400` for a malformed request body
+  instead of crashing.
+  ([#49](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/49))
+- Rough Cut runs are reliable: one bad asset no longer drops a step for
+  every asset, the transcript merge moves out of JSONata, model output is
+  normalised and retried once, and the agent always calls back to Saga on
+  failure.
+  ([#50](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/50))
+- Docs: the README Saga Custom Actions section lists the current
+  `Generate*Endpoint` and `StoryResearchEndpoint` outputs and
+  `/actions/generate-*` paths instead of the removed `RoughCutEndpoint` and
+  `/actions/rough-cut`, and the Embeddings Filter example uses neutral
+  placeholder values.
+  ([#54](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/54))
+
+### Security
+
+- Mimir custom actions fail closed without an issuer, check the token
+  audience, and can be pinned to your tenant with `MimirAllowedTenant`. User
+  tokens are no longer logged.
+  ([#52](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/52))
+- The Mimir Webhooks API requires the `x-mimir-webhook-token` header,
+  checked in constant time by a Lambda authorizer. CORS is removed and the
+  stage is throttled to 50 requests per second, burst 100.
+  ([#44](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/44),
+  [#50](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/50))
+- The Mimir API key and the user's ID token are no longer in Step Functions
+  execution input, and `mimir-handler` redacts the token and the
+  `Authorization` header in its request log.
+  ([#45](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/45))
+- API key values are no longer in the CoreStack or SagaFeedsStack
+  templates.
+  ([#46](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/46))
+- The pipeline passes API keys to CodeBuild as `SECRETS_MANAGER` variables
+  instead of `PLAINTEXT` values in the project definition.
+  ([#47](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/47))
+- Dependency updates: `aws-cdk-lib` 2.262.0 for the patched
+  `brace-expansion`
+  ([4ce1e13](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/commit/4ce1e13)),
+  `ip-address` 10.4.0
+  ([#1](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/1))
+  and `js-yaml` 4.3.1
+  ([#2](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/2))
+  in `lambda/graphics-overlay-handler`.
+
+## [1.0.0] - 2026-07-23
+
+First public release.
+
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...v1.1.3
+[1.1.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.1...v1.1.2
+[1.1.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/releases/tag/v1.0.0

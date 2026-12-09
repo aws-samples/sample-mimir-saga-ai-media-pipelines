@@ -60,21 +60,49 @@ TARGET_SHOT_DURATION_S = _env_int("TARGET_SHOT_DURATION_S", 4)
 MIN_SHOT_DURATION_S = _env_int("MIN_SHOT_DURATION_S", 3)
 MAX_SHOT_DURATION_S = _env_int("MAX_SHOT_DURATION_S", 5)
 
+# Length tolerance around the target video duration: the cut counts as on
+# target within ±15% (short-form) or ±25% (Package). The post-deploy smoke
+# check uses the same limits, and the Package soundbite cap below keeps V1
+# under the upper one.
+SHORT_FORM_LENGTH_TOLERANCE = 0.15
+PACKAGE_LENGTH_TOLERANCE = 0.25
+
+# Soundbite caps (#13, #29). VOSOT: ONE bite, no longer than the time the live
+# VO read leaves in the target (30 s target - 20 s read = 10 s), so the cut
+# stays at its 30 s target. Package: soundbites fill at most half of V1 (the
+# #29 acceptance; the same 50% the smoke check and the soundbite-share-high
+# warning use). VO and AI VO have no soundbites, so no caps.
+VOSOT_MAX_SOUNDBITE_S = _env_int(
+    "VOSOT_MAX_SOUNDBITE_S", max(1, VO_TARGET_VIDEO_DURATION_S - VO_SCRIPT_DURATION_S))
+PACKAGE_MAX_SOUNDBITE_SHARE_PCT = min(100, _env_int("PACKAGE_MAX_SOUNDBITE_SHARE_PCT", 50))
+
 
 def _shot_config(script_s=None, video_s=None, target_shot_s=None,
-                 min_shot_s=None, max_shot_s=None) -> dict:
-    """Assemble a shot/duration config block from the editorial defaults."""
+                 min_shot_s=None, max_shot_s=None, length_tolerance=None,
+                 max_soundbite_count=None, max_soundbite_s=None,
+                 max_soundbite_share=None) -> dict:
+    """Assemble a shot/duration config block from the editorial defaults.
+
+    The ``max_soundbite_*`` caps are None (no cap) unless a profile sets them;
+    ``max_soundbite_share`` is a fraction of the V1 length.
+    """
     return {
         "script_duration_s": script_s if script_s is not None else VO_SCRIPT_DURATION_S,
         "target_video_duration_s": video_s if video_s is not None else VO_TARGET_VIDEO_DURATION_S,
         "target_shot_duration_s": target_shot_s if target_shot_s is not None else TARGET_SHOT_DURATION_S,
         "min_shot_duration_s": min_shot_s if min_shot_s is not None else MIN_SHOT_DURATION_S,
         "max_shot_duration_s": max_shot_s if max_shot_s is not None else MAX_SHOT_DURATION_S,
+        "length_tolerance": (length_tolerance if length_tolerance is not None
+                             else SHORT_FORM_LENGTH_TOLERANCE),
+        "max_soundbite_count": max_soundbite_count,
+        "max_soundbite_s": max_soundbite_s,
+        "max_soundbite_share": max_soundbite_share,
     }
 
 
+
 # Shared editorial guidance on shot composition. Applied to VO/VOSOT/AI-VO cuts
-# so clip selection follows Sinclair's expectations. Kept generic (no customer
+# so clip selection follows broadcast newsroom expectations. Kept generic (no customer
 # name) and parameterized by the shot config.
 def _composition_directive(shot: dict) -> str:
     return (
@@ -189,6 +217,8 @@ ROUGH_CUT_PROFILES = {
         "shot": _shot_config(
             script_s=PACKAGE_SCRIPT_DURATION_S,
             video_s=PACKAGE_TARGET_VIDEO_DURATION_S,
+            length_tolerance=PACKAGE_LENGTH_TOLERANCE,
+            max_soundbite_share=PACKAGE_MAX_SOUNDBITE_SHARE_PCT / 100,
         ),
         "script_directive": "",
         "timeline_directive": "",
@@ -219,7 +249,7 @@ ROUGH_CUT_PROFILES = {
         "split_vo_sot": True,
         "synthesize_voiceover": False,
         "include_sot": True,
-        "shot": _shot_config(),
+        "shot": _shot_config(max_soundbite_count=1, max_soundbite_s=VOSOT_MAX_SOUNDBITE_S),
         "script_directive": _vosot_script_directive(_shot_config()),
         "timeline_directive": (
             _vo_timeline_directive(_shot_config(), with_sot=True, synth=False)
