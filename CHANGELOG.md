@@ -36,6 +36,14 @@ upgrade to that version; a version without it needs only a redeploy. The
 - The Mimir MCP server image builds again: `mcp` is pinned below 2.0, which
   removed `mcp.server.fastmcp`. A fresh image build exited at start-up and
   AgentCore reported "The runtime process exited unexpectedly".
+- A story's first rough cut no longer fails `RoughCutNoVideo` or comes out
+  short when its clips are embedded during that run. `GatherStoryContext`
+  reads `hasEmbeddings` before `EnsureEmbeddings` runs, so the agent skipped
+  the vector search for every clip embedded in the run. The Invoke Rough Cut
+  Agent Lambda now marks those clips from the embedding results, a vector
+  query that comes back short for clips embedded in the run is retried
+  briefly, and a cut with no vector hits covers V1 from the story's own clips.
+  `RoughCutNoVideo` remains for stories with no usable video.
 - A Generate Package cut no longer comes out short or with a gap in V1 when
   the story's B-roll runs out
   ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78)).

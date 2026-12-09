@@ -32,6 +32,25 @@ function mergeGeneratedTranscripts(assets, transcribeResults) {
   ));
 }
 
+// GatherStoryContext sets hasEmbeddings before EnsureEmbeddings runs, so a
+// clip embedded in this run still reads false and the agent left it out of
+// every vector search (a story's first cut failed RoughCutNoVideo or came out
+// short). Marks each clip EnsureEmbeddings stored vectors for, and flags it
+// embeddedThisRun so the agent knows its vectors are brand new.
+function mergeEmbeddingResults(assets, embeddingResults) {
+  const embedded = new Set();
+  for (const r of [].concat(embeddingResults || [])) {
+    if (r && r.status === 'completed' && r.mimirItemId && Number(r.vectorsStored) > 0) {
+      embedded.add(r.mimirItemId);
+    }
+  }
+  return [].concat(assets || []).map((a) => (
+    a && embedded.has(a.mimirItemId) && a.hasEmbeddings !== true
+      ? { ...a, hasEmbeddings: true, embeddedThisRun: true }
+      : a
+  ));
+}
+
 async function sendTaskFailure(taskToken, error, cause) {
   try {
     await sfnClient.send(new SendTaskFailureCommand({
@@ -65,7 +84,10 @@ exports.handler = async (event) => {
 
     const sessionId = randomUUID();
 
-    const assets = mergeGeneratedTranscripts(event.storyContext?.assets, event.transcribeResults);
+    const assets = mergeEmbeddingResults(
+      mergeGeneratedTranscripts(event.storyContext?.assets, event.transcribeResults),
+      event.embeddingResults,
+    );
 
     // Build payload — include task_token so the agent can callback
     const agentPayload = {
@@ -119,3 +141,4 @@ exports.handler = async (event) => {
 };
 
 exports.mergeGeneratedTranscripts = mergeGeneratedTranscripts;
+exports.mergeEmbeddingResults = mergeEmbeddingResults;

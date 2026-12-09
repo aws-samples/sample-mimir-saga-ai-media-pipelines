@@ -888,6 +888,7 @@
           "TaskToken": "{% $states.context.Task.Token %}",
           "storyContext": "{% $storyContext %}",
           "transcribeResults": "{% $exists($transcribeResults) ? $transcribeResults : [] %}",
+          "embeddingResults": "{% $exists($embeddingResults) ? $embeddingResults : [] %}",
           "storyId": "{% $storyId %}",
           "story": "{% $story %}",
           "triggeredByUserId": "{% $triggeredByUserId %}",
