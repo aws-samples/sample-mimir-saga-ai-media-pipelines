@@ -1,0 +1,141 @@
+/**
+ * Rough-cut failure note (#77).
+ *
+ * The rough-cut state machine's failure path (WriteFailureNote, before
+ * HandleFailure) invokes story-context-handler with
+ * { action: 'roughCutFailureNote', storyId, roughCutType, executionName,
+ *   error, failedState }. This writes one Saga story note through
+ * /stories/{id}/notes, the endpoint story-research-handler writes research
+ * notes to, with the same Saga key and URL secrets this Lambda already reads.
+ *
+ * - Text is fixed per error: never the error cause, which can carry ids, URLs
+ *   or model output. Only the execution name identifies the run.
+ * - One note per run: the title carries the execution name, and an existing
+ *   note with that title is updated instead of creating another, so a retried
+ *   invocation never adds a duplicate.
+ * - Best effort: never throws. A failed write is logged with the HTTP status
+ *   only, and the state machine still ends in HandleFailure with the original
+ *   error.
+ * - ROUGH_CUT_FAILURE_NOTE=false (or 0, off, no) on this Lambda turns it off.
+ */
+
+const LABELS = {
+  vo: 'Generate VO',
+  vosot: 'Generate VOSOT',
+  'ai-vo': 'Generate AI VO',
+  package: 'Generate Package',
+};
+
+const RETRY = 'Run the action again. If it fails again, tell the team that runs this pipeline and give them the run name below.';
+
+// error name -> [what happened, what to do next]
+const REASONS = {
+  RoughCutNoVideo: ['the story has no usable video.',
+    'Add at least one video clip to the story, then run the action again.'],
+  RoughCutNoSoundbite: ["no soundbite was found in the story's video.",
+    'Add a clip with an interview or other clear speech, or use Generate VO instead.'],
+  ScriptAnalysisError: ['the script could not be analysed.',
+    'Check that the story has a script, then run the action again.'],
+  SourceMaterialError: ["the script could not be matched to the story's video.",
+    "Check that the story's video clips have finished processing, then run the action again."],
+  TimelineAssemblyError: ['the timeline could not be built.', RETRY],
+};
+const TIMEOUT = ['Timeout', 'the run took too long and was stopped.',
+  'Run the action again. If it times out again, tell the team that runs this pipeline.'];
+const STORY_READ = ['StoryReadError', 'the story could not be read from Saga.', RETRY];
+const FALLBACK = ['RoughCutAgentError', 'an internal error stopped the run.', RETRY];
+
+const SAFE_NAME = /^[A-Za-z0-9_-]{1,80}$/;
+const REQUEST_TIMEOUT_MS = 8000;
+
+function failureNoteEnabled() {
+  const v = String(process.env.ROUGH_CUT_FAILURE_NOTE || '').trim().toLowerCase();
+  return !['false', '0', 'off', 'no'].includes(v);
+}
+
+/** [tag, reason, next step] for an error name and the state that failed. */
+function classify(error, failedState) {
+  if (error === 'States.Timeout') return TIMEOUT;
+  if (Object.prototype.hasOwnProperty.call(REASONS, error)) return [error, ...REASONS[error]];
+  if (failedState === 'GatherStoryContext') return STORY_READ;
+  return FALLBACK;
+}
+
+/** { title, description } of the note. Fixed text plus the run name. */
+function failureNoteText({ error, failedState, roughCutType, executionName }) {
+  const label = LABELS[roughCutType] || LABELS['ai-vo'];
+  const run = SAFE_NAME.test(String(executionName || '')) ? executionName : '';
+  const [tag, reason, next] = classify(error, failedState);
+  return {
+    title: `Rough cut failed (${label})${run ? ` - run ${run}` : ''}`,
+    description: `Rough cut failed (${label}): ${reason}\n${next}\n${run ? `Run: ${run} ` : ''}[${tag}]`,
+  };
+}
+
+// Slate rich text for the Saga UI, the same shape story-research-handler writes.
+function slate(text) {
+  return {
+    document: text.split('\n').map((line) => ({ type: 'paragraph', children: [{ text: line }], placeholder: false })),
+    version: '0.1.0',
+  };
+}
+
+async function sagaCall(fetchImpl, url, apiKey, method, body) {
+  const resp = await fetchImpl(url, {
+    method,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'x-api-key': apiKey },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!resp.ok) {
+    const err = new Error(`Saga ${method} notes returned HTTP ${resp.status}`);
+    err.status = resp.status;
+    throw err;
+  }
+  return resp.status === 204 ? {} : resp.json().catch(() => ({}));
+}
+
+/**
+ * Write (or update) the run's failure note. Returns { written, ... }; never
+ * throws. `deps.getSecret(arn)` resolves a secret, `deps.fetch` defaults to
+ * the global fetch.
+ */
+async function writeFailureNote(event, deps) {
+  const fetchImpl = (deps && deps.fetch) || fetch;
+  try {
+    if (!failureNoteEnabled()) return { written: false, reason: 'disabled' };
+    const storyId = String(event.storyId || '');
+    if (!storyId) return { written: false, reason: 'no story id' };
+
+    const keyArn = event.sagaApiKeySecretArn || process.env.SAGA_API_KEY_SECRET_ARN;
+    const urlArn = event.sagaApiUrlSecretArn || process.env.SAGA_API_URL_SECRET_ARN;
+    const [apiKey, baseUrl] = await Promise.all([deps.getSecret(keyArn), deps.getSecret(urlArn)]);
+    const notesUrl = `${baseUrl}/stories/${encodeURIComponent(storyId)}/notes`;
+
+    const { title, description } = failureNoteText(event);
+    const body = { title, description, content: slate(description) };
+
+    // Dedupe: a retried invocation finds the note it already created.
+    const listed = await sagaCall(fetchImpl, notesUrl, apiKey, 'GET');
+    const notes = Array.isArray(listed) ? listed : (listed.notes || []);
+    const existing = notes.find((n) => n && n.title && n.title.toLowerCase() === title.toLowerCase());
+
+    let noteId = existing && existing.id;
+    if (!noteId) {
+      // POST takes only title/description; the Slate content goes in the PATCH.
+      const created = await sagaCall(fetchImpl, notesUrl, apiKey, 'POST', { title, description });
+      noteId = created.id;
+    }
+    if (noteId) {
+      await sagaCall(fetchImpl, `${notesUrl}/${encodeURIComponent(noteId)}`, apiKey, 'PATCH', body);
+    }
+    console.log(`Rough-cut failure note ${existing ? 'updated' : 'written'} (${classify(event.error, event.failedState)[0]})`);
+    return { written: true, updated: !!existing, title };
+  } catch (err) {
+    // Only the status: the request URL comes from a secret.
+    console.warn(`Could not write the rough-cut failure note: ${err.name}${err.status ? ` (HTTP ${err.status})` : ''}`);
+    return { written: false, reason: err.status ? `HTTP ${err.status}` : err.name };
+  }
+}
+
+module.exports = { writeFailureNote, failureNoteText, failureNoteEnabled, classify };

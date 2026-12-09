@@ -2,7 +2,7 @@ from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from strands import Agent
 from strands.models import BedrockModel
 from prompts import SCRIPT_ANALYSIS_PROMPT, SOURCE_MATERIAL_PROMPT, TIMELINE_ASSEMBLY_PROMPT
-from profiles import get_profile, DEFAULT_ROUGH_CUT_TYPE, ROUGH_CUT_PROFILES, SHORT_FORM_LENGTH_TOLERANCE, PACKAGE_LENGTH_TOLERANCE, failure_note_enabled
+from profiles import get_profile, DEFAULT_ROUGH_CUT_TYPE, ROUGH_CUT_PROFILES, SHORT_FORM_LENGTH_TOLERANCE, PACKAGE_LENGTH_TOLERANCE
 from tools import get_transcript, get_generated_transcript, query_embeddings, get_mimir_item_details, create_timeline, update_story_status, get_word_timing, generate_voiceover, upload_voiceover_to_mimir, create_or_update_linear_instance, _build_linear_instance_slate, sanitize_for_tts, synthesize_speech_mp3
 import json
 import logging
@@ -34,8 +34,6 @@ stepfunctions = boto3.client('stepfunctions')
 # Task tokens that already got a SendTaskSuccess/SendTaskFailure, so invoke()'s
 # outer handler only reports errors that no stage reported.
 _callback_sent: set = set()
-# Task token -> the error name sent with SendTaskFailure, for the failure note.
-_failure_errors: dict = {}
 
 
 def send_task_success(task_token: str, timeline_item_id: str, summary: dict):
@@ -58,7 +56,6 @@ def send_task_success(task_token: str, timeline_item_id: str, summary: dict):
 
 def send_task_failure(task_token: str, error: str, cause: str):
     """Send failure callback to Step Functions with error details."""
-    _failure_errors[task_token] = error
     try:
         stepfunctions.send_task_failure(
             taskToken=task_token,
@@ -88,45 +85,6 @@ class RoughCutNoVideo(RoughCutQualityError):
 class RoughCutNoSoundbite(RoughCutQualityError):
     """A VOSOT has no soundbite on V1 and Source Material found none to place."""
     error_name = "RoughCutNoSoundbite"
-
-
-# Producer-facing reason per failure error. Fixed text only: never the
-# exception message, which can carry item ids, URLs or model output.
-_FAILURE_REASONS = {
-    "RoughCutNoVideo": "the story has no usable video",
-    "RoughCutNoSoundbite": "no soundbite was found in the story's video",
-    "ScriptAnalysisError": "the script could not be analysed",
-    "SourceMaterialError": "the script could not be matched to the story's media",
-    "TimelineAssemblyError": "the timeline could not be built",
-}
-_FAILURE_NOTE_FALLBACK = ("RoughCutAgentError", "an internal error stopped the run")
-
-
-def _failure_note(error_name: str, label: str = "") -> str:
-    """Short story-status text for a failed run, e.g. ``Rough cut failed
-    (Generate VOSOT): no soundbite was found in the story's video
-    [RoughCutNoSoundbite]``. Unknown errors get the generic reason."""
-    if error_name not in _FAILURE_REASONS:
-        error_name, reason = _FAILURE_NOTE_FALLBACK
-    else:
-        reason = _FAILURE_REASONS[error_name]
-    return f"Rough cut failed{f' ({label})' if label else ''}: {reason} [{error_name}]"
-
-
-def _post_story_note(story_id: str, note: str) -> None:
-    """Best effort: write *note* to the story through the same story-status
-    PATCH the success path uses. Off with ROUGH_CUT_FAILURE_NOTE=false. Logs
-    only the error type and HTTP status on failure (the request URL comes
-    from a secret)."""
-    if not story_id or not failure_note_enabled():
-        return
-    try:
-        update_story_status(story_id=story_id, status_note=note)
-        logger.info(f"Story status note written for {story_id}")
-    except Exception as e:
-        status = getattr(getattr(e, "response", None), "status_code", None)
-        logger.warning(f"Could not write the story status note: {type(e).__name__}"
-                       + (f" (HTTP {status})" if status else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -3087,9 +3045,6 @@ def run_timeline_assembly(
             logger.info(f"Story status updated for {story_id}")
         except Exception as e:
             logger.warning(f"Failed to update story status: {e}")
-        # Replace an earlier run's failure note, if any (separate PATCH, so a
-        # rejected note never costs the timeline link above).
-        _post_story_note(story_id, f"Rough cut ready ({timeline_label})")
 
         # Build final result
         summary = assembly.get("summary", {})
@@ -3581,8 +3536,6 @@ def invoke(payload):
     Sends SendTaskSuccess/SendTaskFailure callbacks when complete.
     """
     task_token = payload.get("task_token")
-    story_id = ""
-    profile_label = ""
 
     try:
         logger.info(f"Rough Cut Agent invoked with payload keys: {list(payload.keys())}")
@@ -3590,7 +3543,6 @@ def invoke(payload):
         # Select the rough-cut profile (prompt/constraint overrides) by type.
         rough_cut_type = payload.get("roughCutType") or DEFAULT_ROUGH_CUT_TYPE
         profile = get_profile(rough_cut_type)
-        profile_label = profile["label"]
         logger.info(f"Rough cut type: {rough_cut_type} ({profile['label']})")
 
         # Extract payload fields — storyContext comes from the story-context-handler Lambda
@@ -4058,12 +4010,6 @@ def invoke(payload):
                 error="RoughCutAgentError",
                 cause=f"{type(e).__name__}: {e}"[:4000],
             )
-        # Tell the producer in Saga, through the story-status channel.
-        error_name = _failure_errors.pop(task_token, None) if task_token else None
-        if not error_name:
-            error_name = (e.error_name if isinstance(e, RoughCutQualityError)
-                          else "RoughCutAgentError")
-        _post_story_note(story_id, _failure_note(error_name, profile_label))
         # This outer handler returns an error dict so the entrypoint always
         # produces a response.
         return {
