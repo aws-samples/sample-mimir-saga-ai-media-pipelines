@@ -1,0 +1,393 @@
+{
+  "StartAt": "StoreVariablesChapterize",
+  "States": {
+    "StoreVariablesChapterize": {
+      "Type": "Pass",
+      "Parameters": {
+        "items.$": "$.items",
+        "actionData.$": "$.actionData",
+        "userId.$": "$.userId",
+        "userEmail.$": "$.userEmail",
+        "actionType.$": "$.actionType"
+      },
+      "Next": "ProcessItemsChapterize"
+    },
+    "ProcessItemsChapterize": {
+      "Type": "Map",
+      "End": true,
+      "ItemsPath": "$.items",
+      "ItemSelector": {
+        "item.$": "$$.Map.Item.Value"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "CheckItemTypeChapterize",
+        "States": {
+          "CheckItemTypeChapterize": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.item.itemType",
+                "StringEquals": "video",
+                "Next": "GetMimirDetailsChapterize"
+              }
+            ],
+            "Default": "SkipItemChapterize"
+          },
+          "SkipItemChapterize": {
+            "Type": "Pass",
+            "Result": {
+              "status": "skipped",
+              "reason": "Not a video item"
+            },
+            "End": true
+          },
+          "GetMimirDetailsChapterize": {
+            "Next": "HasMimirTranscriptChapterize",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirDetailsHandlerArn}",
+              "Payload": {
+                "id.$": "$.item.id",
+                "itemType.$": "$.item.itemType",
+                "metadata.$": "$.item.metadata"
+              }
+            }
+          },
+          "HasMimirTranscriptChapterize": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.mimirDetails.timedTranscriptUrl",
+                "IsPresent": true,
+                "Next": "ChapterizeContent"
+              }
+            ],
+            "Default": "HasSourceUriForChapters"
+          },
+          "HasSourceUriForChapters": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "And": [
+                  {
+                    "Variable": "$.ingestSourceS3Bucket",
+                    "IsPresent": true
+                  },
+                  {
+                    "Not": {
+                      "Variable": "$.ingestSourceS3Bucket",
+                      "StringEquals": ""
+                    }
+                  }
+                ],
+                "Next": "BuildSourceUriForChapters"
+              }
+            ],
+            "Default": "CheckVideoForChapters"
+          },
+          "CheckVideoForChapters": {
+            "Next": "VideoStagedForChapters",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.videoCheck",
+            "Resource": "${TranscribeHandlerArn}",
+            "Parameters": {
+              "action": "check-video",
+              "itemId.$": "$.id"
+            }
+          },
+          "VideoStagedForChapters": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.videoCheck.exists",
+                "BooleanEquals": true,
+                "Next": "UseStagedVideoUriChapters"
+              }
+            ],
+            "Default": "DownloadVideoForChapters"
+          },
+          "DownloadVideoForChapters": {
+            "Next": "UseDownloadedVideoUriChapters",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.videoStaging",
+            "Resource": "${VideoToS3HandlerArn}",
+            "Parameters": {
+              "proxyUrl.$": "$.proxyUrl",
+              "id.$": "$.id"
+            }
+          },
+          "UseDownloadedVideoUriChapters": {
+            "Type": "Pass",
+            "ResultPath": "$.transcribeVideo",
+            "Parameters": {
+              "value.$": "$.videoStaging.s3Uri"
+            },
+            "Next": "StartTranscribeForChapters"
+          },
+          "StartTranscribeForChapters": {
+            "Next": "WaitForTranscribeChapters",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.transcribeJob",
+            "Resource": "${TranscribeHandlerArn}",
+            "Parameters": {
+              "action": "start-transcribe",
+              "itemId.$": "$.id",
+              "s3Uri.$": "$.transcribeVideo.value"
+            }
+          },
+          "UseStagedVideoUriChapters": {
+            "Type": "Pass",
+            "ResultPath": "$.transcribeVideo",
+            "Parameters": {
+              "value.$": "$.videoCheck.s3Uri"
+            },
+            "Next": "StartTranscribeForChapters"
+          },
+          "UseSourceVideoUriChapters": {
+            "Type": "Pass",
+            "ResultPath": "$.transcribeVideo",
+            "Parameters": {
+              "value.$": "$.transcribeSource.value"
+            },
+            "Next": "StartTranscribeForChapters"
+          },
+          "SourceAccessForChapters": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.sourceAccess.accessible",
+                "BooleanEquals": true,
+                "Next": "UseSourceVideoUriChapters"
+              }
+            ],
+            "Default": "CheckVideoForChapters"
+          },
+          "CheckSourceAccessForChapters": {
+            "Next": "SourceAccessForChapters",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.sourceAccess",
+            "Resource": "${TranscribeHandlerArn}",
+            "Parameters": {
+              "action": "check-access",
+              "s3Uri.$": "$.transcribeSource.value"
+            }
+          },
+          "BuildSourceUriForChapters": {
+            "Type": "Pass",
+            "ResultPath": "$.transcribeSource",
+            "Parameters": {
+              "value.$": "States.Format('s3://{}/{}', $.ingestSourceS3Bucket, $.ingestSourceFullPath)"
+            },
+            "Next": "CheckSourceAccessForChapters"
+          },
+          "WaitForTranscribeChapters": {
+            "Type": "Wait",
+            "Seconds": 20,
+            "Next": "PollTranscribeForChapters"
+          },
+          "TranscribeCompleteChoiceChapters": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.transcribeStatus.status",
+                "StringEquals": "IN_PROGRESS",
+                "Next": "WaitForTranscribeChapters"
+              },
+              {
+                "Variable": "$.transcribeStatus.status",
+                "StringEquals": "COMPLETED",
+                "Next": "PublishTranscriptChapters"
+              }
+            ],
+            "Default": "ChapterizeContent"
+          },
+          "PollTranscribeForChapters": {
+            "Next": "TranscribeCompleteChoiceChapters",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.transcribeStatus",
+            "Resource": "${TranscribeHandlerArn}",
+            "Parameters": {
+              "action": "poll-transcribe",
+              "itemId.$": "$.id",
+              "jobName.$": "$.transcribeJob.jobName"
+            }
+          },
+          "ChapterizeContent": {
+            "Next": "UpdateMimirWithChapters",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "ChapterizeFailed"
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.chapterizeResult",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${ChapterizeHandlerArn}",
+              "Payload": {
+                "itemDetails.$": "$"
+              }
+            }
+          },
+          "PublishTranscriptChapters": {
+            "Next": "ChapterizeContent",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.transcribePublish",
+            "Resource": "${TranscribeHandlerArn}",
+            "Parameters": {
+              "action": "publish-transcript",
+              "itemId.$": "$.id"
+            }
+          },
+          "UpdateMimirWithChapters": {
+            "End": true,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirLoggingHandlerArn}",
+              "Payload": {
+                "itemId.$": "$.chapterizeResult.Payload.id",
+                "chapters.$": "$.chapterizeResult.Payload.chapters"
+              }
+            }
+          },
+          "ChapterizeFailed": {
+            "Type": "Pass",
+            "Result": {
+              "status": "failed",
+              "reason": "Chapterization failed"
+            },
+            "End": true
+          }
+        }
+      },
+      "MaxConcurrency": 3
+    }
+  },
+  "TimeoutSeconds": 900
+}

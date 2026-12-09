@@ -1,0 +1,433 @@
+{
+  "StartAt": "GetMimirDetailsEmbed",
+  "States": {
+    "GetMimirDetailsEmbed": {
+      "Next": "CheckItemTypeForEmbedding",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "EmbeddingFailed"
+        }
+      ],
+      "Type": "Task",
+      "OutputPath": "$.Payload",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${MimirDetailsHandlerArn}",
+        "Payload": {
+          "id.$": "$.item.id",
+          "itemType.$": "$.item.itemType",
+          "metadata.$": "$.item.metadata"
+        }
+      }
+    },
+    "CheckItemTypeForEmbedding": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.itemType",
+          "StringEquals": "video",
+          "Next": "CheckItemReadyInitial"
+        }
+      ],
+      "Default": "EmbeddingSkippedNonVideo"
+    },
+    "EmbeddingSkippedNonVideo": {
+      "Type": "Succeed",
+      "Comment": "Item is not a video — skipping embedding"
+    },
+    "CheckItemReadyInitial": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.mimirDetails.itemState",
+          "StringEquals": "complete",
+          "Next": "StageVideoToS3"
+        }
+      ],
+      "Default": "WaitForMimirProcessing"
+    },
+    "WaitForMimirProcessing": {
+      "Type": "Wait",
+      "Seconds": 30,
+      "Next": "RecheckMimirDetails"
+    },
+    "RecheckMimirDetails": {
+      "Next": "CheckItemReady",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "EmbeddingFailed"
+        }
+      ],
+      "Type": "Task",
+      "OutputPath": "$.Payload",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${MimirDetailsHandlerArn}",
+        "Payload": {
+          "id.$": "$.id",
+          "itemType.$": "$.itemType",
+          "metadata.$": "$.metadata"
+        }
+      }
+    },
+    "CheckItemReady": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.mimirDetails.itemState",
+          "StringEquals": "complete",
+          "Next": "StageVideoToS3"
+        }
+      ],
+      "Default": "WaitForMimirProcessing"
+    },
+    "StageVideoToS3": {
+      "Next": "AnalyzeStability",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "EmbeddingFailed"
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.stageResult",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${VideoToS3HandlerArn}",
+        "Payload.$": "$"
+      }
+    },
+    "AnalyzeStability": {
+      "Next": "TriggerEmbedding",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.stabilityError",
+          "Next": "TriggerEmbedding"
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.stabilityResult",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${StabilityAnalysisHandlerArn}",
+        "Payload": {
+          "action": "analyze",
+          "itemId.$": "$.id",
+          "s3Uri.$": "$.stageResult.Payload.s3Uri",
+          "ingestSourceS3Bucket.$": "$.ingestSourceS3Bucket",
+          "ingestSourceFullPath.$": "$.ingestSourceFullPath",
+          "proxyUrl.$": "$.proxyUrl"
+        }
+      }
+    },
+    "TriggerEmbedding": {
+      "Next": "WaitForEmbedding",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "EmbeddingFailed"
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.triggerResult",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${EmbeddingTriggerHandlerArn}",
+        "Payload": {
+          "action": "start",
+          "s3Uri.$": "$.stageResult.Payload.s3Uri",
+          "itemId.$": "$.id"
+        }
+      }
+    },
+    "WaitForEmbedding": {
+      "Type": "Wait",
+      "Seconds": 30,
+      "Next": "CheckEmbeddingStatus"
+    },
+    "CheckEmbeddingStatus": {
+      "Next": "EmbeddingStatusChoice",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "EmbeddingFailed"
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.pollResult",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${EmbeddingTriggerHandlerArn}",
+        "Payload": {
+          "action": "poll",
+          "invocationArn.$": "$.triggerResult.Payload.invocationArn"
+        }
+      }
+    },
+    "EmbeddingStatusChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.pollResult.Payload.status",
+          "StringEquals": "Completed",
+          "Next": "StoreEmbeddings"
+        },
+        {
+          "Variable": "$.pollResult.Payload.status",
+          "StringEquals": "Failed",
+          "Next": "EmbeddingFailed"
+        }
+      ],
+      "Default": "WaitForEmbedding"
+    },
+    "StoreEmbeddings": {
+      "Next": "MarkEmbeddingsComplete",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "EmbeddingFailed"
+        }
+      ],
+      "Type": "Task",
+      "OutputPath": "$.Payload",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${EmbeddingStoreHandlerArn}",
+        "Payload": {
+          "outputS3Uri.$": "$.pollResult.Payload.outputS3Uri",
+          "itemId.$": "$.id",
+          "title.$": "$.mimirDetails.title"
+        }
+      }
+    },
+    "MarkEmbeddingsComplete": {
+      "End": true,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "EmbeddingFailed"
+        }
+      ],
+      "Type": "Task",
+      "OutputPath": "$.Payload",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${MimirUpdateHandlerArn}",
+        "Payload": {
+          "itemId.$": "$.itemId",
+          "formData": {
+            "isIndexedInSemanticSearch": true
+          }
+        }
+      }
+    },
+    "EmbeddingFailed": {
+      "Type": "Fail",
+      "Error": "EmbeddingPipelineError",
+      "Cause": "Embedding pipeline failed"
+    }
+  },
+  "TimeoutSeconds": 7200
+}

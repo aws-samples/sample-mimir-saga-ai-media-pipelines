@@ -1,0 +1,959 @@
+{
+  "Comment": "Rough Cut Timeline generation pipeline",
+  "QueryLanguage": "JSONata",
+  "TimeoutSeconds": 3600,
+  "StartAt": "GatherStoryContext",
+  "States": {
+    "GatherStoryContext": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${StoryContextHandlerArn}",
+        "Payload": "{% $merge([$states.input, {'mimirApiKeySecretArn': '${MimirApiKeyArn}'}]) %}"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Assign": {
+        "storyContext": "{% $states.result.Payload %}",
+        "storyId": "{% $states.input.storyId %}",
+        "story": "{% $states.input.story %}",
+        "triggeredByUserId": "{% $states.input.triggeredByUserId %}",
+        "roughCutType": "{% $states.input.roughCutType ? $states.input.roughCutType : 'ai-vo' %}"
+      },
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Next": "WriteFailureNote",
+          "Assign": {
+            "errorMessage": "{% 'GatherStoryContext: ' & $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 1000) : '') %}",
+            "failedState": "GatherStoryContext",
+            "failureError": "{% $states.errorOutput.Error %}"
+          }
+        }
+      ],
+      "Next": "NeedTranscription"
+    },
+    "NeedTranscription": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Next": "TranscribeAssets",
+          "Condition": "{% $count($storyContext.assets[itemType = 'video']) > 0 %}"
+        }
+      ],
+      "Default": "NeedEmbeddings"
+    },
+    "TranscribeAssets": {
+      "Type": "Map",
+      "Items": "{% [$storyContext.assets[itemType = 'video']] %}",
+      "MaxConcurrency": 5,
+      "ItemSelector": {
+        "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}",
+        "hasMimirTranscript": "{% $states.context.Map.Item.Value.hasTranscript %}"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "CheckExistingTranscript",
+        "States": {
+          "CheckExistingTranscript": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${TranscribeHandlerArn}",
+              "Payload": {
+                "action": "check-transcript",
+                "itemId": "{% $states.input.mimirItemId %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "SkipFailedAsset",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}",
+                  "mimirItemId": "{% $states.input.mimirItemId %}"
+                }
+              }
+            ],
+            "Assign": {
+              "mimirItemId": "{% $states.input.mimirItemId %}",
+              "hasMimirTranscript": "{% $states.input.hasMimirTranscript %}",
+              "transcriptExists": "{% $states.result.Payload.exists %}",
+              "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}"
+            },
+            "Next": "TranscriptExistsChoice"
+          },
+          "TranscriptExistsChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Next": "TranscribeComplete",
+                "Condition": "{% $transcriptExists = true %}"
+              }
+            ],
+            "Default": "MimirTranscriptChoice"
+          },
+          "MimirTranscriptChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Next": "ImportMimirTranscript",
+                "Condition": "{% $hasMimirTranscript = true %}",
+                "Comment": "Reuse Mimir's existing transcript instead of running AWS Transcribe"
+              }
+            ],
+            "Default": "CheckExistingVideo"
+          },
+          "ImportMimirTranscript": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${TranscribeHandlerArn}",
+              "Payload": {
+                "action": "import-mimir-transcript",
+                "itemId": "{% $mimirItemId %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "SkipFailedAsset",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "importedTranscript": "{% $states.result.Payload.imported %}",
+              "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}"
+            },
+            "Next": "ImportedTranscriptChoice"
+          },
+          "ImportedTranscriptChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Next": "TranscribeComplete",
+                "Condition": "{% $importedTranscript = true %}"
+              }
+            ],
+            "Default": "CheckExistingVideo"
+          },
+          "CheckExistingVideo": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${TranscribeHandlerArn}",
+              "Payload": {
+                "action": "check-video",
+                "itemId": "{% $mimirItemId %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "SkipFailedAsset",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "videoExists": "{% $states.result.Payload.exists %}",
+              "s3Uri": "{% $states.result.Payload.exists ? $states.result.Payload.s3Uri : '' %}"
+            },
+            "Next": "VideoExistsChoice"
+          },
+          "VideoExistsChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Next": "StartTranscribeJob",
+                "Condition": "{% $videoExists = true %}"
+              }
+            ],
+            "Default": "GetMimirDetailsForDownload"
+          },
+          "GetMimirDetailsForDownload": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${MimirDetailsHandlerArn}",
+              "Payload": {
+                "id": "{% $mimirItemId %}",
+                "itemType": "video"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "SkipFailedAsset",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "proxyUrl": "{% $states.result.Payload.proxyUrl %}"
+            },
+            "Next": "DownloadVideo"
+          },
+          "DownloadVideo": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${VideoToS3HandlerArn}",
+              "Payload": {
+                "proxyUrl": "{% $proxyUrl %}",
+                "id": "{% $mimirItemId %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "SkipFailedAsset",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "s3Uri": "{% $states.result.Payload.s3Uri %}"
+            },
+            "Next": "StartTranscribeJob"
+          },
+          "StartTranscribeJob": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${TranscribeHandlerArn}",
+              "Payload": {
+                "action": "start-transcribe",
+                "itemId": "{% $mimirItemId %}",
+                "s3Uri": "{% $s3Uri %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "SkipFailedAsset",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "jobName": "{% $states.result.Payload.jobName %}",
+              "transcribePolls": 0
+            },
+            "Next": "WaitForTranscribe"
+          },
+          "WaitForTranscribe": {
+            "Type": "Wait",
+            "Seconds": 15,
+            "Next": "PollTranscribeStatus"
+          },
+          "PollTranscribeStatus": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${TranscribeHandlerArn}",
+              "Payload": {
+                "action": "poll-transcribe",
+                "itemId": "{% $mimirItemId %}",
+                "jobName": "{% $jobName %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "SkipFailedAsset",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "transcribeStatus": "{% $states.result.Payload.status %}",
+              "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}",
+              "transcribeError": "{% $states.result.Payload.error ? $states.result.Payload.error : (($states.result.Payload.status = 'IN_PROGRESS' and $transcribePolls + 1 >= 40) ? 'TranscribePollLimit: job still IN_PROGRESS after 40 polls' : '') %}",
+              "transcribePolls": "{% $transcribePolls + 1 %}"
+            },
+            "Next": "TranscribeStatusChoice"
+          },
+          "TranscribeStatusChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Next": "WaitForTranscribe",
+                "Condition": "{% $transcribeStatus = 'IN_PROGRESS' and $transcribePolls < 40 %}"
+              },
+              {
+                "Next": "TranscribeComplete",
+                "Condition": "{% $transcribeStatus = 'COMPLETED' %}"
+              }
+            ],
+            "Default": "SkipFailedAsset"
+          },
+          "TranscribeComplete": {
+            "Type": "Pass",
+            "Output": {
+              "mimirItemId": "{% $mimirItemId %}",
+              "status": "completed",
+              "transcriptS3Uri": "{% $transcriptS3Uri %}"
+            },
+            "End": true
+          },
+          "SkipFailedAsset": {
+            "Type": "Pass",
+            "Output": {
+              "mimirItemId": "{% $mimirItemId %}",
+              "status": "failed",
+              "error": "{% $assetError ? $assetError : $transcribeError %}"
+            },
+            "End": true
+          }
+        }
+      },
+      "Assign": {
+        "transcribeResults": "{% $states.result %}"
+      },
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Next": "ClassifyAssets"
+        }
+      ],
+      "Next": "MergeTranscriptResults"
+    },
+    "MergeTranscriptResults": {
+      "Type": "Pass",
+      "Next": "ClassifyAssets"
+    },
+    "ClassifyAssets": {
+      "Type": "Map",
+      "Items": "{% [$storyContext.assets[itemType = 'video']] %}",
+      "MaxConcurrency": 5,
+      "ItemSelector": {
+        "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "ClassifyClip",
+        "States": {
+          "ClassifyClip": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${ClassifyClipHandlerArn}",
+              "Payload": {
+                "itemId": "{% $states.input.mimirItemId %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "ClassifySkipped",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}",
+                  "mimirItemId": "{% $states.input.mimirItemId %}"
+                }
+              }
+            ],
+            "Output": "{% $states.result.Payload %}",
+            "End": true
+          },
+          "ClassifySkipped": {
+            "Type": "Pass",
+            "Output": {
+              "mimirItemId": "{% $mimirItemId %}",
+              "status": "failed",
+              "error": "{% $assetError %}"
+            },
+            "End": true
+          }
+        }
+      },
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Next": "NeedEmbeddings"
+        }
+      ],
+      "Next": "NeedEmbeddings"
+    },
+    "NeedEmbeddings": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Next": "EnsureEmbeddings",
+          "Condition": "{% $count($storyContext.assets[hasEmbeddings != true and itemType = 'video']) > 0 %}"
+        }
+      ],
+      "Default": "InvokeRoughCutAgent"
+    },
+    "EnsureEmbeddings": {
+      "Type": "Map",
+      "Items": "{% [$storyContext.assets[hasEmbeddings != true and itemType = 'video']] %}",
+      "MaxConcurrency": 3,
+      "ItemSelector": {
+        "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}",
+        "title": "{% $states.context.Map.Item.Value.title ? $states.context.Map.Item.Value.title : '' %}"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "CheckVideoInStaging",
+        "States": {
+          "CheckVideoInStaging": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${MimirDetailsHandlerArn}",
+              "Payload": {
+                "id": "{% $states.input.mimirItemId %}",
+                "itemType": "video"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "EmbedFailed",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}",
+                  "mimirItemId": "{% $states.input.mimirItemId %}"
+                }
+              }
+            ],
+            "Assign": {
+              "mimirItemId": "{% $states.input.mimirItemId %}",
+              "title": "{% $states.input.title %}",
+              "proxyUrl": "{% $states.result.Payload.proxyUrl ? $states.result.Payload.proxyUrl : ($states.result.Payload.highRes ? $states.result.Payload.highRes : '') %}",
+              "sourceS3Uri": "{% $states.result.Payload.ingestSourceS3Bucket ? 's3://' & $states.result.Payload.ingestSourceS3Bucket & '/' & $states.result.Payload.ingestSourceFullPath : '' %}"
+            },
+            "Next": "HasSourceS3Uri"
+          },
+          "HasSourceS3Uri": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Next": "CheckSourceAccess",
+                "Condition": "{% $sourceS3Uri != '' %}"
+              }
+            ],
+            "Default": "CheckStagedVideo"
+          },
+          "CheckSourceAccess": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${EmbeddingTriggerHandlerArn}",
+              "Payload": {
+                "action": "check-access",
+                "s3Uri": "{% $sourceS3Uri %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "EmbedFailed",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "sourceAccessible": "{% $states.result.Payload.accessible %}"
+            },
+            "Next": "SourceAccessChoice"
+          },
+          "SourceAccessChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Next": "StartEmbedding",
+                "Condition": "{% $sourceAccessible = true %}",
+                "Comment": "Direct access to customer S3 — skip download"
+              }
+            ],
+            "Default": "CheckStagedVideo"
+          },
+          "CheckStagedVideo": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${TranscribeHandlerArn}",
+              "Payload": {
+                "action": "check-video",
+                "itemId": "{% $mimirItemId %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "EmbedFailed",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "videoExists": "{% $states.result.Payload.exists %}",
+              "sourceS3Uri": "{% $states.result.Payload.exists ? $states.result.Payload.s3Uri : $sourceS3Uri %}"
+            },
+            "Next": "EmbedVideoExistsChoice"
+          },
+          "EmbedVideoExistsChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Next": "StartEmbedding",
+                "Condition": "{% $videoExists = true %}"
+              }
+            ],
+            "Default": "DownloadVideoForEmbed"
+          },
+          "DownloadVideoForEmbed": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${VideoToS3HandlerArn}",
+              "Payload": {
+                "proxyUrl": "{% $proxyUrl %}",
+                "id": "{% $mimirItemId %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "EmbedFailed",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "sourceS3Uri": "{% $states.result.Payload.s3Uri %}"
+            },
+            "Next": "StartEmbedding"
+          },
+          "StartEmbedding": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${EmbeddingTriggerHandlerArn}",
+              "Payload": {
+                "action": "start",
+                "s3Uri": "{% $sourceS3Uri %}",
+                "itemId": "{% $mimirItemId %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "EmbedFailed",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "invocationArn": "{% $states.result.Payload.invocationArn %}",
+              "embedPolls": 0
+            },
+            "Next": "WaitForEmbedGen"
+          },
+          "WaitForEmbedGen": {
+            "Type": "Wait",
+            "Seconds": 30,
+            "Next": "PollEmbeddingStatus"
+          },
+          "PollEmbeddingStatus": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${EmbeddingTriggerHandlerArn}",
+              "Payload": {
+                "action": "poll",
+                "invocationArn": "{% $invocationArn %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "EmbedFailed",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "embedStatus": "{% $states.result.Payload.status %}",
+              "outputS3Uri": "{% $states.result.Payload.outputS3Uri ? $states.result.Payload.outputS3Uri : '' %}",
+              "assetError": "{% ($states.result.Payload.status in ['Completed', 'Failed'] or $embedPolls + 1 < 40) ? '' : 'EmbedPollLimit: embedding not finished after 40 polls' %}",
+              "embedPolls": "{% $embedPolls + 1 %}"
+            },
+            "Next": "EmbedStatusChoice"
+          },
+          "EmbedStatusChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Next": "StoreNewEmbeddings",
+                "Condition": "{% $embedStatus = 'Completed' %}"
+              },
+              {
+                "Next": "EmbedFailed",
+                "Condition": "{% $embedStatus = 'Failed' %}"
+              },
+              {
+                "Next": "EmbedFailed",
+                "Condition": "{% $embedPolls >= 40 %}"
+              }
+            ],
+            "Default": "WaitForEmbedGen"
+          },
+          "StoreNewEmbeddings": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${EmbeddingStoreHandlerArn}",
+              "Payload": {
+                "outputS3Uri": "{% $outputS3Uri %}",
+                "itemId": "{% $mimirItemId %}",
+                "title": "{% $title %}"
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "EmbedFailed",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Output": {
+              "mimirItemId": "{% $mimirItemId %}",
+              "status": "completed",
+              "vectorsStored": "{% $states.result.Payload.vectorsStored %}"
+            },
+            "End": true
+          },
+          "EmbedFailed": {
+            "Type": "Pass",
+            "Output": {
+              "mimirItemId": "{% $mimirItemId %}",
+              "status": "failed",
+              "error": "{% $assetError ? $assetError : '' %}"
+            },
+            "End": true
+          }
+        }
+      },
+      "Assign": {
+        "embeddingResults": "{% $states.result %}"
+      },
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Next": "InvokeRoughCutAgent"
+        }
+      ],
+      "Next": "InvokeRoughCutAgent"
+    },
+    "InvokeRoughCutAgent": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Arguments": {
+        "FunctionName": "${InvokeRoughCutAgentArn}",
+        "Payload": {
+          "TaskToken": "{% $states.context.Task.Token %}",
+          "storyContext": "{% $storyContext %}",
+          "transcribeResults": "{% $exists($transcribeResults) ? $transcribeResults : [] %}",
+          "storyId": "{% $storyId %}",
+          "story": "{% $story %}",
+          "triggeredByUserId": "{% $triggeredByUserId %}",
+          "roughCutType": "{% $roughCutType %}"
+        }
+      },
+      "TimeoutSeconds": 1800,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Next": "WriteFailureNote",
+          "Assign": {
+            "errorMessage": "{% 'InvokeRoughCutAgent: ' & $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 1000) : '') %}",
+            "failedState": "InvokeRoughCutAgent",
+            "failureError": "{% $states.errorOutput.Error %}"
+          }
+        }
+      ],
+      "Next": "HandleSuccess"
+    },
+    "HandleSuccess": {
+      "Type": "Succeed"
+    },
+    "WriteFailureNote": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${StoryContextHandlerArn}",
+        "Payload": {
+          "action": "roughCutFailureNote",
+          "storyId": "{% $states.context.Execution.Input.storyId ? $states.context.Execution.Input.storyId : '' %}",
+          "roughCutType": "{% $states.context.Execution.Input.roughCutType ? $states.context.Execution.Input.roughCutType : 'ai-vo' %}",
+          "executionName": "{% $states.context.Execution.Name %}",
+          "error": "{% $failureError %}",
+          "failedState": "{% $failedState %}"
+        }
+      },
+      "TimeoutSeconds": 60,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Next": "HandleFailure"
+        }
+      ],
+      "Next": "HandleFailure"
+    },
+    "HandleFailure": {
+      "Type": "Fail",
+      "Error": "RoughCutPipelineError",
+      "Cause": "{% $errorMessage ? $errorMessage : 'Rough cut timeline generation failed' %}"
+    }
+  }
+}
