@@ -24,6 +24,9 @@ feed ingestion completes again
 ([#85](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/85)),
 and every function that calls Mimir now uses the host `MimirInstance` sets
 ([#86](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/86)).
+A rough cut on a story with many assets no longer times out gathering the
+story context
+([#88](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/88)).
 
 ### Upgrade steps
 
