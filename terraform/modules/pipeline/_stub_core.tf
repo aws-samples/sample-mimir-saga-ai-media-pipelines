@@ -66,6 +66,16 @@ variable "embeddings_filter_values" {
   default = []
 }
 
+variable "enable_transcribe_fallback" {
+  type    = bool
+  default = true
+}
+
+variable "graphics_template_prefix" {
+  type    = string
+  default = "graphics-overlay"
+}
+
 variable "polly_engine" {
   type    = string
   default = "generative"
