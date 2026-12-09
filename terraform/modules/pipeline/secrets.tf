@@ -70,24 +70,27 @@ resource "aws_secretsmanager_secret_version" "saga_feeds_saga_api_url" {
 # ---------------------------------------------------------------- generated values
 # CDK GenerateSecretString: ExcludePunctuation, length 32 (as {"apiKey": ...}) and 64.
 
-ephemeral "aws_secretsmanager_random_password" "saga_actions_api_key" {
-  password_length     = 32
-  exclude_punctuation = true
+# hashicorp/random rather than aws_secretsmanager_random_password: same
+# character set (letters and digits), and it works under terraform test mock
+# providers, which do not support ephemeral resources yet.
+ephemeral "random_password" "saga_actions_api_key" {
+  length  = 32
+  special = false
 }
 
-ephemeral "aws_secretsmanager_random_password" "mimir_webhook_token" {
-  password_length     = 64
-  exclude_punctuation = true
+ephemeral "random_password" "mimir_webhook_token" {
+  length  = 64
+  special = false
 }
 
 resource "aws_secretsmanager_secret_version" "saga_actions_api_key" {
   secret_id                = aws_secretsmanager_secret.this["saga-actions-api-key"].id
-  secret_string_wo         = jsonencode({ apiKey = ephemeral.aws_secretsmanager_random_password.saga_actions_api_key.random_password })
+  secret_string_wo         = jsonencode({ apiKey = ephemeral.random_password.saga_actions_api_key.result })
   secret_string_wo_version = var.generated_secrets_version
 }
 
 resource "aws_secretsmanager_secret_version" "mimir_webhook_token" {
   secret_id                = aws_secretsmanager_secret.this["mimir-webhook-token"].id
-  secret_string_wo         = ephemeral.aws_secretsmanager_random_password.mimir_webhook_token.random_password
+  secret_string_wo         = ephemeral.random_password.mimir_webhook_token.result
   secret_string_wo_version = var.generated_secrets_version
 }
