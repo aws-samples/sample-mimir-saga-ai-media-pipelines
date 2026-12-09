@@ -1,0 +1,218 @@
+# Inputs for the pipeline core. Stream D declares its own inputs in
+# variables_orch.tf; the config inputs below are shared and must not be
+# declared again there.
+
+variable "name_prefix" {
+  description = "Prefix for physical resource names. Replaces the CDK acronym (msai)."
+  type        = string
+  default     = "msai"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,9}$", var.name_prefix))
+    error_message = "name_prefix must be 2-10 lowercase letters, digits or hyphens, starting with a letter (bucket and role names are built from it)."
+  }
+}
+
+variable "ssm_prefix" {
+  description = "Root for every SSM parameter the module creates, e.g. /MimirSagaAI/infrastructure/mimir-api-key-arn."
+  type        = string
+  default     = "/MimirSagaAI"
+
+  validation {
+    condition     = can(regex("^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$", var.ssm_prefix))
+    error_message = "ssm_prefix must start with \"/\" and must not end with \"/\"."
+  }
+}
+
+variable "tags" {
+  description = "Tags applied to every taggable resource."
+  type        = map(string)
+  default     = {}
+}
+
+# ---------------------------------------------------------------- artifacts
+
+variable "artifact_bucket" {
+  description = "S3 bucket holding the build artifacts (artifacts module output bucket_id)."
+  type        = string
+}
+
+variable "artifact_version" {
+  description = "Release version of the artifacts to deploy, e.g. v1.2.0. Selects <version>/manifest.json."
+  type        = string
+}
+
+variable "artifact_manifest" {
+  description = "Optional manifest object (same shape as manifest.json). When set, the module does not read the manifest from S3. Used by tests."
+  type        = any
+  default     = null
+}
+
+# ---------------------------------------------------------------- config (CDK context / parameters.json)
+
+variable "mimir_instance" {
+  description = "Mimir instance short name; the API base is https://<instance>.mjoll.no (CDK mimirInstance)."
+  type        = string
+  default     = "us"
+
+  validation {
+    condition     = can(regex("^[a-z0-9-]+$", var.mimir_instance))
+    error_message = "mimir_instance must be lowercase letters, digits or hyphens."
+  }
+}
+
+variable "summary_field_name" {
+  description = "Mimir metadata field the summary is written to (CDK summaryFieldName)."
+  type        = string
+  default     = "description"
+}
+
+variable "mimir_allowed_issuer" {
+  description = "Expected iss claim of Mimir custom-action JWTs. Empty disables the check (CDK mimirAllowedIssuer)."
+  type        = string
+  default     = ""
+}
+
+variable "mimir_allowed_audience" {
+  description = "Expected aud claim of Mimir custom-action JWTs (CDK mimirAllowedAudience)."
+  type        = string
+  default     = ""
+}
+
+variable "mimir_allowed_tenant" {
+  description = "Expected tenant claim of Mimir custom-action JWTs (CDK mimirAllowedTenant)."
+  type        = string
+  default     = ""
+}
+
+variable "graphics_template_prefix" {
+  description = "Lottie template name prefix under templates/ in the templates bucket (CDK graphicsTemplatePrefix)."
+  type        = string
+  default     = "graphics-overlay"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", var.graphics_template_prefix)) && !strcontains(var.graphics_template_prefix, "..")
+    error_message = "Use 1-100 letters, digits, \".\", \"_\" or \"-\", starting with a letter or digit, with no \"/\" or \"..\"."
+  }
+}
+
+variable "visibility_group_map" {
+  description = "JSON string mapping Saga visibility values to Mimir groups, passed as VISIBILITY_GROUP_MAP (CDK visibilityGroupMap)."
+  type        = string
+  default     = ""
+}
+
+variable "embeddings_filter_field" {
+  description = "Optional Mimir metadata field id an item must match to be embedded (CDK embeddingsFilterField)."
+  type        = string
+  default     = ""
+}
+
+variable "embeddings_filter_values" {
+  description = "Values of embeddings_filter_field that are embedded (CDK embeddingsFilterValues, comma-separated there)."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = (var.embeddings_filter_field == "") == (length(var.embeddings_filter_values) == 0)
+    error_message = "Set embeddings_filter_field and embeddings_filter_values together, or neither."
+  }
+}
+
+variable "embeddings_filter_field_key" {
+  description = "Optional formData key (field UUID) for embeddings_filter_field. When empty and a filter is set, the trigger Lambda looks it up in Mimir."
+  type        = string
+  default     = ""
+}
+
+variable "lottie_templates_dir" {
+  description = "Directory of Lottie templates uploaded to templates/ in the templates bucket. Defaults to the repo's graphics/templates."
+  type        = string
+  default     = null
+}
+
+# ---------------------------------------------------------------- secrets
+
+variable "manage_secret_values" {
+  description = "When true, write mimir_api_key, saga_api_key and saga_api_url into Secrets Manager (write-only, never in state). When false, the secrets are created empty and filled out of band, as the CDK path does."
+  type        = bool
+  default     = true
+}
+
+variable "mimir_api_key" {
+  description = "Mimir API key. Write-only: not stored in state or plan."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}
+
+variable "saga_api_key" {
+  description = "Saga API key. Write-only: not stored in state or plan."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}
+
+variable "saga_api_url" {
+  description = "Saga API base URL. Write-only: not stored in state or plan."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}
+
+variable "secret_values_version" {
+  description = "Bump to write new values of mimir_api_key, saga_api_key and saga_api_url."
+  type        = number
+  default     = 1
+}
+
+variable "generated_secrets_version" {
+  description = "Bump to rotate the generated Saga actions API key and Mimir webhook token."
+  type        = number
+  default     = 1
+}
+
+# ---------------------------------------------------------------- lifecycle
+# manage_account_settings is declared by stream D (variables_orch.tf).
+
+variable "force_destroy" {
+  description = "Allow destroying buckets that still hold objects. Buckets CDK auto-empties (staging, media analysis) are always force-destroyed."
+  type        = bool
+  default     = false
+}
+
+# ---------------------------------------------------------------- shared with stream D
+# Declared here (not in variables_orch.tf) under the names D's files use.
+
+variable "log_retention_days" {
+  description = "Retention of the log groups the module creates (CDK: 30 days; the Saga feeds webhook processor keeps 731)."
+  type        = number
+  default     = 30
+}
+
+variable "enable_embeddings_webhook" {
+  description = "Register the Mimir embeddings webhook (CDK enableEmbeddingsWebhook)."
+  type        = bool
+  default     = true
+}
+
+variable "enable_transcribe_fallback" {
+  description = "Transcribe items that have no Mimir transcript before summarizing or chapterizing (CDK enableTranscribeFallback)."
+  type        = bool
+  default     = true
+}
+
+variable "polly_engine" {
+  description = "Amazon Polly engine for AI voice-over (CDK pollyEngine)."
+  type        = string
+  default     = "generative"
+}
+
+variable "polly_voice_id" {
+  description = "Amazon Polly voice for AI voice-over (CDK pollyVoiceId)."
+  type        = string
+  default     = "Stephen"
+}
