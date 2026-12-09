@@ -60,6 +60,18 @@ export class InfrastructureStack extends cdk.Stack {
     // the summary. Set to 'false' to keep summaries visual-only (avoids
     // Transcribe cost). Default: true.
     const enableTranscribeFallback = String(this.node.tryGetContext('enableTranscribeFallback') ?? 'true') !== 'false';
+    // How many clips the rough cut embeds at once when a story has clips with
+    // no embeddings (EnsureEmbeddings Map). Each clip holds one Nova 2
+    // Multimodal Embeddings async job for about 31 s. Bedrock allows 30
+    // concurrent async jobs per model per account and Region (quota
+    // L-44704E61, not adjustable), shared with the EmbedVideoContent state
+    // machine and any other rough cut running at the same time. Default 10
+    // leaves 20 for those. Integer 1-30.
+    const roughCutEmbedConcurrencyRaw = String(this.node.tryGetContext('roughCutEmbedConcurrency') ?? '').trim();
+    const roughCutEmbedConcurrency = roughCutEmbedConcurrencyRaw === '' ? 10 : Number(roughCutEmbedConcurrencyRaw);
+    if (!Number.isInteger(roughCutEmbedConcurrency) || roughCutEmbedConcurrency < 1 || roughCutEmbedConcurrency > 30) {
+      throw new Error(`RoughCutEmbedConcurrency ${JSON.stringify(roughCutEmbedConcurrencyRaw)} must be an integer from 1 to 30 (Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region).`);
+    }
     // Optional: only embed items whose Mimir metadata field `embeddingsFilterField`
     // equals one of `embeddingsFilterValues` (comma-separated, exact,
     // case-sensitive). Both unset = embed every video item.
@@ -1144,11 +1156,29 @@ export class InfrastructureStack extends cdk.Stack {
         ...(setsItemId ? { "mimirItemId": "{% $states.input.mimirItemId %}" } : {}),
       },
     }];
-    // Poll caps for the Transcribe (15 s wait) and embedding (30 s wait) loops:
-    // 10 and 20 minutes. Past the cap the asset is skipped like any other
-    // per-asset failure. The longest pre-agent phase seen is 386 s.
+    // Poll caps for the Transcribe (15 s wait) and embedding (35 s first wait,
+    // then 30 s) loops: 10 and 20 minutes. Past the cap the asset is skipped
+    // like any other per-asset failure. The longest pre-agent phase seen is 386 s.
     const transcribeMaxPolls = 40;
     const embedMaxPolls = 40;
+    // GetAsyncInvoke reports a Nova embedding job Completed 30-32 s after it
+    // was submitted (168 of 168 jobs in the Dec 2026 cold runs), so a first
+    // poll at 30 s just misses it and each clip waited 60 s. Waiting 35 s
+    // first finds it in one poll.
+    const embedFirstWaitSeconds = 35;
+    const embedPollWaitSeconds = 30;
+    // Bedrock and Lambda throttling (or the async-job quota being full) is
+    // retried with backoff instead of failing the clip into EmbedFailed.
+    // Up to 10+20+40+80+120+120 s, with jitter.
+    const embedThrottleRetry = {
+      "ErrorEquals": ["ThrottlingException", "ServiceQuotaExceededException", "TooManyRequestsException",
+        "ServiceUnavailableException", "Lambda.TooManyRequestsException"],
+      "IntervalSeconds": 10,
+      "MaxAttempts": 6,
+      "BackoffRate": 2,
+      "MaxDelaySeconds": 120,
+      "JitterStrategy": "FULL",
+    };
     const failureCatch = (state: string) => ({
       "ErrorEquals": ["States.ALL"],
       "Next": "WriteFailureNote",
@@ -1558,7 +1588,7 @@ export class InfrastructureStack extends cdk.Stack {
         "EnsureEmbeddings": {
           "Type": "Map",
           "Items": "{% [$storyContext.assets[hasEmbeddings != true and itemType = 'video']] %}",
-          "MaxConcurrency": 3,
+          "MaxConcurrency": roughCutEmbedConcurrency,
           "ItemSelector": {
             "mimirItemId": "{% $states.context.Map.Item.Value.mimirItemId %}",
             "title": "{% $states.context.Map.Item.Value.title ? $states.context.Map.Item.Value.title : '' %}"
@@ -1712,6 +1742,7 @@ export class InfrastructureStack extends cdk.Stack {
                   }
                 },
                 "Retry": [
+                  embedThrottleRetry,
                   {
                     "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
                     "IntervalSeconds": 2,
@@ -1728,7 +1759,7 @@ export class InfrastructureStack extends cdk.Stack {
               },
               "WaitForEmbedGen": {
                 "Type": "Wait",
-                "Seconds": 30,
+                "Seconds": `{% $embedPolls = 0 ? ${embedFirstWaitSeconds} : ${embedPollWaitSeconds} %}`,
                 "Next": "PollEmbeddingStatus"
               },
               "PollEmbeddingStatus": {
@@ -1742,6 +1773,7 @@ export class InfrastructureStack extends cdk.Stack {
                   }
                 },
                 "Retry": [
+                  embedThrottleRetry,
                   {
                     "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
                     "IntervalSeconds": 2,
@@ -1789,6 +1821,7 @@ export class InfrastructureStack extends cdk.Stack {
                   }
                 },
                 "Retry": [
+                  embedThrottleRetry,
                   {
                     "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
                     "IntervalSeconds": 2,

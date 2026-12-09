@@ -127,9 +127,12 @@ describe('rough-cut state machine resilience (synth)', () => {
       } else {
         assert.equal(choice.Default, l.skip);
       }
-      // ...and the cap keeps the loop well inside the 60-minute timeout.
+      // ...and the cap keeps the loop well inside the 60-minute timeout. A
+      // JSONata Seconds (first wait differs) counts at its largest value.
       const { n } = cap(choice.Choices.find((c) => cap(c.Condition)).Condition);
-      assert.ok(n * inner[l.wait].Seconds <= 1800, `${l.map} cap is ${n * inner[l.wait].Seconds}s`);
+      const s = inner[l.wait].Seconds;
+      const secs = typeof s === 'number' ? s : Math.max(...s.match(/\d+/g).map(Number));
+      assert.ok(n * secs <= 1800, `${l.map} cap is ${n * secs}s`);
     });
   }
 
