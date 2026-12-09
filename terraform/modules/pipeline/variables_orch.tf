@@ -8,6 +8,12 @@ variable "manage_account_settings" {
   default     = true
 }
 
+variable "enable_agent_trace_delivery" {
+  description = "Deliver AgentCore runtime traces to X-Ray. Needs X-Ray Transaction Search (trace segment destination CloudWatchLogs) in the account. Null follows manage_account_settings, which sets it up."
+  type        = bool
+  default     = null
+}
+
 variable "alarm_sns_topic_arn" {
   description = "Optional SNS topic for CloudWatch alarms (Step Functions execution failures). Null creates no alarms."
   type        = string

@@ -226,8 +226,16 @@ resource "aws_cloudwatch_log_delivery_source" "agent_logs" {
   tags         = local.tags
 }
 
+# Trace deliveries need X-Ray Transaction Search (trace segment destination
+# CloudWatchLogs) in the account; CreateDelivery fails without it.
+# observability.tf sets it when manage_account_settings is true. The CDK app
+# creates them in a custom resource that logs and ignores that failure.
+locals {
+  agent_trace_delivery = coalesce(var.enable_agent_trace_delivery, var.manage_account_settings)
+}
+
 resource "aws_cloudwatch_log_delivery_source" "agent_traces" {
-  for_each = local.agent_runtimes
+  for_each = local.agent_trace_delivery ? local.agent_runtimes : {}
 
   name         = "${local.agent_runtime_names[each.key]}-traces-source"
   log_type     = "TRACES"
@@ -249,10 +257,8 @@ resource "aws_cloudwatch_log_delivery_destination" "agent_logs" {
 }
 
 resource "aws_cloudwatch_log_delivery_destination" "agent_traces" {
-  for_each = local.agent_runtimes
+  for_each = local.agent_trace_delivery ? local.agent_runtimes : {}
 
-  # Needs X-Ray Transaction Search (trace segment destination CloudWatchLogs),
-  # which observability.tf sets when manage_account_settings is true.
   name                      = "${local.agent_runtime_names[each.key]}-traces-destination"
   delivery_destination_type = "XRAY"
   tags                      = local.tags
@@ -269,7 +275,7 @@ resource "aws_cloudwatch_log_delivery" "agent_logs" {
 }
 
 resource "aws_cloudwatch_log_delivery" "agent_traces" {
-  for_each = local.agent_runtimes
+  for_each = local.agent_trace_delivery ? local.agent_runtimes : {}
 
   delivery_source_name     = aws_cloudwatch_log_delivery_source.agent_traces[each.key].name
   delivery_destination_arn = aws_cloudwatch_log_delivery_destination.agent_traces[each.key].arn

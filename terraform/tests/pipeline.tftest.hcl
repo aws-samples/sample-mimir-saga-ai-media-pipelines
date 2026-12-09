@@ -230,6 +230,11 @@ run "account_settings_off_creates_no_singletons" {
     )
     error_message = "manage_account_settings = false must not create any account-wide singleton."
   }
+
+  assert {
+    condition     = length(aws_cloudwatch_log_delivery.agent_traces) == 0 && length(aws_cloudwatch_log_delivery.agent_logs) == 3
+    error_message = "Without account settings (X-Ray Transaction Search) only the runtime log deliveries may be created."
+  }
 }
 
 run "account_settings_on_creates_each_singleton_once" {
