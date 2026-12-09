@@ -40,6 +40,31 @@ To send us a pull request, please:
 GitHub provides additional document on [forking a repository](https://help.github.com/articles/fork-a-repo/) and
 [creating a pull request](https://help.github.com/articles/creating-a-pull-request/).
 
+## CDK and Terraform
+
+The sample deploys from two infrastructure definitions: the CDK app (`bin/`, `lib/`) and the Terraform modules (`terraform/modules/`). They share the application sources, so a change to these paths serves both and needs no second edit:
+
+- `lambda/`, `agents/` and `graphics/` (function and container code, Lottie templates)
+- `state-machines/*.asl.json` (Step Functions definitions; both sides fill the same `${...}` substitutions)
+- `scripts/build-artifacts.sh` (the zips and images Terraform deploys)
+
+An infrastructure change must be made in both `lib/` and `terraform/modules/pipeline/`: a new resource, an IAM action, a Lambda environment variable, memory, timeout, runtime or layer, an SSM parameter, a new state machine substitution, an API method or a new setting. If the two are meant to differ, add the item's id to `ignore` in `terraform/tests/parity-allowlist.json` with a reason in `notes`.
+
+The **CDK/Terraform drift check** CI job catches a change made on one side only. Run it locally before you push (needs Node.js 24, `npm ci` and Terraform 1.14; no AWS credentials):
+
+```bash
+scripts/tf-drift-check.sh
+```
+
+It synthesizes the CDK app with a placeholder account, plans `terraform/examples/standalone` with `terraform test` against a mocked AWS provider, and runs `scripts/tf-parity.js`. A failure names each item, for example:
+
+```
+DRIFT: 1 CDK/Terraform difference(s) outside the allowlist:
+  lambda:stability-analysis-handler:env_keys: cdk=DRIFT_PROOF_FLAG,FFMPEG_PATH,... terraform=FFMPEG_PATH,...
+```
+
+It compares Lambda runtime, architecture, memory, timeout, environment variable names and layer count; IAM actions per role; SSM parameter names; state machine definitions; S3, S3 Vectors and DynamoDB resources; secrets; API Gateway methods; AgentCore runtimes and the MCP gateway target name. It does not compare environment variable values, IAM resources and conditions, which function or secret a state machine Task names (the mocked plan gives them all one ARN), API integrations and authorizers, alarms, log groups, EventBridge rules, Cognito or ECR. `terraform/README.md` describes a parity run against an applied deployment, which checks those ARNs too.
+
 
 ## Finding contributions to work on
 Looking at the existing issues is a great way to find something to contribute on. As our projects, by default, use the default GitHub issue labels (enhancement/bug/duplicate/help wanted/invalid/question/wontfix), looking at any 'help wanted' issues is a great place to start.

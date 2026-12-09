@@ -204,6 +204,12 @@ CLI step.
   A plan leaves values that depend on new resources unknown (some IAM policies
   and API paths); those are reported as unknown. Run it against state after an
   apply for full coverage.
+- `scripts/tf-drift-check.sh` (the "CDK/Terraform drift check" CI job) runs the
+  same comparison with no AWS account: credential-free `cdk synth`, then the
+  `pipeline_from_a_manifest` plan of `tests/standalone.tftest.hcl` (mocked
+  provider) from `terraform test -json -verbose`, then `tf-parity.js
+  --mocked-plan --fail-on-unknown`. What it covers and leaves out is in
+  [CONTRIBUTING.md](../CONTRIBUTING.md#cdk-and-terraform).
 
 ## Tested
 

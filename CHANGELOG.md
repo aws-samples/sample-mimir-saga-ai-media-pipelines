@@ -26,6 +26,10 @@ upgrade to that version; a version without it needs only a redeploy. The
   a standalone example, `terraform test` suites, a Terraform CI workflow and
   `scripts/tf-parity.js`, which compares a Terraform plan with the CDK templates.
   See [terraform/README.md](terraform/README.md).
+- A "CDK/Terraform drift check" CI job (`scripts/tf-drift-check.sh`) that fails
+  a pull request changing infrastructure in `lib/` or `terraform/modules/` but
+  not both, a pull request template, and a CDK and Terraform section in
+  CONTRIBUTING.md.
 
 ### Fixed
 

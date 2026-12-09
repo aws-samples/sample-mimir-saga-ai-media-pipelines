@@ -3,7 +3,16 @@
 //
 //   node scripts/tf-parity.js --cdk-out cdk.out --tf-json plan.json \
 //     [--tf-prefix msaitf] [--cdk-prefix msai] [--tf-ssm-prefix /msaitf] \
-//     [--cdk-ssm-prefix ""] [--allowlist terraform/tests/parity-allowlist.json] [--json]
+//     [--cdk-ssm-prefix ""] [--allowlist terraform/tests/parity-allowlist.json] \
+//     [--mocked-plan] [--json]
+//
+//   --fail-on-unknown  also exit 1 when the plan leaves a compared value unknown,
+//               so an unknown can never pass a difference silently.
+//   --mocked-plan  the plan came from `terraform test` with mock_provider "aws"
+//               (scripts/tf-drift-check.sh, CI). Mock ids and ARNs are shared by
+//               every resource of a type, so API methods are placed by their
+//               for_each key and mock Lambda/secret ARNs in state machine
+//               definitions match any ARN of that kind (see mockMatches).
 //
 // Inputs:
 //   --cdk-out   directory with the synthesized *.template.json files (credential-free
@@ -462,7 +471,7 @@ function extractTf(doc, opts = {}) {
       env_keys: envU === true ? UNKNOWN : envKeys,
       layers: u.layers === true ? UNKNOWN : layersN,
     };
-    if (typeof v.role === 'string') lambdaByRoleArn[v.role] = key;
+    if (typeof v.role === 'string') lambdaByRoleArn[v.role] = v.role in lambdaByRoleArn ? null : key;
   }
 
   const sfnByRoleArn = {};
@@ -474,18 +483,24 @@ function extractTf(doc, opts = {}) {
       type: v.type || 'STANDARD',
       definition: isUnknown(u, 'definition') || v.definition == null ? UNKNOWN : canonicalDefinition(v.definition, prefix),
     };
-    if (typeof v.role_arn === 'string') sfnByRoleArn[v.role_arn] = key;
+    if (typeof v.role_arn === 'string') sfnByRoleArn[v.role_arn] = v.role_arn in sfnByRoleArn ? null : key;
   }
 
-  // Roles: owner from a known role ARN (state), else from the role name.
+  // Roles: owner from a known role ARN (state), else from the role name. An ARN
+  // shared by several functions (a mocked plan gives every role the same ARN)
+  // was set to null above and is not used. Roles are indexed by name and by id:
+  // aws_iam_role_policy.role may hold either.
   const roleKey = {};
+  const roleArnCount = {};
+  for (const i of byType('aws_iam_role')) if (typeof i.v.arn === 'string') roleArnCount[i.v.arn] = (roleArnCount[i.v.arn] || 0) + 1;
   for (const i of byType('aws_iam_role')) {
     const { v } = i;
     const name = typeof v.name === 'string' ? v.name : null;
     if (!name) { unknown.push(`iam:${i.address}:name`); continue; }
     let owner;
-    if (typeof v.arn === 'string' && lambdaByRoleArn[v.arn]) owner = `lambda:${lambdaByRoleArn[v.arn]}`;
-    else if (typeof v.arn === 'string' && sfnByRoleArn[v.arn]) owner = `sfn:${sfnByRoleArn[v.arn]}`;
+    const arn = typeof v.arn === 'string' && roleArnCount[v.arn] === 1 ? v.arn : null;
+    if (arn && lambdaByRoleArn[arn]) owner = `lambda:${lambdaByRoleArn[arn]}`;
+    else if (arn && sfnByRoleArn[arn]) owner = `sfn:${sfnByRoleArn[arn]}`;
     else {
       const full = stripPrefix(normalizeString(name, prefix), prefix);
       const base = full.replace(/-(service-)?role$/, '').replace(/-sfn$/, '');
@@ -494,6 +509,7 @@ function extractTf(doc, opts = {}) {
       else owner = `role:${full}`;
     }
     roleKey[name] = owner;
+    if (typeof v.id === 'string' && v.id !== name) roleKey[`id:${v.id}`] = owner;
     model.iam[owner] = model.iam[owner] || [];
     for (const ip of v.inline_policy || []) {
       if (ip && typeof ip.policy === 'string' && ip.policy) model.iam[owner].push(...actionsFromPolicy(ip.policy));
@@ -502,7 +518,7 @@ function extractTf(doc, opts = {}) {
   }
   const ownerOfRole = (role) => {
     if (typeof role !== 'string') return null;
-    return roleKey[role] || roleKey[role.split('/').pop()] || null;
+    return roleKey[role] || roleKey[role.split('/').pop()] || roleKey[`id:${role}`] || null;
   };
   let unplacedInline = 0;
   for (const i of byType('aws_iam_role_policy')) {
@@ -588,13 +604,25 @@ function extractTf(doc, opts = {}) {
   // API Gateway: needs known ids (state) to rebuild paths; a plan falls back to
   // methods with unknown placement, compared as one multiset per API key "?".
   const apis = {};
+  const apiByIndex = {};
   for (const i of byType('aws_api_gateway_rest_api')) {
-    if (typeof i.v.id === 'string' && typeof i.v.name === 'string') apis[i.v.id] = kebab(stripPrefix(normalizeString(i.v.name, prefix), prefix));
+    if (typeof i.v.name !== 'string') continue;
+    const key = kebab(stripPrefix(normalizeString(i.v.name, prefix), prefix));
+    if (i.index !== undefined) apiByIndex[i.index] = key;
+    // An id shared by two APIs (every API has the same id in a mocked plan) places nothing.
+    if (typeof i.v.id === 'string') apis[i.v.id] = i.v.id in apis ? null : key;
   }
   const resources = {};
   for (const i of byType('aws_api_gateway_resource')) if (typeof i.v.id === 'string') resources[i.v.id] = i.v;
   for (const i of byType('aws_api_gateway_method')) {
     const { v } = i;
+    // --mocked-plan: ids are mock values, so place the method by its for_each
+    // key, which the pipeline module writes as "<api key>:<path>:<METHOD>".
+    const ix = opts.mockedPlan && typeof i.index === 'string' && /^(.+?):(\/[^:]*):([A-Z]+)$/.exec(i.index);
+    if (ix && apiByIndex[ix[1]] && ix[3] === v.http_method) {
+      (model.api[apiByIndex[ix[1]]] = model.api[apiByIndex[ix[1]]] || []).push(`${v.http_method} ${ix[2]}`);
+      continue;
+    }
     const api = apis[v.rest_api_id];
     const res = resources[v.resource_id];
     const path = res && typeof res.path === 'string' ? res.path : null;
@@ -661,6 +689,7 @@ function compare(cdk, tf, allow = loadAllowlist()) {
         if (t[field] === UNKNOWN) { push(cat, key, field, c[field], t[field], 'unknown'); continue; }
         const ce = Array.isArray(c[field]) ? c[field].join(',') : c[field];
         const te = Array.isArray(t[field]) ? t[field].join(',') : t[field];
+        if (field === 'definition' && allow.mockedPlan && mockMatches(ce, te)) continue;
         if (ce !== te) push(cat, key, field, field === 'definition' ? '(differs)' : c[field], field === 'definition' ? firstDiff(c[field], t[field]) : t[field], 'diff');
       }
     }
@@ -668,6 +697,23 @@ function compare(cdk, tf, allow = loadAllowlist()) {
   const summary = {};
   for (const cat of Object.keys(emptyModel())) summary[cat] = { cdk: Object.keys(cdk[cat]).length, tf: Object.keys(tf[cat]).length };
   return { rows, summary, failed: rows.some((r) => r.status === 'mismatch') };
+}
+
+// A mocked plan (terraform test, mock_provider "aws") gives every Lambda the
+// ARN ...:function:mock and every secret ...:secret:mock-XXXXXX. Under
+// --mocked-plan each such ARN in a Terraform definition matches any ARN of the
+// same kind in the CDK definition; every other character must still be equal.
+// What is lost: which function or secret a Task names (the applied-state run checks it).
+const MOCK_ARNS = [
+  ['arn:PARTITION:lambda:REGION:ACCOUNT:function:mock', 'arn:PARTITION:lambda:REGION:ACCOUNT:function:[A-Za-z0-9_-]+'],
+  ['<<secret:mock>>', '<<secret:[a-z0-9-]+>>'],
+];
+function mockMatches(cdkDef, tfDef) {
+  if (typeof cdkDef !== 'string' || typeof tfDef !== 'string') return false;
+  if (!MOCK_ARNS.some(([m]) => tfDef.includes(m))) return false;
+  let re = escapeRe(tfDef);
+  for (const [m, pat] of MOCK_ARNS) re = re.split(escapeRe(m)).join(pat);
+  return new RegExp(`^${re}$`).test(cdkDef);
 }
 
 function firstDiff(a, b) {
@@ -698,6 +744,26 @@ function formatTable(result) {
   return lines.join('\n');
 }
 
+// One line per failing item, naming the resource and both values, then what to do.
+function failureMessage(result, unknownFail = false, unknownIds = []) {
+  const bad = result.rows.filter((r) => r.status === 'mismatch');
+  const unk = unknownFail && !unknownIds.length ? result.rows.filter((r) => r.status === 'unknown').map((r) => r.id) : unknownIds;
+  if (!bad.length && !unknownFail) return '';
+  const lines = [''];
+  if (bad.length) {
+    lines.push(`DRIFT: ${bad.length} CDK/Terraform difference(s) outside the allowlist:`);
+    for (const r of bad) lines.push(`  ${r.id}: cdk=${r.cdk || '(none)'} terraform=${r.tf || '(none)'}`);
+    lines.push('Make the same change in lib/ (CDK) and terraform/modules/, or add the id to');
+    lines.push('terraform/tests/parity-allowlist.json "ignore" with a reason in "notes".');
+  }
+  if (unknownFail) {
+    lines.push('UNKNOWN: the plan leaves compared values unknown, so drift there would not be seen:');
+    for (const id of unk) lines.push(`  ${id}`);
+    lines.push('Make the value known at plan (a configured attribute, not a computed one) or extend --mocked-plan handling.');
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 // ---------------------------------------------------------------- CLI
 
 function parseArgs(argv) {
@@ -705,12 +771,15 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') { opts.json = true; continue; }
+    if (a === '--mocked-plan') { opts.mockedPlan = true; continue; }
+    if (a === '--fail-on-unknown') { opts.failOnUnknown = true; continue; }
+    if (a === '--fail-on-mismatch') continue; // the default; accepted for readability
     if (!a.startsWith('--')) throw new Error(`unexpected argument ${a}`);
     const k = a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
     if (i + 1 >= argv.length) throw new Error(`${a} needs a value`);
     opts[k] = argv[++i];
   }
-  if (!opts.cdkOut || !opts.tfJson) throw new Error('usage: tf-parity.js --cdk-out <dir> --tf-json <file> [--tf-prefix p] [--cdk-prefix msai] [--tf-ssm-prefix /p] [--cdk-ssm-prefix ""] [--allowlist file] [--json]');
+  if (!opts.cdkOut || !opts.tfJson) throw new Error('usage: tf-parity.js --cdk-out <dir> --tf-json <file> [--tf-prefix p] [--cdk-prefix msai] [--tf-ssm-prefix /p] [--cdk-ssm-prefix ""] [--allowlist file] [--mocked-plan] [--fail-on-unknown] [--json]');
   return opts;
 }
 
@@ -733,17 +802,22 @@ function main(argv, out = process.stdout) {
     out.write(`input error: ${e.message}\n`);
     return 2;
   }
-  const result = compare(cdk.model, tf.model, allow);
+  const result = compare(cdk.model, tf.model, { ...allow, mockedPlan: !!opts.mockedPlan });
+  // An unknown under an allowlisted id (e.g. a role the CDK app does not have) cannot hide drift.
+  const unknownIds = tf.unknown.filter((u) => !isAllowed(allow, u.split(' ')[0]));
+  const unknownRows = result.rows.filter((r) => r.status === 'unknown' && !isAllowed(allow, r.id));
+  const unknownFail = !!opts.failOnUnknown && (unknownIds.length > 0 || unknownRows.length > 0);
   if (opts.json) {
     out.write(`${JSON.stringify({ ...result, cdk_gaps: cdk.gaps, tf_unknown: tf.unknown }, null, 2)}\n`);
   } else {
     out.write(`${formatTable(result)}\n`);
     for (const g of cdk.gaps) out.write(`note: ${g}\n`);
-    if (tf.unknown.length) out.write(`note: ${tf.unknown.length} Terraform value(s) unknown at plan; run against state (terraform show -json) for full coverage.\n`);
+    if (tf.unknown.length) out.write(`note: ${tf.unknown.length} Terraform value(s) unknown at plan: ${tf.unknown.join('; ')}\n`);
+    out.write(failureMessage(result, unknownFail, [...unknownRows.map((r) => r.id), ...unknownIds]));
   }
-  return result.failed ? 1 : 0;
+  return result.failed || unknownFail ? 1 : 0;
 }
 
-module.exports = { kebab, normalizeString, canonical, actionsFromPolicy, extractCdk, extractTf, compare, formatTable, loadAllowlist, main, UNKNOWN };
+module.exports = { kebab, normalizeString, canonical, actionsFromPolicy, extractCdk, extractTf, compare, formatTable, failureMessage, mockMatches, loadAllowlist, main, UNKNOWN };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

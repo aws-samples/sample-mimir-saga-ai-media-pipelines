@@ -11,7 +11,9 @@ locals {
   lambda_arns  = { for k, f in aws_lambda_function.this : k => f.arn }
   lambda_names = { for k, f in aws_lambda_function.this : k => f.function_name }
 
-  bucket_names = { for k, b in aws_s3_bucket.this : k => b.id }
+  # .bucket, not .id: the same value once created, but known at plan (and in a
+  # mocked plan), so the CI drift check can compare the definitions that use it.
+  bucket_names = { for k, b in aws_s3_bucket.this : k => b.bucket }
   bucket_arns  = { for k, b in aws_s3_bucket.this : k => b.arn }
 
   table_names = { for k, t in aws_dynamodb_table.this : k => t.name }

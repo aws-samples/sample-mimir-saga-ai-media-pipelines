@@ -6,7 +6,16 @@ on:
       - 'terraform/**'
       - 'state-machines/**'
       - 'lambda/**'
+      # The drift check also compares the CDK app, so CDK-only changes run it.
+      - 'lib/**'
+      - 'bin/**'
+      - 'agents/**'
+      - 'graphics/**'
+      - 'cdk.json'
+      - 'package.json'
+      - 'package-lock.json'
       - 'scripts/tf-parity*.js'
+      - 'scripts/tf-drift-check.sh'
       - '.github/workflows/terraform.yml'
 
 # Read-only token. No secrets, no OIDC, no AWS credentials: validate needs no
@@ -139,3 +148,31 @@ jobs:
       # Built-ins only, so no npm ci. The test that reads cdk.out is skipped here
       # and runs in CI's cdk-synth job, which globs scripts/*.test.js after synth.
       - run: node --test scripts/tf-parity.test.js
+
+  # CDK and Terraform must describe the same infrastructure. Synthesizes the CDK
+  # app with no credentials, plans examples/standalone with terraform test
+  # (mock_provider "aws": no account, no secrets, no OIDC), and compares the two
+  # with scripts/tf-parity.js. Fails on any difference outside
+  # terraform/tests/parity-allowlist.json and on any compared value the plan
+  # leaves unknown. Run locally: scripts/tf-drift-check.sh
+  drift:
+    name: CDK/Terraform drift check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: '1.14.3'
+          terraform_wrapper: false
+      - run: npm ci
+      # The script writes empty layers/ffmpeg/bin placeholders for synth (as the
+      # CI cdk-synth job does) and runs synth under env -i with a placeholder account.
+      - run: scripts/tf-drift-check.sh

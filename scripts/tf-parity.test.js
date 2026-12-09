@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { kebab, normalizeString, actionsFromPolicy, extractCdk, extractTf, compare, formatTable, main, UNKNOWN } = require('./tf-parity');
+const { kebab, normalizeString, actionsFromPolicy, extractCdk, extractTf, compare, formatTable, failureMessage, mockMatches, main, UNKNOWN } = require('./tf-parity');
 
 const ASL = {
   StartAt: 'Go',
@@ -279,4 +279,92 @@ test('secret ARNs inside a JSONata expression normalize to the secret key', () =
   assert.match(tf, /<<secret:mimir-api-key>>/);
   assert.doesNotMatch(tf, /Xy12Zq/);
   assert.ok(cdk.includes('<<secret:'), cdk);
+});
+
+// A plan from `terraform test` with mock_provider "aws": every role, function and
+// API shares one mock ARN or id (tests/mocks/aws.tfmock.hcl), so roles are
+// placed by name, API methods by their for_each key and definitions with
+// --mocked-plan matching (scripts/tf-drift-check.sh).
+function mockedPlan(over = {}) {
+  const p = tfPlan(over);
+  const mock = 'arn:aws:lambda:us-east-1:123456789012:function:mock';
+  const rcs = p.resource_changes.filter((r) => !/api_gateway/.test(r.type));
+  for (const r of rcs) {
+    if (r.type === 'aws_lambda_function') { r.change.after.role = 'arn:aws:iam::123456789012:role/mock-role'; delete r.change.after_unknown.role; }
+    if (r.type === 'aws_iam_role') { r.change.after.arn = 'arn:aws:iam::123456789012:role/mock-role'; r.change.after.id = r.change.after.name; r.change.after_unknown = {}; }
+    if (r.type === 'aws_sfn_state_machine') r.change.after.definition = r.change.after.definition.replace(/arn:aws:lambda:[^"]+/, mock);
+  }
+  const rc = (type, index, after) => ({ address: `module.pipeline.${type}.this["${index}"]`, mode: 'managed', type, index, change: { actions: ['create'], after, after_unknown: {} } });
+  const method = over.apiMethod || 'POST';
+  rcs.push(
+    rc('aws_api_gateway_rest_api', 'mimir-custom-actions-api', { id: 'mockapi123', name: 'Mimir Custom Actions API' }),
+    rc('aws_api_gateway_rest_api', 'webhooks', { id: 'mockapi123', name: 'Other API' }),
+    rc('aws_api_gateway_method', `mimir-custom-actions-api:/actions/summarizer:${method}`, { http_method: method, rest_api_id: 'mockapi123' }),
+  );
+  return { ...p, resource_changes: rcs };
+}
+const mockedRun = (plan, allow = {}) => {
+  const cdk = extractCdk(cdkTemplates()).model;
+  const tf = extractTf(plan, { ...OPTS, mockedPlan: true }).model;
+  return compare(cdk, tf, { aliases: {}, ignore: ['api:other-api'], notes: {}, mockedPlan: true, ...allow });
+};
+
+test('mocked plan: shared mock ARNs place roles, API methods and definitions with no mismatch', () => {
+  const r = mockedRun(mockedPlan());
+  assert.deepEqual(mismatches(r), []);
+  assert.deepEqual(r.rows.filter((x) => x.status === 'unknown'), []);
+  // Without --mocked-plan the mock Lambda ARN in the definition is a difference.
+  const plain = compare(extractCdk(cdkTemplates()).model, extractTf(mockedPlan(), OPTS).model, { aliases: {}, ignore: ['api:*'], notes: {} });
+  assert.ok(mismatches(plain).includes('sfn:summarize-content:definition'));
+});
+
+test('mocked plan: a mock ARN matches only an ARN of its kind, not other text', () => {
+  const cdk = '{"R":"arn:PARTITION:lambda:REGION:ACCOUNT:function:PFX-summarizer-handler","T":1}';
+  assert.equal(mockMatches(cdk, '{"R":"arn:PARTITION:lambda:REGION:ACCOUNT:function:mock","T":1}'), true);
+  assert.equal(mockMatches(cdk, '{"R":"arn:PARTITION:lambda:REGION:ACCOUNT:function:mock","T":2}'), false);
+  assert.equal(mockMatches(cdk, '{"R":"arn:PARTITION:states:REGION:ACCOUNT:stateMachine:mock","T":1}'), false);
+});
+
+test('drift: a CDK-only env var or IAM action fails with a message naming the resource', () => {
+  // The Terraform side lacks what CDK has: env var TABLE, IAM action s3:putobject.
+  const plan = mockedPlan();
+  const fn = plan.resource_changes.find((r) => r.type === 'aws_lambda_function');
+  delete fn.change.after_unknown.environment;
+  const pol = plan.resource_changes.find((r) => r.type === 'aws_iam_role_policy' && r.index === 'summarizer-handler');
+  pol.change.after.policy = JSON.stringify({ Statement: [{ Effect: 'Allow', Action: ['s3:getobject'], Resource: '*' }] });
+  const r = mockedRun(plan);
+  assert.deepEqual(mismatches(r).sort(), ['iam:lambda:summarizer-handler', 'lambda:summarizer-handler:env_keys']);
+  const msg = failureMessage(r);
+  assert.match(msg, /^DRIFT: 2 CDK\/Terraform difference\(s\) outside the allowlist:$/m);
+  assert.match(msg, /^ {2}lambda:summarizer-handler:env_keys: cdk=BUCKET,TABLE terraform=BUCKET$/m);
+  assert.match(msg, /^ {2}iam:lambda:summarizer-handler: cdk=missing in tf: s3:putobject terraform=\(none\)$/m);
+  assert.match(msg, /lib\/ \(CDK\) and terraform\/modules\//);
+  assert.match(msg, /parity-allowlist\.json/);
+  // An allowlist entry makes the same difference pass, and the message goes away.
+  const ok = mockedRun(plan, { ignore: ['api:other-api', 'iam:lambda:summarizer-handler', 'lambda:summarizer-handler:env_keys'] });
+  assert.equal(ok.failed, false);
+  assert.equal(failureMessage(ok), '');
+});
+
+test('CLI --fail-on-unknown: an unknown value fails the run unless its id is allowlisted', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-parity-'));
+  const cdkOut = path.join(dir, 'cdk.out');
+  fs.mkdirSync(cdkOut);
+  for (const [name, tpl] of Object.entries(cdkTemplates())) fs.writeFileSync(path.join(cdkOut, `${name}.template.json`), JSON.stringify(tpl));
+  const plan = path.join(dir, 'plan.json');
+  const p = tfPlan();
+  const sm = p.resource_changes.find((r) => r.type === 'aws_sfn_state_machine');
+  sm.change.after_unknown = { definition: true };
+  fs.writeFileSync(plan, JSON.stringify(p));
+  const allow = path.join(dir, 'allow.json');
+  fs.writeFileSync(allow, JSON.stringify({ ignore: ['api:*'] }));
+  const out = () => { const s = { text: '', write: (t) => { s.text += t; } }; return s; };
+  const base = ['--cdk-out', cdkOut, '--tf-json', plan, '--tf-prefix', 'msaitf', '--tf-ssm-prefix', '/msaitf', '--allowlist', allow];
+  assert.equal(main(base, out()), 0);
+  const o = out();
+  assert.equal(main([...base, '--fail-on-unknown', '--fail-on-mismatch'], o), 1);
+  assert.match(o.text, /^UNKNOWN: [^\n]*\n {2}sfn:summarize-content:definition$/m);
+  fs.writeFileSync(allow, JSON.stringify({ ignore: ['api:*', 'sfn:summarize-content:definition'] }));
+  assert.equal(main([...base, '--fail-on-unknown'], out()), 0);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
