@@ -25,6 +25,15 @@ upgrade to that version; a version without it needs only a redeploy. The
   per error and carries no ids, URLs or error details; it needs no new
   permissions. Set `ROUGH_CUT_FAILURE_NOTE=false` on the rough-cut agent to
   turn it off.
+- A post-deploy smoke check for the rough cut, `scripts/rough-cut-smoke.js`.
+  `run` starts Generate VO, VOSOT, AI VO and Package on fixed test stories
+  (copied from reference executions listed in a git-ignored fixtures file)
+  and grades each cut: video on V1, gapless V1, length near the target,
+  soundbite present and share, no talking clip audible under the
+  voice-over, the AI voice track, the `roughCutStatus` note, and negative
+  fixtures that must fail with `RoughCutNoVideo` or `RoughCutNoSoundbite`.
+  `check` grades existing runs. It calls Bedrock and Polly and writes to
+  Mimir, so run it on a test stack only.
 
 ### Fixed
 
