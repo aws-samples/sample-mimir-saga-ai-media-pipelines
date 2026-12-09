@@ -14,12 +14,6 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
-### Upgrade steps
-
-- `ROUGH_CUT_FAILURE_NOTE` is now read by the `<prefix>-story-context-handler`
-  Lambda, not the rough-cut agent. If you set it to `false` on the agent, set
-  it on that Lambda instead.
-
 ### Added
 
 - Terraform modules (`terraform/modules/artifacts`, `terraform/modules/pipeline`),
@@ -41,12 +35,56 @@ upgrade to that version; a version without it needs only a redeploy. The
   creating them, and `kms_key_arns` grants `kms:Decrypt` for secrets encrypted
   with a customer managed key. The artifacts module takes `exclude_images`.
 
+### Security
+
+- The FFmpeg static build is pinned to 7.0.2 and checked against a SHA-256
+  before use, in `deploy.sh` (CDK), `scripts/build-artifacts.sh` (Terraform)
+  and the graphics-overlay image. Before, each build took whatever the
+  upstream "latest release" URL served, with no checksum on the CDK path.
+  `scripts/fetch-ffmpeg.sh` holds the pin; `FFMPEG_VERSION`, `FFMPEG_SHA256`,
+  `FFMPEG_URL` and `FFMPEG_TARBALL` override it. It tries the current-release
+  URL first and, on a 404 or a checksum mismatch (upstream has published a
+  newer build), falls back to upstream's `old-releases` copy of the same
+  version, so builds keep working after an upstream release. `FFMPEG_ARCH=arm64`
+  selects the arm64 build and its own pinned SHA-256.
+
+## [1.1.4] - 2026-12-09
+
+A patch release that makes a story's first rough cut work and run faster.
+A cut no longer fails `RoughCutNoVideo` or comes out short because its clips
+were embedded in the same run
+([#82](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/82)),
+and those clips are embedded 10 at a time instead of 3
+([#83](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/83)).
+A Generate Package cut fills V1 to its length floor when B-roll runs out, a
+failed rough cut leaves a Saga story note
+([#80](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/80)),
+and fresh builds of the Mimir MCP server start again
+([#40](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/40)).
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.3 and v1.1.4. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no). The
+  redeploy rebuilds the `mimir-mcp-server` image.
+- One new optional deploy setting, `RoughCutEmbedConcurrency` (1-30,
+  default 10). Nothing to do in Mimir or Saga.
+- `ROUGH_CUT_FAILURE_NOTE` is now read by the `<prefix>-story-context-handler`
+  Lambda, not the rough-cut agent. If you set it to `false` on the agent, set
+  it on that Lambda instead.
+
+### Known issues
+
+- Producers see a failed rough cut's Saga note only when the stack's Saga key
+  is org-scoped. With a tenant-scoped key the note is written with a bare
+  `NTE-` id and does not show on the story.
+
 ### Changed
 
 - A story's first rough cut embeds its clips faster. The
   `EnsureEmbeddings` Map runs 10 clips at once instead of 3 (new optional
-  deploy setting `RoughCutEmbedConcurrency`, 1-30, default 10; Terraform
-  variable `rough_cut_embed_concurrency`), and waits 35 s
+  deploy setting `RoughCutEmbedConcurrency`, 1-30, default 10), and waits 35 s
   before the first status poll instead of 30 s: Bedrock reports a Nova
   embedding job `Completed` 30-32 s after it starts, so the 30 s poll just
   missed it and every clip waited 60 s. Bedrock and Lambda throttling on the
@@ -57,9 +95,6 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ### Fixed
 
-- The Mimir MCP server image builds again: `mcp` is pinned below 2.0, which
-  removed `mcp.server.fastmcp`. A fresh image build exited at start-up and
-  AgentCore reported "The runtime process exited unexpectedly".
 - A story's first rough cut no longer fails `RoughCutNoVideo` or comes out
   short when its clips are embedded during that run. `GatherStoryContext`
   reads `hasEmbeddings` before `EnsureEmbeddings` runs, so the agent skipped
@@ -68,6 +103,7 @@ upgrade to that version; a version without it needs only a redeploy. The
   query that comes back short for clips embedded in the run is retried
   briefly, and a cut with no vector hits covers V1 from the story's own clips.
   `RoughCutNoVideo` remains for stories with no usable video.
+
 - A Generate Package cut no longer comes out short or with a gap in V1 when
   the story's B-roll runs out
   ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78)).
@@ -95,19 +131,12 @@ upgrade to that version; a version without it needs only a redeploy. The
   never changes the run's result. The `roughCutStatus` write is removed,
   since Saga drops that field.
   ([#77](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/77))
-
-### Security
-
-- The FFmpeg static build is pinned to 7.0.2 and checked against a SHA-256
-  before use, in `deploy.sh` (CDK), `scripts/build-artifacts.sh` (Terraform)
-  and the graphics-overlay image. Before, each build took whatever the
-  upstream "latest release" URL served, with no checksum on the CDK path.
-  `scripts/fetch-ffmpeg.sh` holds the pin; `FFMPEG_VERSION`, `FFMPEG_SHA256`,
-  `FFMPEG_URL` and `FFMPEG_TARBALL` override it. It tries the current-release
-  URL first and, on a 404 or a checksum mismatch (upstream has published a
-  newer build), falls back to upstream's `old-releases` copy of the same
-  version, so builds keep working after an upstream release. `FFMPEG_ARCH=arm64`
-  selects the arm64 build and its own pinned SHA-256.
+- Fresh builds of the `mimir-mcp-server` image start again. Its requirements
+  allowed mcp 2.x, which removed `mcp.server.fastmcp`, so the server exited
+  on import. It now requires `mcp>=1.30.0,<2`: capped below 2, with the floor
+  raised past the 1.x versions that have open advisories. Thanks
+  @vishalhabib99
+  ([#40](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/40)).
 
 ## [1.1.3] - 2026-12-09
 
@@ -642,7 +671,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.0...v1.1.1
