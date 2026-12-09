@@ -142,6 +142,9 @@ resource "aws_api_gateway_stage" "this" {
 
   tags = local.tags
 
+  # The account CloudWatch role must exist before a stage logs; the account
+  # resource is stream D's (observability.tf, count 0 when
+  # manage_account_settings = false, which depends_on accepts).
   depends_on = [aws_api_gateway_account.this]
 }
 
@@ -159,31 +162,6 @@ resource "aws_api_gateway_method_settings" "this" {
     logging_level      = each.value.ms.LoggingLevel
     data_trace_enabled = each.value.ms.DataTraceEnabled
   }
-}
-
-# Account-wide singleton. CDK emits one per API (same account setting twice);
-# here there is one, behind manage_account_settings.
-resource "aws_iam_role" "apigw_cloudwatch" {
-  count = var.manage_account_settings ? 1 : 0
-
-  name               = "${var.name_prefix}-apigw-cloudwatch"
-  assume_role_policy = data.aws_iam_policy_document.assume["apigateway.amazonaws.com"].json
-  tags               = local.tags
-}
-
-resource "aws_iam_role_policy_attachment" "apigw_cloudwatch" {
-  count = var.manage_account_settings ? 1 : 0
-
-  role       = aws_iam_role.apigw_cloudwatch[0].name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs"
-}
-
-resource "aws_api_gateway_account" "this" {
-  count = var.manage_account_settings ? 1 : 0
-
-  cloudwatch_role_arn = aws_iam_role.apigw_cloudwatch[0].arn
-
-  depends_on = [aws_iam_role_policy_attachment.apigw_cloudwatch]
 }
 
 # ---- Generated from the CDK synth of db5153b (see MAPPING.md) ----

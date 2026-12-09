@@ -1,13 +1,15 @@
-# TEMPORARY STUB (stream C). Delete at integration: stream D's
-# outputs_orch.tf defines the real locals below. It exists only so the core
-# files validate on their own.
-#
-# Keys: state machines = CDK StateMachineName minus "<prefix>-", or the
-# kebab-case construct id when CDK sets no name (saga-feeds-ingestion-state-machine).
-# CONTRACT-GAP: AgentCore runtime ARNs carry a generated suffix, so they cannot
-# be name-derived; D should expose the resource attribute (no cycle: runtimes do
-# not depend on core Lambdas). The memory id, memory execution role and MCP
-# gateway values below are also needed by ssm.tf and are not in the contract.
+# TEMPORARY STUB (stream C). DELETE AT INTEGRATION: stream D defines all of
+# this in outputs_orch.tf, agentcore.tf, observability.tf and variables_orch.tf
+# (tf/pipeline-orch 0636e8b). It exists only so the core files validate alone.
+
+variable "manage_account_settings" {
+  type    = bool
+  default = true
+}
+
+resource "aws_api_gateway_account" "this" {
+  count = var.manage_account_settings ? 1 : 0
+}
 
 locals {
   state_machine_arns = {
@@ -18,14 +20,11 @@ locals {
     ] : k => "arn:${local.partition}:states:${local.region}:${local.account_id}:stateMachine:${var.name_prefix}-${k}"
   }
 
-  agent_runtime_arns = {
-    for k in ["xml-processor-agent", "rough-cut-agent", "mimir-mcp-server"] :
-    k => "arn:${local.partition}:bedrock-agentcore:${local.region}:${local.account_id}:runtime/${replace(k, "-", "_")}-stub"
+  agentcore_ssm_parameter_names = {
+    for k in [
+      "agentcore/shared/memory-id",
+      "agentcore/xml_processor_agent/runtime-arn",
+      "fonn-custom-actions/agentcore/rough-cut-agent/runtime-arn",
+    ] : k => "${var.ssm_prefix}/${k}"
   }
-
-  agent_memory_id                 = "stub-memory-id"
-  agent_memory_execution_role_arn = "arn:${local.partition}:iam::${local.account_id}:role/${var.name_prefix}-agentcore-memory-execution"
-  mcp_gateway_client_id           = "stub-client-id"
-  mcp_gateway_domain              = "${var.name_prefix}-mcp-gateway-${local.account_id}"
-  mcp_gateway_url                 = "https://stub.gateway.bedrock-agentcore.${local.region}.amazonaws.com/mcp"
 }

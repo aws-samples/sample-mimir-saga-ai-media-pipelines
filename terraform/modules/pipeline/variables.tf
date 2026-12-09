@@ -125,12 +125,6 @@ variable "embeddings_filter_field_key" {
   default     = ""
 }
 
-variable "agent_codebuild_project_names" {
-  description = "CodeBuild project names per agent image key, written to the /agentcore/<agent>/codebuild-project-name parameters for parity with CDK. Informational only."
-  type        = map(string)
-  default     = {}
-}
-
 variable "lottie_templates_dir" {
   description = "Directory of Lottie templates uploaded to templates/ in the templates bucket. Defaults to the repo's graphics/templates."
   type        = string
@@ -181,7 +175,8 @@ variable "generated_secrets_version" {
   default     = 1
 }
 
-# ---------------------------------------------------------------- lifecycle / account
+# ---------------------------------------------------------------- lifecycle
+# manage_account_settings is declared by stream D (variables_orch.tf).
 
 variable "force_destroy" {
   description = "Allow destroying buckets that still hold objects. Buckets CDK auto-empties (staging, media analysis) are always force-destroyed."
@@ -189,8 +184,35 @@ variable "force_destroy" {
   default     = false
 }
 
-variable "manage_account_settings" {
-  description = "Manage account-wide singletons (API Gateway CloudWatch role; stream D also gates Bedrock/X-Ray logging on it). Set false when another stack owns them."
+# ---------------------------------------------------------------- shared with stream D
+# Declared here (not in variables_orch.tf) under the names D's files use.
+
+variable "log_retention_days" {
+  description = "Retention of the log groups the module creates (CDK: 30 days; the Saga feeds webhook processor keeps 731)."
+  type        = number
+  default     = 30
+}
+
+variable "enable_embeddings_webhook" {
+  description = "Register the Mimir embeddings webhook (CDK enableEmbeddingsWebhook)."
   type        = bool
   default     = true
+}
+
+variable "enable_transcribe_fallback" {
+  description = "Transcribe items that have no Mimir transcript before summarizing or chapterizing (CDK enableTranscribeFallback)."
+  type        = bool
+  default     = true
+}
+
+variable "polly_engine" {
+  description = "Amazon Polly engine for AI voice-over (CDK pollyEngine)."
+  type        = string
+  default     = "generative"
+}
+
+variable "polly_voice_id" {
+  description = "Amazon Polly voice for AI voice-over (CDK pollyVoiceId)."
+  type        = string
+  default     = "Stephen"
 }

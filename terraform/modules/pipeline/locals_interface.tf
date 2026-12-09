@@ -29,11 +29,27 @@ locals {
 
   api_urls = { for k, s in aws_api_gateway_stage.this : k => s.invoke_url }
 
-  # Not in the contract list; stream D needs them for state machine logging.
+  # API Gateway access log groups (state machine log groups are stream D's).
   log_group_arns  = { for k, g in aws_cloudwatch_log_group.this : k => g.arn }
   log_group_names = { for k, g in aws_cloudwatch_log_group.this : k => g.name }
 
   layer_arns = { for k, l in aws_lambda_layer_version.this : k => l.arn }
 
   service_role_arns = { for k, r in aws_iam_role.service : k => r.arn }
+
+  # Container images by image key, from the artifacts manifest. Digest-pinned
+  # when the manifest has a digest, else tag-pinned.
+  image_repository_urls = { for k, i in local.manifest.images : k => i.repository_url }
+  image_uris = {
+    for k, i in local.manifest.images : k => (
+      try(i.digest, null) != null ? "${i.repository_url}@${i.digest}" : "${i.repository_url}:${i.tag}"
+    )
+  }
+
+  # For depends_on in registration.tf: the Mimir key and webhook token must be
+  # written before the registration Lambda runs.
+  secret_version_ids = concat(
+    aws_secretsmanager_secret_version.mimir_api_key[*].id,
+    [aws_secretsmanager_secret_version.mimir_webhook_token.id],
+  )
 }

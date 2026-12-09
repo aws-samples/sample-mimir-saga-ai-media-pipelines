@@ -4,10 +4,9 @@
 # Code comes from the artifacts manifest: lambdas.<key> for zips,
 # images.<key> for container images.
 #
-# CONTRACT-GAP: stream B moves the hard-coded SSM paths the Lambdas read
-# (/agentcore/..., /fonn-custom-actions/...) under an env var. Its name is not
-# in the contract yet; add it to every Lambda's environment at integration
-# (value var.ssm_prefix).
+# The agent-invoking Lambdas read AgentCore SSM parameter names from env vars
+# (stream B, tf/shared-sources 7d16bd4); the names come from stream D's
+# local.agentcore_ssm_parameter_names.
 
 resource "aws_lambda_function" "this" {
   for_each = local.lambda_definitions
@@ -28,11 +27,7 @@ resource "aws_lambda_function" "this" {
   s3_key           = try(each.value.package_type, "Zip") == "Zip" ? local.manifest.lambdas[each.key].s3_key : null
   source_code_hash = try(each.value.package_type, "Zip") == "Zip" ? local.manifest.lambdas[each.key].sha256_b64 : null
 
-  image_uri = try(each.value.package_type, "Zip") == "Image" ? (
-    try(local.manifest.images[each.value.image_key].digest, null) != null
-    ? "${local.manifest.images[each.value.image_key].repository_url}@${local.manifest.images[each.value.image_key].digest}"
-    : "${local.manifest.images[each.value.image_key].repository_url}:${local.manifest.images[each.value.image_key].tag}"
-  ) : null
+  image_uri = try(each.value.package_type, "Zip") == "Image" ? local.image_uris[each.value.image_key] : null
 
   ephemeral_storage {
     size = each.value.ephemeral_storage
@@ -63,10 +58,25 @@ locals {
     }
   ) : {}
 
+  agent_parameter_env = {
+    xml = {
+      XML_PROCESSOR_RUNTIME_ARN_PARAMETER = local.agentcore_ssm_parameter_names["agentcore/xml_processor_agent/runtime-arn"]
+      SHARED_MEMORY_ID_PARAMETER          = local.agentcore_ssm_parameter_names["agentcore/shared/memory-id"]
+    }
+    rough_cut = {
+      ROUGH_CUT_RUNTIME_ARN_PARAMETER = local.agentcore_ssm_parameter_names["fonn-custom-actions/agentcore/rough-cut-agent/runtime-arn"]
+    }
+  }
+
+  lambda_extra_environment = {
+    "embedding-trigger-handler"  = local.embedding_trigger_filter_env
+    "get-agentcore-parameters"   = local.agent_parameter_env.xml
+    "invoke-xml-processor-agent" = local.agent_parameter_env.xml
+    "invoke-rough-cut-agent"     = local.agent_parameter_env.rough_cut
+  }
+
   lambda_environment = {
-    for k, d in local.lambda_definitions : k => (
-      k == "embedding-trigger-handler" ? merge(d.environment, local.embedding_trigger_filter_env) : d.environment
-    )
+    for k, d in local.lambda_definitions : k => merge(d.environment, lookup(local.lambda_extra_environment, k, {}))
   }
 }
 
