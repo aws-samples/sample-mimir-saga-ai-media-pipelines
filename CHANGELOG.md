@@ -14,6 +14,45 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.2.0] - TBD
+
+A minor release that adds Terraform as a second, optional way to deploy the
+sample, next to the CDK app and built from the same sources
+([#81](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/81)).
+A new `EnableSagaFeeds` setting deploys without the Saga wire feeds. Saga
+feed ingestion completes again
+([#85](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/85)),
+and every function that calls Mimir now uses the host `MimirInstance` sets
+([#86](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/86)).
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.4 and v1.2.0. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no).
+- New deploy setting `EnableSagaFeeds`, default `true`. Nothing to do: with
+  the default the deployment keeps the Saga wire feeds as before. Setting it
+  to `false` on an existing deployment does not delete `SagaFeedsStack`
+  (delete it in CloudFormation) and keeps the feed-items table.
+- `MimirInstance` must now be lowercase letters, digits and hyphens (it is
+  trimmed and lowercased; blank means `us`). Any other value fails the
+  deploy at synth. A `us` deployment calls the same Mimir host as before.
+- Terraform is new and optional. CDK stays the primary path, and nothing
+  changes for a CDK deployment. To try it, see
+  [terraform/README.md](terraform/README.md).
+
+### Known issues
+
+- The Terraform modules were deployed live once, in a test account next to
+  the CDK stack, before the feeds switch, the existing-secret inputs and the
+  `mimir_instance` change. Those later changes are covered by
+  `terraform test` and the CDK/Terraform drift check, not by a live deploy.
+  No production Terraform deployment has been made yet.
+- The Terraform module has no override for a Mimir host that is not
+  `<instance>.mjoll.no` (CDK reads an exported `MIMIR_API_BASE`).
+- Producers see a failed rough cut's Saga note only when the stack's Saga key
+  is org-scoped (unchanged from v1.1.4).
+
 ### Added
 
 - Terraform modules (`terraform/modules/artifacts`, `terraform/modules/pipeline`),
@@ -705,7 +744,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.4...v1.2.0
 [1.1.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.1...v1.1.2
