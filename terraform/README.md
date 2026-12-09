@@ -64,7 +64,7 @@ descriptions and validation):
 | `manage_secret_values`, `mimir_api_key`, `saga_api_key`, `saga_api_url`, `secret_values_version` | API keys (write-only, see below) |
 | `manage_account_settings` | account-wide singletons (see below) |
 | `register_mimir_integrations`, `mimir_action_suffix` | Mimir custom actions and webhooks |
-| `enable_mcp_gateway`, `alarm_sns_topic_arn`, `force_destroy` | MCP gateway, optional failed-execution alarms, teardown |
+| `enable_mcp_gateway`, `mcp_gateway_target_name`, `alarm_sns_topic_arn`, `force_destroy` | MCP gateway (the target name prefixes every tool name; the default matches CDK), optional failed-execution alarms, teardown |
 | `summary_field_name`, `graphics_template_prefix`, `embeddings_filter_*`, `visibility_group_map` | the same options as the CDK context keys |
 
 Outputs include `api_urls`, `lambda_function_names`, `lambda_function_arns`,

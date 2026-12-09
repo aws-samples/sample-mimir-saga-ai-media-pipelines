@@ -20,7 +20,8 @@
 // IAM actions per role, SSM parameter names, Step Functions definitions (normalized),
 // S3 buckets, S3 Vectors buckets/indexes, DynamoDB tables, secrets, API Gateway
 // methods (APIs keyed by kebab-case Name) and AgentCore runtimes ("-" and "_"
-// are equivalent: AgentCore names allow only "_"). CDK plumbing Lambdas
+// are equivalent: AgentCore names allow only "_"), and the MCP gateway target
+// name (verbatim, not prefix-matched: it prefixes every MCP tool name). CDK plumbing Lambdas
 // (custom-resource providers, no FunctionName) are not compared, and neither are
 // resource types outside these categories (alarms, log deliveries, Cognito).
 //
@@ -356,6 +357,13 @@ function extractCdk(templates, opts = {}) {
         };
         break;
       }
+      case 'AWS::BedrockAgentCore::GatewayTarget': {
+        // The target name prefixes every MCP tool name ("<target>___<tool>"),
+        // so it is compared verbatim, not prefix-normalized. Each deployment
+        // has one gateway with one target.
+        model.mcp_gateway['mcp-server'] = { target_name: resolve(p.Name) };
+        break;
+      }
       default:
     }
   }
@@ -573,6 +581,9 @@ function extractTf(doc, opts = {}) {
       ]),
     };
   }
+  for (const i of byType('aws_bedrockagentcore_gateway_target')) {
+    model.mcp_gateway['mcp-server'] = { target_name: typeof i.v.name === 'string' ? i.v.name : UNKNOWN };
+  }
 
   // API Gateway: needs known ids (state) to rebuild paths; a plan falls back to
   // methods with unknown placement, compared as one multiset per API key "?".
@@ -602,7 +613,7 @@ function extractTf(doc, opts = {}) {
 // ---------------------------------------------------------------- compare
 
 function emptyModel() {
-  return { lambda: {}, iam: {}, ssm: {}, sfn: {}, s3: {}, s3vectors: {}, dynamodb: {}, secret: {}, api: {}, agentcore: {} };
+  return { lambda: {}, iam: {}, ssm: {}, sfn: {}, s3: {}, s3vectors: {}, dynamodb: {}, secret: {}, api: {}, agentcore: {}, mcp_gateway: {} };
 }
 
 function loadAllowlist(file) {

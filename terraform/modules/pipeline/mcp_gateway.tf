@@ -136,7 +136,7 @@ resource "aws_bedrockagentcore_gateway" "mcp" {
 resource "aws_bedrockagentcore_gateway_target" "mcp_server" {
   count = local.mcp_gateway_count
 
-  name               = "${var.name_prefix}-mcp-server"
+  name               = var.mcp_gateway_target_name
   description        = "Mimir and Saga MCP Server on AgentCore Runtime"
   gateway_identifier = aws_bedrockagentcore_gateway.mcp[0].gateway_id
 

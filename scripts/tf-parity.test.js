@@ -50,6 +50,11 @@ function cdkTemplates() {
         Runtime1: { Type: 'AWS::BedrockAgentCore::Runtime', Properties: { AgentRuntimeName: 'rough_cut_agent', ProtocolConfiguration: 'HTTP', NetworkConfiguration: { NetworkMode: 'PUBLIC' }, EnvironmentVariables: { AGENTCORE_MEMORY_ARN: 'x' } } },
       },
     },
+    'MSAI-McpGatewayStack': {
+      Resources: {
+        McpGatewayTarget: { Type: 'AWS::BedrockAgentCore::GatewayTarget', Properties: { GatewayIdentifier: 'gw', Name: 'MimirSagaMcpServer' } },
+      },
+    },
   };
 }
 
@@ -79,6 +84,7 @@ function tfPlan(over = {}) {
       rc('aws_api_gateway_rest_api', 'actions', { name: 'msaitf-mimir-custom-actions-api' }, { id: true }),
       rc('aws_api_gateway_method', 'post', { http_method: 'POST' }, { rest_api_id: true, resource_id: true }),
       rc('aws_bedrockagentcore_agent_runtime', 'this', { agent_runtime_name: 'msaitf_rough_cut_agent', protocol_configuration: [{ server_protocol: 'HTTP' }], network_configuration: [{ network_mode: 'PUBLIC' }], environment_variables: { AGENTCORE_MEMORY_ARN: 'y' } }, {}, 'rough-cut-agent'),
+      rc('aws_bedrockagentcore_gateway_target', 'mcp_server', { name: over.targetName || 'MimirSagaMcpServer' }, {}, 0),
       ...(over.extra || []),
     ],
   };
@@ -120,6 +126,13 @@ test('matching plan: no mismatches; plan-only unknowns are reported, not failed'
   // API methods cannot be placed in a plan: reported as unknown.
   assert.deepEqual(r.rows.filter((x) => x.status === 'unknown').map((x) => x.id), ['api:?', 'api:mimir-custom-actions-api']);
   assert.match(formatTable(r), /0 mismatch\(es\), 0 allowed, 2 unknown at plan/);
+});
+
+test('MCP gateway target name is compared verbatim, so tool names match CDK', () => {
+  assert.deepEqual(extractCdk(cdkTemplates()).model.mcp_gateway, { 'mcp-server': { target_name: 'MimirSagaMcpServer' } });
+  assert.deepEqual(mismatches(run(tfPlan())), []);
+  // The prefixed name Terraform used before gives different tool names.
+  assert.deepEqual(mismatches(run(tfPlan({ targetName: 'msaitf-mcp-server' }))), ['mcp_gateway:mcp-server:target_name']);
 });
 
 test('differences are reported per field and fail the run', () => {

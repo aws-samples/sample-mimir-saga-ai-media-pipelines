@@ -37,6 +37,17 @@ variable "enable_mcp_gateway" {
   default     = true
 }
 
+variable "mcp_gateway_target_name" {
+  description = "Name of the MCP gateway target. MCP clients see every tool as \"<target name>___<tool>\", so the default matches the CDK deployment's tool names. Target names only need to be unique within one gateway, and each deployment has its own gateway."
+  type        = string
+  default     = "MimirSagaMcpServer"
+
+  validation {
+    condition     = can(regex("^([0-9a-zA-Z][-]?){1,100}$", var.mcp_gateway_target_name))
+    error_message = "mcp_gateway_target_name must be 1-100 letters or digits, optionally separated by single hyphens."
+  }
+}
+
 variable "cognito_domain_prefix" {
   description = "Cognito hosted domain prefix for the MCP gateway token endpoint. Null uses \"<name_prefix>-mcp-gateway-<account id>\". Must be globally unique within the region."
   type        = string

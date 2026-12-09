@@ -156,6 +156,10 @@ run "orchestration_defaults" {
     condition     = strcontains(aws_bedrockagentcore_gateway_target.mcp_server[0].target_configuration[0].mcp[0].mcp_server[0].endpoint, "arn%3Aaws%3Abedrock-agentcore%3Aus-east-1%3A123456789012%3Aruntime%2Fmsai_x-abc/invocations")
     error_message = "endpoint encoding"
   }
+  assert {
+    condition     = aws_bedrockagentcore_gateway_target.mcp_server[0].name == "MimirSagaMcpServer"
+    error_message = "gateway target name must match CDK, so MCP tool names are identical"
+  }
 }
 
 run "orchestration_variants_and_flags_off" {
