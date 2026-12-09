@@ -114,6 +114,19 @@ def test_raise_after_success_sends_no_second_callback(sfn):
     sfn.send_task_success.assert_called_once()
 
 
+def test_object_argument_is_sent_as_is(sfn):
+    # Nova Pro passes the feed as an object; a JSON-in-a-string argument made it fail ModelErrorException.
+    replies = []
+    def as_object(tools, prompt):
+        replies.append(tools["send_stepfunctions_callback"](["not", "an", "object"]))
+        return tools["send_stepfunctions_callback"](result_data=dict(MAPPED))
+    FakeAgent.behaviour = as_object
+    xpa.invoke(dict(PAYLOAD))
+    assert "must be a JSON object" in replies[0]
+    sfn.send_task_success.assert_called_once()
+    assert json.loads(sfn.send_task_success.call_args.kwargs["output"])["mappedFeedData"] == MAPPED
+
+
 def test_invalid_json_lets_model_retry(sfn):
     replies = []
     def bad_then_good(tools, prompt):

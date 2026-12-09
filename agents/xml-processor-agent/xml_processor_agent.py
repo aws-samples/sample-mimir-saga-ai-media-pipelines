@@ -194,13 +194,18 @@ class StepFunctionsCallback:
 def make_callback_tool(callback):
     """Build the send_stepfunctions_callback tool bound to one invocation's callback."""
 
+    # result_data is an object, not a JSON string: Nova Pro often breaks a JSON
+    # document (with HTML in it) escaped inside a string argument, which fails
+    # the Converse call with ModelErrorException. A string is still accepted.
     @tool
-    def send_stepfunctions_callback(result_data: str) -> str:
-        """Send the mapped Saga feed JSON to Step Functions. Call this once, with the complete JSON object as result_data."""
-        try:
-            parsed_result = json.loads(result_data)
-        except (TypeError, json.JSONDecodeError) as e:
-            return f"result_data is not valid JSON ({e}); fix it and call this tool again"
+    def send_stepfunctions_callback(result_data: dict) -> str:
+        """Send the mapped Saga feed to Step Functions. Call this once, with the complete mapped feed object as result_data."""
+        parsed_result = result_data
+        if isinstance(result_data, str):
+            try:
+                parsed_result = json.loads(result_data)
+            except json.JSONDecodeError as e:
+                return f"result_data is not valid JSON ({e}); fix it and call this tool again"
         if not isinstance(parsed_result, dict):
             return "result_data must be a JSON object; fix it and call this tool again"
         if callback.sent:
@@ -223,7 +228,7 @@ IMPORTANT: Use "{provider}" as the provider name (extracted from S3 bucket prefi
 
 Return only the mapped JSON in the exact Saga feeds format."""
     if with_callback:
-        message += " Then send it with the send_stepfunctions_callback tool, passing the JSON as result_data."
+        message += " Then send it with the send_stepfunctions_callback tool, passing the mapped feed object as result_data."
     return message
 
 
