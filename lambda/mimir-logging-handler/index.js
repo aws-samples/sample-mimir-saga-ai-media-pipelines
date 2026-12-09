@@ -247,16 +247,9 @@ exports.handler = async (event) => {
     };
     
   } catch (error) {
+    // Throw, so the state machine's catch marks this item failed instead of the
+    // run ending SUCCEEDED with no chapters in Mimir.
     console.error('Error in mimir logging handler:', error);
-    
-    // Return error but don't fail the workflow
-    return {
-      itemId: event.itemId || 'unknown',
-      chaptersCreated: 0,
-      status: 'error',
-      error: true,
-      errorMessage: error.message,
-      timestamp: new Date().toISOString()
-    };
+    throw error;
   }
 };

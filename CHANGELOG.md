@@ -14,6 +14,39 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Fixed
+
+- Summarize, Chapterize, Vertical Reframe and Reframe + Graphics runs now end
+  FAILED when an item (or, for Reframe + Graphics, an aspect ratio) fails.
+  They used to end SUCCEEDED with the item missing. The other items still
+  finish: a failed item ends as `{status: "failed", itemId, error, cause}`
+  (plus `aspectRatio` for Reframe + Graphics), and after the Map a Fail
+  state (`Summarize.ItemsFailed`, `Chapterize.ItemsFailed`,
+  `VerticalReframe.ItemsFailed`, `ReframeGraphics.AspectRatiosFailed`)
+  names each failed item and the first error. A run with no failed item
+  ends SUCCEEDED with the same output as before. Every Task inside the Map
+  now catches its errors, so one item's error no longer stops the others
+  mid-render
+  ([#89](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/89)).
+- Summarize no longer writes an error text into an item's description. On
+  an error, or an empty model reply (`SummaryEmpty`), the summarizer handler
+  throws and nothing is written to Mimir. Only video items are summarized;
+  audio and text items are skipped instead of getting "not yet supported" as
+  their description
+  ([#89](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/89)).
+- Chapterize fails the item when no chapters come back
+  (`ChapterizeNoChapters`) or Mimir rejects them, instead of reporting
+  success with no chapters on the item
+  ([#89](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/89)).
+- A failed upload to Mimir fails the Vertical Reframe item, the Reframe +
+  Graphics aspect ratio and the Reframe Custom run (`ReframeCustom.UploadFailed`);
+  the vertical reframe handler used to return `{status: "error"}`, which
+  nothing read. A failed relation, add-to-story or metadata write, or a
+  failed read of the original item, leaves the new item in place and is
+  listed in that result's `warnings`. A MediaConvert job that ends CANCELED
+  now fails the item instead of being polled until the run times out
+  ([#89](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/89)).
+
 ## [1.2.0] - 2026-12-09
 
 A minor release that adds Terraform as a second, optional way to deploy the

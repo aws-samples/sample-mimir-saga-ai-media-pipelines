@@ -14,7 +14,6 @@
     },
     "ProcessItemsChapterize": {
       "Type": "Map",
-      "End": true,
       "ItemsPath": "$.items",
       "ItemSelector": {
         "item.$": "$$.Map.Item.Value"
@@ -69,7 +68,16 @@
                 "itemType.$": "$.item.itemType",
                 "metadata.$": "$.item.metadata"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ChapterizeFailed"
+              }
+            ]
           },
           "ChapterizeContent": {
             "Next": "UpdateMimirWithChapters",
@@ -91,6 +99,7 @@
                 "ErrorEquals": [
                   "States.ALL"
                 ],
+                "ResultPath": "$.error",
                 "Next": "ChapterizeFailed"
               }
             ],
@@ -127,19 +136,53 @@
                 "itemId.$": "$.chapterizeResult.Payload.id",
                 "chapters.$": "$.chapterizeResult.Payload.chapters"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ChapterizeFailed"
+              }
+            ]
           },
           "ChapterizeFailed": {
             "Type": "Pass",
-            "Result": {
+            "QueryLanguage": "JSONata",
+            "Output": {
               "status": "failed",
-              "reason": "Chapterization failed"
+              "reason": "Chapterization failed",
+              "itemId": "{% $states.input.id ? $states.input.id : ($states.input.itemId ? $states.input.itemId : 'unknown') %}",
+              "error": "{% $states.input.error.Error ? $states.input.error.Error : 'Chapterize.Failed' %}",
+              "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : 'no cause' %}"
             },
             "End": true
           }
         }
       },
-      "MaxConcurrency": 3
+      "MaxConcurrency": 3,
+      "Next": "CheckChapterizeItemsResults"
+    },
+    "CheckChapterizeItemsResults": {
+      "Type": "Choice",
+      "QueryLanguage": "JSONata",
+      "Choices": [
+        {
+          "Condition": "{% $count($states.input[status = 'failed']) > 0 %}",
+          "Next": "ChapterizeItemsFailed"
+        }
+      ],
+      "Default": "ChapterizeItemsSucceeded"
+    },
+    "ChapterizeItemsFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "Chapterize.ItemsFailed",
+      "Cause": "{% ($f := $states.input[status = 'failed']; $string($count($f)) & ' of ' & $string($count($states.input)) & ' items failed: ' & $join($f.($string(itemId) & ' (' & $string(error) & ')'), ', ') & '. First error: ' & $substring($string($f[0].cause), 0, 1000)) %}"
+    },
+    "ChapterizeItemsSucceeded": {
+      "Type": "Succeed"
     }
   },
   "TimeoutSeconds": 900

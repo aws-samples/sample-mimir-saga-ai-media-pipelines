@@ -496,14 +496,19 @@ exports.handler = async (event) => {
       // Fetch the original item up front to get its authoritative metadata title.
       // We prefer the Mimir metadata title over any filename-derived value so the
       // reframed clip is named "<original title> - <aspect ratio>".
+      // Steps after the upload that do not lose the new item are warnings, not
+      // failures: they are returned in `warnings` (only when there are any).
+      const warnings = [];
       let originalItem = null;
       try {
         const origResp = await fetch(`${mimirBaseUrl}/api/v1/items/${itemId}`, {
           headers: { 'Accept': 'application/json', 'x-mimir-cognito-id-token': `Bearer ${apiKey}` }
         });
         if (origResp.ok) originalItem = await origResp.json();
+        else warnings.push(`original item fetch failed: ${origResp.status} ${origResp.statusText}`);
       } catch (e) {
         console.warn(`Could not fetch original item title (non-fatal): ${e.message}`);
+        warnings.push(`original item fetch failed: ${e.message}`);
       }
       const originalTitle =
         originalItem?.metadata?.formData?.default_title ||
@@ -583,6 +588,7 @@ exports.handler = async (event) => {
         console.log(`Created relation: ${newItem.id} → ${itemId}`);
       } else {
         console.warn(`Failed to create relation: ${relationResponse.status} ${await relationResponse.text()}`);
+        warnings.push(`relation to ${itemId} failed: ${relationResponse.status}`);
       }
 
       // Step 6: Add to the same story folder as the original (if storyId provided)
@@ -600,6 +606,7 @@ exports.handler = async (event) => {
           console.log(`Added ${newItem.id} to story ${storyId}`);
         } else {
           console.warn(`Failed to add to story: ${storyResponse.status} ${await storyResponse.text()}`);
+          warnings.push(`add to story ${storyId} failed: ${storyResponse.status}`);
         }
       }
 
@@ -634,7 +641,7 @@ exports.handler = async (event) => {
           copiedFormData.default_title = reframedTitle;
         }
         copiedFormData[CONTENT_TYPE_FIELD_ID] = CONTENT_TYPE_SOCIAL_POST;
-        await fetch(`${mimirBaseUrl}/api/v1/itemMetadata/${newItem.id}`, {
+        const metaResponse = await fetch(`${mimirBaseUrl}/api/v1/itemMetadata/${newItem.id}`, {
           method: 'PATCH',
           headers: {
             'Accept': 'application/json',
@@ -643,9 +650,13 @@ exports.handler = async (event) => {
           },
           body: JSON.stringify({ metadataDelta: { formId, formData: copiedFormData } })
         });
+        if (!metaResponse.ok) {
+          throw new Error(`${metaResponse.status} ${metaResponse.statusText}`);
+        }
         console.log(`Wrote metadata to new item (content_type=${CONTENT_TYPE_SOCIAL_POST})`);
       } catch (metaErr) {
         console.warn(`Failed to write metadata (non-fatal): ${metaErr.message}`);
+        warnings.push(`metadata write failed: ${metaErr.message}`);
       }
 
       return {
@@ -653,18 +664,17 @@ exports.handler = async (event) => {
         newItemId: newItem.id,
         outputUri,
         status: 'complete',
+        ...(warnings.length ? { warnings } : {}),
         timestamp: new Date().toISOString()
       };
     }
 
+    throw new Error(`Unknown action: ${action}`);
+
   } catch (error) {
+    // Throw, so the state machine's catch marks this item or aspect ratio
+    // failed. A returned {status: 'error'} looked like a finished item.
     console.error('Error in vertical reframe handler:', error);
-    return {
-      id: event.itemDetails?.id || event.itemId || 'unknown',
-      status: 'error',
-      error: true,
-      errorMessage: error.message,
-      timestamp: new Date().toISOString()
-    };
+    throw error;
   }
 };

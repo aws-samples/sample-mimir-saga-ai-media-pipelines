@@ -61,14 +61,18 @@ jobs:
         # and webhook-authorizer resolve their SDK from the root node_modules, so
         # they run in cdk-synth, as does scripts/ (see there).
         dir:
+          - lambda/chapterize-handler
           - lambda/classify-category-handler
           - lambda/embedding-trigger-handler
           - lambda/invoke-rough-cut-agent
           - lambda/mimir-details-handler
           - lambda/mimir-handler
+          - lambda/mimir-logging-handler
           - lambda/saga-action-handler
           - lambda/story-context-handler
+          - lambda/summarizer-handler
           - lambda/transcribe-handler
+          - lambda/vertical-reframe-handler
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
