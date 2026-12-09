@@ -2,10 +2,11 @@ from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from strands import Agent
 from strands.models import BedrockModel
 from prompts import SCRIPT_ANALYSIS_PROMPT, SOURCE_MATERIAL_PROMPT, TIMELINE_ASSEMBLY_PROMPT
-from profiles import get_profile, DEFAULT_ROUGH_CUT_TYPE, ROUGH_CUT_PROFILES, SHORT_FORM_LENGTH_TOLERANCE, PACKAGE_LENGTH_TOLERANCE, failure_note_enabled
+from profiles import get_profile, DEFAULT_ROUGH_CUT_TYPE, ROUGH_CUT_PROFILES, SHORT_FORM_LENGTH_TOLERANCE, PACKAGE_LENGTH_TOLERANCE
 from tools import get_transcript, get_generated_transcript, query_embeddings, get_mimir_item_details, create_timeline, update_story_status, get_word_timing, generate_voiceover, upload_voiceover_to_mimir, create_or_update_linear_instance, _build_linear_instance_slate, sanitize_for_tts, synthesize_speech_mp3
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -34,8 +35,6 @@ stepfunctions = boto3.client('stepfunctions')
 # Task tokens that already got a SendTaskSuccess/SendTaskFailure, so invoke()'s
 # outer handler only reports errors that no stage reported.
 _callback_sent: set = set()
-# Task token -> the error name sent with SendTaskFailure, for the failure note.
-_failure_errors: dict = {}
 
 
 def send_task_success(task_token: str, timeline_item_id: str, summary: dict):
@@ -58,7 +57,6 @@ def send_task_success(task_token: str, timeline_item_id: str, summary: dict):
 
 def send_task_failure(task_token: str, error: str, cause: str):
     """Send failure callback to Step Functions with error details."""
-    _failure_errors[task_token] = error
     try:
         stepfunctions.send_task_failure(
             taskToken=task_token,
@@ -88,45 +86,6 @@ class RoughCutNoVideo(RoughCutQualityError):
 class RoughCutNoSoundbite(RoughCutQualityError):
     """A VOSOT has no soundbite on V1 and Source Material found none to place."""
     error_name = "RoughCutNoSoundbite"
-
-
-# Producer-facing reason per failure error. Fixed text only: never the
-# exception message, which can carry item ids, URLs or model output.
-_FAILURE_REASONS = {
-    "RoughCutNoVideo": "the story has no usable video",
-    "RoughCutNoSoundbite": "no soundbite was found in the story's video",
-    "ScriptAnalysisError": "the script could not be analysed",
-    "SourceMaterialError": "the script could not be matched to the story's media",
-    "TimelineAssemblyError": "the timeline could not be built",
-}
-_FAILURE_NOTE_FALLBACK = ("RoughCutAgentError", "an internal error stopped the run")
-
-
-def _failure_note(error_name: str, label: str = "") -> str:
-    """Short story-status text for a failed run, e.g. ``Rough cut failed
-    (Generate VOSOT): no soundbite was found in the story's video
-    [RoughCutNoSoundbite]``. Unknown errors get the generic reason."""
-    if error_name not in _FAILURE_REASONS:
-        error_name, reason = _FAILURE_NOTE_FALLBACK
-    else:
-        reason = _FAILURE_REASONS[error_name]
-    return f"Rough cut failed{f' ({label})' if label else ''}: {reason} [{error_name}]"
-
-
-def _post_story_note(story_id: str, note: str) -> None:
-    """Best effort: write *note* to the story through the same story-status
-    PATCH the success path uses. Off with ROUGH_CUT_FAILURE_NOTE=false. Logs
-    only the error type and HTTP status on failure (the request URL comes
-    from a secret)."""
-    if not story_id or not failure_note_enabled():
-        return
-    try:
-        update_story_status(story_id=story_id, status_note=note)
-        logger.info(f"Story status note written for {story_id}")
-    except Exception as e:
-        status = getattr(getattr(e, "response", None), "status_code", None)
-        logger.warning(f"Could not write the story status note: {type(e).__name__}"
-                       + (f" (HTTP {status})" if status else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -1820,9 +1779,20 @@ def _fill_spans(spans: list, candidate_pool: list, used_segments: set,
 
     When ``broll_cover`` is True the clips are flagged so the payload builder
     emits their audio at reduced gain (nat sound under voice-over).
+
+    When every unused segment is spent, the span is not left with a gap (#78):
+    the filler first takes the unused rest of a segment it already cut from
+    (new in/out points in the same source window), then repeats windows,
+    least-used first. Only an empty pool leaves a gap. Cuts the unused pool can
+    fill come out as before.
     """
     TARGET_CLIP_MS = target_clip_ms
     filled = []
+    # Source ms already cut from each segment, and how often each was used,
+    # so a spent pool reuses the rest of a window before repeating one.
+    consumed = {}
+    uses = {}
+    reused = []
     # Track the last placed source so two shots from the SAME source clip are
     # not placed back-to-back (reads as a jump cut) and coverage stays varied.
     last_item = prev_item_id
@@ -1831,27 +1801,50 @@ def _fill_spans(spans: list, candidate_pool: list, used_segments: set,
         while position < span_end:
             remaining = span_end - position
 
+            def window_ms(c):
+                return int((c["endTimeSeconds"] - c["startTimeSeconds"]) * 1000)
+
             def unused(avoid):
                 for c in candidate_pool:
                     if (c["itemId"], c["segmentIndex"]) in used_segments:
                         continue
                     if avoid is not None and c["itemId"] == avoid:
                         continue
-                    yield c, int((c["endTimeSeconds"] - c["startTimeSeconds"]) * 1000)
+                    yield c, window_ms(c)
 
-            def choose(avoid):
+            def rest_of_used(avoid):
+                # Tier 2: the part of a used segment after its last cut.
+                for c in candidate_pool:
+                    key = (c["itemId"], c["segmentIndex"])
+                    done = consumed.get(key)
+                    if done is None or (avoid is not None and c["itemId"] == avoid):
+                        continue
+                    end_ms = int(c["endTimeSeconds"] * 1000)
+                    if end_ms - done > 0:
+                        yield dict(c, startTimeSeconds=done / 1000.0), end_ms - done
+
+            def repeats(avoid):
+                # Tier 3: whole windows again, least-used first (stable order).
+                order = sorted(candidate_pool, key=lambda c: uses.get(
+                    (c["itemId"], c["segmentIndex"]), 0))
+                for c in order:
+                    if avoid is not None and c["itemId"] == avoid:
+                        continue
+                    yield c, window_ms(c)
+
+            def choose(avoid, candidates=unused):
                 # Closing move: one clip finishes the span exactly (no tail),
                 # unless the remainder would exceed the max shot ceiling.
                 if remaining <= TARGET_CLIP_MS + min_clip_ms and (
                     max_clip_ms is None or remaining <= max_clip_ms
                 ):
-                    for c, cand_dur in unused(avoid):
+                    for c, cand_dur in candidates(avoid):
                         if cand_dur >= remaining:
                             return c, remaining
                 # Normal pick: longest-viable candidate at target length, then
                 # guard the span tail so we never leave a sub-minimum sliver
                 # (1-second flash clips) — nor exceed the max ceiling.
-                for c, cand_dur in unused(avoid):
+                for c, cand_dur in candidates(avoid):
                     if cand_dur >= min(min_clip_ms, remaining):
                         source_dur = cand_dur
                         cd = min(TARGET_CLIP_MS, remaining, source_dur)
@@ -1880,16 +1873,36 @@ def _fill_spans(spans: list, candidate_pool: list, used_segments: set,
             best, clip_dur = choose(last_item)
             if best is None:
                 best, clip_dur = choose(None)
+            if best is None:
+                # Unused pool spent (#78): rest of a used window, then repeats.
+                for tier in (rest_of_used, repeats):
+                    best, clip_dur = choose(last_item, tier)
+                    if best is None:
+                        best, clip_dur = choose(None, tier)
+                    if best is not None:
+                        if not reused:
+                            logger.info(f"B-roll pool spent at {position}ms; reusing "
+                                        f"source windows ({tier.__name__} first)")
+                        reused.append(tier.__name__)
+                        break
+            if best is None:
+                # Last resort: any window with footage, even under the minimum
+                # shot length, so V1 stays gapless.
+                best = next((c for c, d in repeats(None) if d > 0), None)
+                clip_dur = window_ms(best) if best else 0
             if not best:
                 logger.warning(f"B-roll pool exhausted; span covered only to {position}ms of {span_end}ms")
                 break
-            used_segments.add((best["itemId"], best["segmentIndex"]))
+            key = (best["itemId"], best["segmentIndex"])
+            used_segments.add(key)
 
             src_start_ms = int(best["startTimeSeconds"] * 1000)
             src_end_ms = int(best["endTimeSeconds"] * 1000)
             clip_dur = min(clip_dur, src_end_ms - src_start_ms, remaining)
             if clip_dur <= 0:
                 continue
+            consumed[key] = src_start_ms + clip_dur
+            uses[key] = uses.get(key, 0) + 1
 
             clip = {
                 "start": position,
@@ -1904,6 +1917,9 @@ def _fill_spans(spans: list, candidate_pool: list, used_segments: set,
             filled.append(clip)
             last_item = best["itemId"]
             position += clip_dur
+    if reused:
+        logger.info(f"B-roll reuse: {reused.count('rest_of_used')} shot(s) from the rest "
+                    f"of a used window, {reused.count('repeats')} repeated window(s)")
     return filled
 
 
@@ -2500,6 +2516,53 @@ def _cap_soundbites(assembly: dict, source_material: dict, shot_config: dict = N
     return before, after
 
 
+def _length_floor_ms(shot_config: dict = None) -> int:
+    """Minimum V1 length in ms for a Package-style cut, else 0.
+
+    Profiles over the short-form threshold with a ``length_tolerance`` (the
+    Package) must reach ``target * (1 - tolerance)``, rounded up to a whole
+    second so frame snapping never lands under it (90 s at 25% is 68 000 ms).
+    Short-form cuts pad to their target instead (#34).
+    """
+    shot = shot_config or {}
+    target_s = shot.get("target_video_duration_s") or 0
+    tolerance = shot.get("length_tolerance") or 0
+    if target_s <= 30 or not tolerance:
+        return 0
+    return int(math.ceil(target_s * (1 - tolerance))) * 1000
+
+
+def _clip_windows(item_ids: list, raw_stability: dict, min_clip_ms: int) -> list:
+    """Whole-clip cover windows for *item_ids*, in _fill_spans pool shape.
+
+    Uses each clip's stability map: locked-off spans that reach *min_clip_ms*,
+    else usable-labeled spans, else the whole clip (``durationMs``). Clips
+    without a stability map are skipped: their length is unknown here.
+    """
+    pool = []
+    for mid in item_ids:
+        data = raw_stability.get(mid) or {}
+        spans = []
+        if data.get("seconds"):
+            spans = [s for s in _stable_only_segments(data)
+                     if s.get("label") == "usable"
+                     and s["endMs"] - s["startMs"] >= min_clip_ms]
+        if not spans:
+            spans = [s for s in (data.get("segments") or [])
+                     if s.get("label") == "usable"
+                     and s["endMs"] - s["startMs"] >= min_clip_ms]
+        if not spans and data.get("durationMs"):
+            spans = [{"startMs": 0, "endMs": int(data["durationMs"])}]
+        for n, sp in enumerate(spans):
+            pool.append({
+                "itemId": mid, "segmentIndex": f"clip-{n}",
+                "startTimeSeconds": sp["startMs"] / 1000.0,
+                "endTimeSeconds": sp["endMs"] / 1000.0,
+                "distance": 2.0,
+            })
+    return pool
+
+
 def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis: dict,
                           shot_config: dict = None) -> None:
     """Rebuild B-roll placement across V1 and V2 (broadcast track layout).
@@ -2558,6 +2621,13 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
         logger.info(f"Short-form pad: V1 extended from {narrative_end}ms to the "
                     f"{pad_target_ms}ms target")
         narrative_end = pad_target_ms
+    # Package: extend V1 to the length floor with trailing cover (#78), so a
+    # short narrative never yields a cut under the floor.
+    floor_ms = _length_floor_ms(shot_config)
+    if 0 < narrative_end < floor_ms:
+        logger.info(f"Length floor pad: V1 extended from {narrative_end}ms to the "
+                    f"{floor_ms}ms floor")
+        narrative_end = floor_ms
     if narrative_end <= 0:
         # Live-read VO cut: no SOT clips and no VO audio on the timeline (the
         # anchor reads the script live). Cover a FIXED target span with B-roll,
@@ -2636,8 +2706,10 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
         embed_body = json.loads(embed_resp["body"].read())
         query_vector = embed_body["embeddings"][0]["embedding"]
     except Exception as e:
+        # Keep going: the pool top-up below can still cover V1 from the
+        # story's own clips (#78).
         logger.warning(f"Failed to generate B-roll embedding: {e}")
-        return
+        query_vector = None
 
     # Exclude V1 interview items from B-roll
     v1_item_ids = {c.get("mimirItemId") for c in v1_track.get("clips", [])}
@@ -2662,20 +2734,23 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
                            f"using all {len(broll_ids)} clips, talking clips in cover "
                            f"will be muted (#22)")
 
-    # Query for all B-roll candidates at once (top 50)
-    try:
-        query_resp = s3vectors_client.query_vectors(
-            vectorBucketName=vector_bucket,
-            indexName=index_name,
-            queryVector={"float32": query_vector},
-            topK=50,
-            returnMetadata=True,
-            returnDistance=True,
-            filter={"itemId": {"$in": broll_ids}},
-        )
-    except Exception as e:
-        logger.warning(f"B-roll vector query failed: {e}")
-        return
+    # Query for all B-roll candidates at once (top 50). On a large shared
+    # index the itemId filter can return far fewer than topK (10 of ~60
+    # segments in #78), so the pool is topped up below when it runs short.
+    query_resp = {"vectors": []}
+    if query_vector is not None:
+        try:
+            query_resp = s3vectors_client.query_vectors(
+                vectorBucketName=vector_bucket,
+                indexName=index_name,
+                queryVector={"float32": query_vector},
+                topK=50,
+                returnMetadata=True,
+                returnDistance=True,
+                filter={"itemId": {"$in": broll_ids}},
+            )
+        except Exception as e:
+            logger.warning(f"B-roll vector query failed: {e}")
 
     # Shot-duration config (editorial defaults) — drives min stable-span length
     # and the clip lengths in _fill_spans. Falls back to the legacy ~6s target
@@ -2743,6 +2818,20 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
     logger.info(f"B-roll candidate pool: {len(candidate_pool)} segments from vector index "
                 f"(need ~{needed_clips} clips for {needed_ms}ms of cover)")
 
+    # Top-up (#78): each pool window gives one shot before _fill_spans has to
+    # reuse it, so when the query returned fewer windows than the cover needs
+    # shots, add the eligible clips it did not return, as whole-clip windows
+    # from their stability maps, after the ranked hits.
+    if len(candidate_pool) < needed_clips:
+        in_pool = {c["itemId"] for c in candidate_pool}
+        extra = _clip_windows([i for i in broll_ids if i not in in_pool],
+                              raw_stability, min_clip_ms)
+        if extra:
+            logger.info(f"B-roll pool topped up: {len(extra)} clip window(s) from "
+                        f"{len({c['itemId'] for c in extra})} clip(s) the query missed "
+                        f"({len(candidate_pool)} windows for ~{needed_clips} shots)")
+            candidate_pool = candidate_pool + extra
+
     # Shared dedup set across both tracks: never place the same segment twice.
     used_segments = set()
 
@@ -2790,6 +2879,55 @@ _PACKAGE_LENGTH_TOLERANCE = PACKAGE_LENGTH_TOLERANCE
 _MAX_SOUNDBITE_SHARE = 0.5
 _MAX_PAST_V1_MS = 1000
 
+# Tracks the Cutter payload renders: V1, V2 and A1. A2 (id 4) is never
+# written (its audio comes from the V1/V2 clips), see tools.py.
+_RENDERED_TRACK_IDS = (1, 2, 3)
+
+
+def _rendered_end_ms(assembly: dict) -> int:
+    """End of the last clip on a rendered track (V1, V2, A1), in ms."""
+    return max((c.get("end", 0) or 0
+                for t in assembly.get("sequenceDetails", {}).get("tracks", [])
+                if t.get("id") in _RENDERED_TRACK_IDS
+                for c in t.get("clips", [])), default=0)
+
+
+def _fit_a2(assembly: dict) -> int:
+    """Keep the model's A2 clips inside V1 and drop stale soundbite audio (#78).
+
+    The model puts soundbite audio on A2 at its own positions; the soundbite
+    cap and the re-layout then move or shorten the V1 soundbites, so that
+    audio no longer lines up (it ran to 217 s on a 92 s cut). It already plays
+    from the V1 clip, so A2 clips of a V1 soundbite item are dropped. Other A2
+    clips (nats, #22 keeps the quiet ones) are trimmed to the end of V1, and
+    dropped when they start at or after it. A2 is not rendered by the Cutter
+    payload either way. Returns the number of clips dropped or trimmed.
+    """
+    v1 = _track_clips(assembly, 1)
+    v1_end = max((c.get("end", 0) or 0 for c in v1), default=0)
+    soundbite_items = {c.get("mimirItemId") for c in v1 if not c.get("brollCover")}
+    changed = 0
+    for track in assembly.get("sequenceDetails", {}).get("tracks", []):
+        if track.get("id") != 4 or not track.get("clips"):
+            continue
+        keep = []
+        for c in track["clips"]:
+            start, end = c.get("start", 0) or 0, c.get("end", 0) or 0
+            if c.get("mimirItemId") in soundbite_items or start >= v1_end:
+                changed += 1
+                continue
+            if end > v1_end:
+                dur = v1_end - start
+                c.update({"end": v1_end, "duration": dur,
+                          "outPoint": (c.get("inPoint", 0) or 0) + dur})
+                changed += 1
+            keep.append(c)
+        track["clips"] = keep
+    if changed:
+        logger.info(f"A2 fitted to V1: {changed} model-placed clip(s) dropped or trimmed "
+                    f"(soundbite audio plays from V1; V1 ends at {v1_end}ms)")
+    return changed
+
 
 def _quality_summary(assembly: dict, shot_config: dict = None, include_sot: bool = False,
                      synthesize_voiceover: bool = False) -> dict:
@@ -2824,7 +2962,7 @@ def _quality_summary(assembly: dict, shot_config: dict = None, include_sot: bool
         if (c.get("start", 0) or 0) > v1_end:
             gapless = False
         v1_end = max(v1_end, c.get("end", 0) or 0)
-    total_end = max((c.get("end", 0) or 0 for t in tracks for c in t.get("clips", [])), default=0)
+    total_end = _rendered_end_ms(assembly)
     soundbites = [c for c in v1 if not c.get("brollCover")]
     sot_ms = sum(span(c) for c in soundbites)
     share = round(sot_ms / v1_end, 3) if v1_end else 0
@@ -3042,6 +3180,8 @@ def run_timeline_assembly(
         # --- Python: no talking clip audible under the voice-over (#22) ---
         _mute_talking_cover(assembly)
 
+        # A2 stays inside V1 and carries no stale soundbite audio (#78).
+        _fit_a2(assembly)
         # An empty program track is not a cut (V1 holds every picture clip).
         # Fail before create_timeline writes a VO-audio-only timeline.
         if not _track_clips(assembly, 1):
@@ -3087,19 +3227,15 @@ def run_timeline_assembly(
             logger.info(f"Story status updated for {story_id}")
         except Exception as e:
             logger.warning(f"Failed to update story status: {e}")
-        # Replace an earlier run's failure note, if any (separate PATCH, so a
-        # rejected note never costs the timeline link above).
-        _post_story_note(story_id, f"Rough cut ready ({timeline_label})")
 
         # Build final result
         summary = assembly.get("summary", {})
         summary.setdefault("totalDurationMs", 0)
         summary.setdefault("trackCount", 4)
         # Report the built length, not the model's estimate (#34): the end of
-        # the last clip on any track (V1 is gapless, so normally its extent).
-        built_end = max((c.get("end", 0) or 0
-                         for t in assembly.get("sequenceDetails", {}).get("tracks", [])
-                         for c in t.get("clips", [])), default=0)
+        # the last clip on a rendered track (V1 is gapless, so normally its
+        # extent; A2 is not rendered, #78).
+        built_end = _rendered_end_ms(assembly)
         if built_end > 0:
             summary["totalDurationMs"] = built_end
         # Quality fields from the built tracks; clipCount replaces the model's count.
@@ -3581,8 +3717,6 @@ def invoke(payload):
     Sends SendTaskSuccess/SendTaskFailure callbacks when complete.
     """
     task_token = payload.get("task_token")
-    story_id = ""
-    profile_label = ""
 
     try:
         logger.info(f"Rough Cut Agent invoked with payload keys: {list(payload.keys())}")
@@ -3590,7 +3724,6 @@ def invoke(payload):
         # Select the rough-cut profile (prompt/constraint overrides) by type.
         rough_cut_type = payload.get("roughCutType") or DEFAULT_ROUGH_CUT_TYPE
         profile = get_profile(rough_cut_type)
-        profile_label = profile["label"]
         logger.info(f"Rough cut type: {rough_cut_type} ({profile['label']})")
 
         # Extract payload fields — storyContext comes from the story-context-handler Lambda
@@ -4058,12 +4191,6 @@ def invoke(payload):
                 error="RoughCutAgentError",
                 cause=f"{type(e).__name__}: {e}"[:4000],
             )
-        # Tell the producer in Saga, through the story-status channel.
-        error_name = _failure_errors.pop(task_token, None) if task_token else None
-        if not error_name:
-            error_name = (e.error_name if isinstance(e, RoughCutQualityError)
-                          else "RoughCutAgentError")
-        _post_story_note(story_id, _failure_note(error_name, profile_label))
         # This outer handler returns an error dict so the entrypoint always
         # produces a response.
         return {

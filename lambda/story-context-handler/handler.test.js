@@ -80,3 +80,24 @@ describe('story-context-handler Mimir key', () => {
     assert.ok(!JSON.stringify(out).includes('FAKE-MIMIR-KEY-123'), 'key is not returned into the state output');
   });
 });
+
+describe('story-context-handler rough-cut failure note action', () => {
+  beforeEach(() => { secretReads.length = 0; fetchCalls.length = 0; });
+
+  it('writes the note through the notes endpoint and reads nothing else', async () => {
+    const out = await handler({
+      action: 'roughCutFailureNote',
+      storyId: 'story-1',
+      roughCutType: 'vo',
+      executionName: 'generate-vo-1-abc',
+      error: 'RoughCutNoVideo',
+      failedState: 'InvokeRoughCutAgent',
+      sagaApiKeySecretArn: 'arn:fake:secret:saga-key',
+      sagaApiUrlSecretArn: 'arn:fake:secret:saga-url',
+    });
+    assert.equal(out.written, true);
+    assert.ok(fetchCalls.length > 0);
+    assert.ok(fetchCalls.every((c) => c.url === 'https://saga.example.com/v1/stories/story-1/notes'), 'only the notes endpoint');
+    assert.ok(!secretReads.includes('arn:fake:secret:mimir'), 'the Mimir key is not read');
+  });
+});

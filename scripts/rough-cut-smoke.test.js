@@ -1,7 +1,7 @@
 // Run: node --test scripts/rough-cut-smoke.test.js (from the repo root). No AWS calls.
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { evaluateRun, attachStoryStatus, parseCause } = require('./rough-cut-smoke');
+const { evaluateRun, attachStoryNotes, parseCause } = require('./rough-cut-smoke');
 
 const clip = (id, start, end, extra = {}) => ({ mimirItemId: id, start, end, ...extra });
 const cover = (id, start, end, extra = {}) => clip(id, start, end, { brollCover: true, ...extra });
@@ -210,56 +210,75 @@ test('parseCause reads the state and error name from the failure cause', () => {
   assert.deepStrictEqual(parseCause(undefined), { failedState: null, errorName: null });
 });
 
-// --- roughCutStatus -------------------------------------------------------------
+// --- failure note (#77) ---------------------------------------------------------
 
-const okRun = (status) => ({ type: 'vo', status: 'SUCCEEDED', summary: quality(), finalResult: null, videoAssets: 5,
-  storyStatusAfter: status });
+const NAME = 'smoke-package-1-abc';
+// As GatherStoryContext passes a note on: Saga stores the first line of the
+// description as both title and description.
+const note = (tag, name = NAME) => {
+  const first = `Rough cut failed (Generate Package) - run ${name} [${tag}]`;
+  return { title: first, description: first };
+};
+const failedRun = (over = {}) => ({ name: NAME, type: 'package', status: 'FAILED', failedState: 'InvokeRoughCutAgent',
+  errorName: 'RoughCutNoVideo', expectError: 'RoughCutNoVideo', videoAssets: 0,
+  noteWrite: { written: true }, ...over });
 
-test('a success followed by a "ready" note passes the status check', () => {
-  assert.strictEqual(check(okRun({ present: true, value: 'Rough cut ready (Generate VO)' }), 'rough-cut-status').level, 'PASS');
+test('an expected failure whose note is on the story passes', () => {
+  assert.strictEqual(evaluateRun(failedRun({ storyNotesAfter: [note('RoughCutNoVideo')] })).verdict, 'PASS');
 });
 
-test('a story that comes back without roughCutStatus is a WARN (unverified)', () => {
-  assert.strictEqual(check(okRun({ present: false }), 'rough-cut-status').level, 'WARN');
+test('a written note not yet read back passes, and says so', () => {
+  const c = check(failedRun(), 'failure-note');
+  assert.strictEqual(c.level, 'PASS');
+  assert.match(c.detail, /not read back/);
 });
 
-test('a success followed by a failure note fails the status check', () => {
-  const r = okRun({ present: true, value: 'Rough cut failed (Generate VO): the timeline could not be built [TimelineAssemblyError]' });
-  assert.strictEqual(check(r, 'rough-cut-status').level, 'FAIL');
+test('a note missing from the next read, or with the wrong tag, fails', () => {
+  assert.deepStrictEqual(failed(failedRun({ storyNotesAfter: [] })), ['failure-note']);
+  assert.deepStrictEqual(failed(failedRun({ storyNotesAfter: [note('RoughCutNoVideo', 'another-run')] })), ['failure-note']);
+  assert.deepStrictEqual(failed(failedRun({ storyNotesAfter: [note('RoughCutNoVideo', `${NAME}-2`)] })), ['failure-note']);
+  // The pre-fix shape: Saga kept "...: the story has no usable video." and dropped the run name.
+  const old = 'Rough cut failed (Generate Package): the story has no usable video.';
+  assert.deepStrictEqual(failed(failedRun({ storyNotesAfter: [{ title: old, description: old }] })), ['failure-note']);
+  assert.deepStrictEqual(failed(failedRun({ storyNotesAfter: [note('RoughCutAgentError')] })), ['failure-note']);
 });
 
-test('an expected failure needs a failure note naming its error', () => {
-  const base = { type: 'package', status: 'FAILED', failedState: 'InvokeRoughCutAgent', errorName: 'RoughCutNoVideo',
-    expectError: 'RoughCutNoVideo', videoAssets: 0 };
-  const good = { ...base, storyStatusAfter: { present: true, value: 'Rough cut failed (Generate Package): the story has no usable video [RoughCutNoVideo]' } };
-  assert.strictEqual(evaluateRun(good).verdict, 'PASS');
-  const wrong = { ...base, storyStatusAfter: { present: true, value: 'Rough cut ready (Generate Package)' } };
-  assert.deepStrictEqual(failed(wrong), ['rough-cut-status']);
+test('a note that was not written, or a run without WriteFailureNote, is a WARN', () => {
+  assert.strictEqual(check(failedRun({ noteWrite: { written: false, reason: 'HTTP 403' } }), 'failure-note').level, 'WARN');
+  assert.match(check(failedRun({ noteWrite: { written: false, reason: 'disabled' } }), 'failure-note').detail, /ROUGH_CUT_FAILURE_NOTE is off/);
+  assert.strictEqual(check(failedRun({ noteWrite: null }), 'failure-note').level, 'WARN');
 });
 
-test('an unknown agent error is expected as RoughCutAgentError; a failure before the agent is not checked', () => {
-  const agent = { type: 'vo', status: 'FAILED', failedState: 'InvokeRoughCutAgent', errorName: 'States.Timeout',
-    storyStatusAfter: { present: true, value: 'Rough cut failed (Generate VO): an internal error stopped the run [RoughCutAgentError]' } };
-  assert.strictEqual(check(agent, 'rough-cut-status').level, 'PASS');
-  const early = { ...agent, failedState: 'GatherStoryContext', errorName: 'Lambda.Unknown' };
-  assert.strictEqual(check(early, 'rough-cut-status'), undefined);
+test('the expected tag follows the note text: timeouts, story-read failures and unknown errors', () => {
+  const timeout = failedRun({ expectError: undefined, errorName: 'States.Timeout', storyNotesAfter: [note('Timeout')] });
+  assert.strictEqual(check(timeout, 'failure-note').level, 'PASS');
+  const early = failedRun({ expectError: undefined, failedState: 'GatherStoryContext', errorName: 'Lambda.Unknown',
+    storyNotesAfter: [note('StoryReadError')] });
+  assert.strictEqual(check(early, 'failure-note').level, 'PASS');
+  const other = failedRun({ expectError: undefined, errorName: 'ConfigurationError', storyNotesAfter: [note('RoughCutAgentError')] });
+  assert.strictEqual(check(other, 'failure-note').level, 'PASS');
 });
 
-test('attachStoryStatus gives each run the next read of its story, and skips when another run ended in between', () => {
-  const st = (v) => ({ present: true, value: v });
-  const a1 = { storyId: 's1', gatherMs: 0, stopMs: 100, storyStatusAtStart: st('old') };
-  const a2 = { storyId: 's1', gatherMs: 200, stopMs: 300, storyStatusAtStart: st('after a1') };
-  const b1 = { storyId: 's2', gatherMs: 0, stopMs: 100, storyStatusAtStart: st('other story') };
-  attachStoryStatus([a1, a2, b1]);
-  assert.deepStrictEqual(a1.storyStatusAfter, st('after a1'));
-  assert.strictEqual(a2.storyStatusAfter, undefined); // last round: check by hand
-  assert.strictEqual(b1.storyStatusAfter, undefined);
+test('a success has no failure-note check', () => {
+  const ok = { type: 'vo', status: 'SUCCEEDED', summary: quality(), finalResult: null, videoAssets: 5, storyNotesAfter: [] };
+  assert.strictEqual(check(ok, 'failure-note'), undefined);
+});
+
+test('attachStoryNotes gives each run the next read of its story, and skips when another run ended in between', () => {
+  const st = (v) => [{ title: v }];
+  const a1 = { storyId: 's1', gatherMs: 0, stopMs: 100, storyNotesAtStart: st('old') };
+  const a2 = { storyId: 's1', gatherMs: 200, stopMs: 300, storyNotesAtStart: st('after a1') };
+  const b1 = { storyId: 's2', gatherMs: 0, stopMs: 100, storyNotesAtStart: st('other story') };
+  attachStoryNotes([a1, a2, b1]);
+  assert.deepStrictEqual(a1.storyNotesAfter, st('after a1'));
+  assert.strictEqual(a2.storyNotesAfter, undefined); // last round: check by hand
+  assert.strictEqual(b1.storyNotesAfter, undefined);
 
   // Concurrent runs on one story: c2 ended after c1 and before c3 read the story.
-  const c1 = { storyId: 's3', gatherMs: 0, stopMs: 100, storyStatusAtStart: st('x') };
-  const c2 = { storyId: 's3', gatherMs: 10, stopMs: 150, storyStatusAtStart: st('x') };
-  const c3 = { storyId: 's3', gatherMs: 200, stopMs: 300, storyStatusAtStart: st('after c2') };
-  attachStoryStatus([c1, c2, c3]);
-  assert.strictEqual(c1.storyStatusAfter, undefined);
-  assert.deepStrictEqual(c2.storyStatusAfter, st('after c2'));
+  const c1 = { storyId: 's3', gatherMs: 0, stopMs: 100, storyNotesAtStart: st('x') };
+  const c2 = { storyId: 's3', gatherMs: 10, stopMs: 150, storyNotesAtStart: st('x') };
+  const c3 = { storyId: 's3', gatherMs: 200, stopMs: 300, storyNotesAtStart: st('after c2') };
+  attachStoryNotes([c1, c2, c3]);
+  assert.strictEqual(c1.storyNotesAfter, undefined);
+  assert.deepStrictEqual(c2.storyNotesAfter, st('after c2'));
 });

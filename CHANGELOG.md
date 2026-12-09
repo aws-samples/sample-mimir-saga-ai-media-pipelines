@@ -14,6 +14,42 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Upgrade steps
+
+- `ROUGH_CUT_FAILURE_NOTE` is now read by the `<prefix>-story-context-handler`
+  Lambda, not the rough-cut agent. If you set it to `false` on the agent, set
+  it on that Lambda instead.
+
+### Fixed
+
+- A Generate Package cut no longer comes out short or with a gap in V1 when
+  the story's B-roll runs out
+  ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78)).
+  A Package shorter than its length floor (67.5 s for the 90 s target) gets
+  trailing B-roll cover up to 68 s. When the vector query returns fewer cover
+  segments than the cut needs, the agent adds the story's other low-speech
+  clips, then cuts unused parts of clips it already used, then repeats
+  clips, before it leaves a gap. Only a story with no usable cover still
+  leaves one. Cuts that the first pool can fill are laid out as before.
+- The rough-cut summary length matches V1. The model's soundbite audio on A2
+  no longer outlives the soundbite cap and the re-layout: A2 clips of a V1
+  soundbite are dropped (that audio plays from V1) and the rest are trimmed to
+  the end of V1. A2 is not part of the Cutter timeline, so a 92 s cut was
+  reported as 217 s with an `audio-past-v1` warning.
+- A failed rough cut now leaves a Saga story note (`/stories/{id}/notes`, as
+  story research writes) titled `Rough cut failed (<type>) - run <execution
+  name> [<reason>]`, with the reason and what to do next. Saga keeps the
+  note's first line as its title, so that line carries the run name, and a
+  retried write updates the run's note instead of adding a second one.
+  Producers see the note only when the stack's Saga key is org-scoped: a
+  tenant-scoped key writes notes with bare `NTE-` ids. It
+  also covers timeouts and story-read failures, which the agent never saw.
+  The rough-cut state machine writes it through `story-context-handler`'s
+  existing Saga access, so no new permissions or secrets; a failed write
+  never changes the run's result. The `roughCutStatus` write is removed,
+  since Saga drops that field.
+  ([#77](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/77))
+
 ## [1.1.3] - 2026-12-09
 
 A patch release that makes rough cuts more reliable

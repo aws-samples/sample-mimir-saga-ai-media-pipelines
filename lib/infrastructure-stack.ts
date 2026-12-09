@@ -1151,9 +1151,11 @@ export class InfrastructureStack extends cdk.Stack {
     const embedMaxPolls = 40;
     const failureCatch = (state: string) => ({
       "ErrorEquals": ["States.ALL"],
-      "Next": "HandleFailure",
+      "Next": "WriteFailureNote",
       "Assign": {
         "errorMessage": `{% '${state}: ' & $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 1000) : '') %}`,
+        "failedState": state,
+        "failureError": "{% $states.errorOutput.Error %}",
       },
     });
     const roughCutDefinition = {
@@ -1846,6 +1848,40 @@ export class InfrastructureStack extends cdk.Stack {
         },
         "HandleSuccess": {
           "Type": "Succeed"
+        },
+        // Best effort: leave the producer a note on the story (#77), through
+        // story-context-handler's existing Saga access. Its result is
+        // discarded and any error goes on to HandleFailure, which still
+        // reports $errorMessage, so the note can never change the outcome.
+        "WriteFailureNote": {
+          "Type": "Task",
+          "Resource": "arn:aws:states:::lambda:invoke",
+          "Arguments": {
+            "FunctionName": storyContextHandler.functionArn,
+            "Payload": {
+              "action": "roughCutFailureNote",
+              // Passed explicitly, as GatherStoryContext gets them, so the
+              // note does not depend on the Lambda's environment.
+              "sagaApiKeySecretArn": sagaApiKeySecret.secretArn,
+              "sagaApiUrlSecretArn": sagaApiUrlSecret.secretArn,
+              "storyId": "{% $states.context.Execution.Input.storyId ? $states.context.Execution.Input.storyId : '' %}",
+              "roughCutType": "{% $states.context.Execution.Input.roughCutType ? $states.context.Execution.Input.roughCutType : 'ai-vo' %}",
+              "executionName": "{% $states.context.Execution.Name %}",
+              "error": "{% $failureError %}",
+              "failedState": "{% $failedState %}"
+            }
+          },
+          "TimeoutSeconds": 60,
+          "Retry": [
+            {
+              "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.TooManyRequestsException"],
+              "IntervalSeconds": 2,
+              "MaxAttempts": 2,
+              "BackoffRate": 2
+            }
+          ],
+          "Catch": [{ "ErrorEquals": ["States.ALL"], "Next": "HandleFailure" }],
+          "Next": "HandleFailure"
         },
         "HandleFailure": {
           "Type": "Fail",
