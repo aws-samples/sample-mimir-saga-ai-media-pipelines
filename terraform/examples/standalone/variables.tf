@@ -1,0 +1,111 @@
+variable "region" {
+  description = "AWS Region to deploy into."
+  type        = string
+  default     = "us-east-1"
+}
+
+variable "name_prefix" {
+  description = "Prefix for every physical resource name (the CDK app uses \"msai\"). Use a different prefix to run a second copy in the same account."
+  type        = string
+  default     = "msai"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,15}$", var.name_prefix))
+    error_message = "name_prefix must be 2-16 characters: lowercase letters, digits and hyphens, starting with a letter."
+  }
+}
+
+variable "ssm_prefix" {
+  description = "Root path for every SSM parameter this deployment creates and reads."
+  type        = string
+  default     = "/MimirSagaAI"
+
+  validation {
+    condition     = can(regex("^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$", var.ssm_prefix))
+    error_message = "ssm_prefix must start with \"/\" and must not end with \"/\"."
+  }
+}
+
+variable "tags" {
+  description = "Extra tags for every resource. Applied through the provider's default_tags and passed to the modules."
+  type        = map(string)
+  default     = {}
+}
+
+variable "artifact_version" {
+  description = "Release version of the built artifacts (Lambda zips, layers, images) to deploy, for example \"v1.2.0\". Leave null on the first apply: only the artifacts module is created, so the build can run before the pipeline exists."
+  type        = string
+  default     = null
+}
+
+variable "artifact_manifest" {
+  description = "Optional artifact manifest object (same shape as <version>/manifest.json in the artifact bucket). When set, the pipeline module uses it instead of reading the manifest from S3. Used by terraform test; leave null for real deployments."
+  type        = any
+  default     = null
+}
+
+variable "manage_account_settings" {
+  description = "Create account-wide singletons (API Gateway CloudWatch role, Bedrock model invocation logging, X-Ray trace segment destination and indexing rule). Set false when something else in this account and Region already owns them, for example a CDK deployment of this sample."
+  type        = bool
+  default     = true
+}
+
+variable "register_mimir_integrations" {
+  description = "Register the Mimir custom actions and webhooks on apply and remove them on destroy. Needs mimir_api_key."
+  type        = bool
+  default     = true
+}
+
+variable "mimir_action_suffix" {
+  description = "Suffix for Mimir custom action ids and labels, so a second deployment can register into the same Mimir tenant without overwriting the first. Empty keeps the default names."
+  type        = string
+  default     = ""
+}
+
+variable "mimir_instance" {
+  description = "Mimir instance name: the API is https://<mimir_instance>.mjoll.no."
+  type        = string
+  default     = "us"
+}
+
+variable "manage_secret_values" {
+  description = "Write mimir_api_key, saga_api_key and saga_api_url into Secrets Manager. Set false to create the secrets empty and fill them out of band (scripts/sync-api-key-secrets.js does that for the CDK path). An ephemeral value cannot decide whether a resource exists, so this flag does."
+  type        = bool
+  default     = true
+}
+
+variable "mimir_api_key" {
+  description = "Mimir API key. Written to Secrets Manager as a write-only value: it is not stored in Terraform state or plan files. Required when manage_secret_values is true."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}
+
+variable "saga_api_key" {
+  description = "Saga API key. Write-only, like mimir_api_key."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}
+
+variable "saga_api_url" {
+  description = "Saga API base URL. Write-only, like mimir_api_key."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}
+
+variable "secret_values_version" {
+  description = "Version number of the secret values above. Write-only values are only sent when this changes: bump it to rotate a key."
+  type        = number
+  default     = 1
+}
+
+variable "force_destroy" {
+  description = "Let terraform destroy delete non-empty buckets and ECR repositories, and delete secrets without a recovery window. Keep false for anything you want to keep."
+  type        = bool
+  default     = false
+}

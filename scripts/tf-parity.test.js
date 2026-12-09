@@ -1,0 +1,216 @@
+// Run: node --test scripts/tf-parity.test.js (from the repo root). Offline: synthetic
+// CloudFormation templates and `terraform show -json` documents; the last test also
+// reads cdk.out when a synth has run (CI runs it after `npx cdk synth --quiet`).
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { kebab, normalizeString, actionsFromPolicy, extractCdk, extractTf, compare, formatTable, main, UNKNOWN } = require('./tf-parity');
+
+const ASL = {
+  StartAt: 'Go',
+  States: { Go: { Type: 'Task', Resource: 'arn:aws:states:::lambda:invoke', Parameters: { FunctionName: 'FN', 'Payload.$': '$' }, End: true } },
+};
+
+// Minimal CDK-shaped stack: one named Lambda with its role and default policy, one
+// state machine invoking it, a bucket, a table, a secret, an SSM parameter, an API
+// with one POST method, and one AgentCore runtime. Plus a CDK plumbing Lambda.
+function cdkTemplates() {
+  const asl = JSON.stringify(ASL).split('"FN"');
+  return {
+    'MSAI-CoreStack': {
+      Resources: {
+        FnRoleAAAA1111: { Type: 'AWS::IAM::Role', Properties: { ManagedPolicyArns: [{ 'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':iam::aws:policy/service-role/AWSLambdaBasicExecutionRole']] }] }, Metadata: { 'aws:cdk:path': 'MSAI-CoreStack/Fn/ServiceRole/Resource' } },
+        FnRolePolicyBBBB2222: { Type: 'AWS::IAM::Policy', Properties: { Roles: [{ Ref: 'FnRoleAAAA1111' }], PolicyDocument: { Statement: [{ Effect: 'Allow', Action: ['s3:GetObject', 'S3:PutObject'], Resource: '*' }] } } },
+        FnCCCC3333: { Type: 'AWS::Lambda::Function', Properties: { FunctionName: 'msai-summarizer-handler', Runtime: 'nodejs24.x', MemorySize: 512, Timeout: 60, Role: { 'Fn::GetAtt': ['FnRoleAAAA1111', 'Arn'] }, Environment: { Variables: { TABLE: { Ref: 'TableDDDD4444' }, BUCKET: 'x' } }, Layers: [{ Ref: 'Layer' }] } },
+        PlumbingRoleEEEE5555: { Type: 'AWS::IAM::Role', Properties: {}, Metadata: { 'aws:cdk:path': 'MSAI-CoreStack/Custom::S3AutoDeleteObjectsCustomResourceProvider/Role' } },
+        PlumbingFFFF6666: { Type: 'AWS::Lambda::Function', Properties: { Runtime: 'nodejs22.x', Role: { 'Fn::GetAtt': ['PlumbingRoleEEEE5555', 'Arn'] } } },
+        SmRole11112222: { Type: 'AWS::IAM::Role', Properties: {} },
+        SmPolicy33334444: { Type: 'AWS::IAM::Policy', Properties: { Roles: [{ Ref: 'SmRole11112222' }], PolicyDocument: { Statement: { Effect: 'Allow', Action: 'lambda:InvokeFunction', Resource: '*' } } } },
+        Sm55556666: { Type: 'AWS::StepFunctions::StateMachine', Properties: { StateMachineName: 'msai-summarize-content', RoleArn: { 'Fn::GetAtt': ['SmRole11112222', 'Arn'] }, DefinitionString: { 'Fn::Join': ['', [asl[0], '"', { 'Fn::GetAtt': ['FnCCCC3333', 'Arn'] }, '"', asl[1]]] } } },
+        Bucket77778888: { Type: 'AWS::S3::Bucket', Properties: { BucketName: { 'Fn::Join': ['', ['msai-media-analysis-', { Ref: 'AWS::AccountId' }, '-', { Ref: 'AWS::Region' }]] } } },
+        TableDDDD4444: { Type: 'AWS::DynamoDB::Table', Properties: { TableName: 'msai-saga-feed-items', BillingMode: 'PAY_PER_REQUEST', KeySchema: [{ AttributeName: 'title', KeyType: 'HASH' }] } },
+        MimirApiKey796A9903: { Type: 'AWS::SecretsManager::Secret', Properties: {}, Metadata: { 'aws:cdk:path': 'MSAI-CoreStack/MimirApiKey/Resource' } },
+        Param99990000: { Type: 'AWS::SSM::Parameter', Properties: { Name: '/infrastructure/vector-bucket-name', Type: 'String' } },
+        Api12121212: { Type: 'AWS::ApiGateway::RestApi', Properties: { Name: 'Mimir Custom Actions API' }, Metadata: { 'aws:cdk:path': 'MSAI-CoreStack/MimirCustomActionsApi/Resource' } },
+        ApiActions3434: { Type: 'AWS::ApiGateway::Resource', Properties: { ParentId: { 'Fn::GetAtt': ['Api12121212', 'RootResourceId'] }, PathPart: 'actions', RestApiId: { Ref: 'Api12121212' } } },
+        ApiSum5656: { Type: 'AWS::ApiGateway::Resource', Properties: { ParentId: { Ref: 'ApiActions3434' }, PathPart: 'summarizer', RestApiId: { Ref: 'Api12121212' } } },
+        ApiPost7878: { Type: 'AWS::ApiGateway::Method', Properties: { HttpMethod: 'POST', ResourceId: { Ref: 'ApiSum5656' }, RestApiId: { Ref: 'Api12121212' } } },
+      },
+    },
+    'MSAI-SagaFeedsStack': {
+      Resources: {
+        // Same logical id as in CoreStack: lookups must stay per stack.
+        MimirApiKey796A9903: { Type: 'AWS::SecretsManager::Secret', Properties: {}, Metadata: { 'aws:cdk:path': 'MSAI-SagaFeedsStack/MimirApiKey/Resource' } },
+      },
+    },
+    'MSAI-AgentCoreStack': {
+      Resources: {
+        Runtime1: { Type: 'AWS::BedrockAgentCore::Runtime', Properties: { AgentRuntimeName: 'rough_cut_agent', ProtocolConfiguration: 'HTTP', NetworkConfiguration: { NetworkMode: 'PUBLIC' }, EnvironmentVariables: { AGENTCORE_MEMORY_ARN: 'x' } } },
+      },
+    },
+  };
+}
+
+// A Terraform plan for the same resources under prefix "msaitf", in a module call.
+function tfPlan(over = {}) {
+  const fnArn = 'arn:aws:lambda:us-east-1:111122223333:function:msaitf-summarizer-handler';
+  const asl = JSON.stringify({ ...ASL, States: { Go: { ...ASL.States.Go, Parameters: { 'Payload.$': '$', FunctionName: fnArn } } } });
+  const rc = (type, name, after, unknown = {}, index) => ({
+    address: `module.pipeline.${type}.${name}${index ? `["${index}"]` : ''}`, mode: 'managed', type, index,
+    change: { actions: ['create'], after, after_unknown: unknown },
+  });
+  return {
+    format_version: '1.2',
+    resource_changes: [
+      rc('aws_lambda_function', 'this', { function_name: 'msaitf-summarizer-handler', runtime: 'nodejs24.x', memory_size: 512, timeout: 60, environment: [{ variables: { BUCKET: 'x' } }], layers: [], ...over.lambda }, { environment: [{ variables: { TABLE: true } }], layers: [true], role: true, arn: true }, 'summarizer-handler'),
+      rc('aws_iam_role', 'lambda', { name: 'msaitf-summarizer-handler-role' }, { arn: true }, 'summarizer-handler'),
+      rc('aws_iam_role_policy', 'lambda', { role: 'msaitf-summarizer-handler-role', policy: JSON.stringify({ Statement: [{ Effect: 'Allow', Action: ['s3:getobject', 's3:putobject'], Resource: '*' }] }) }, {}, 'summarizer-handler'),
+      rc('aws_iam_role_policy_attachment', 'lambda_basic', { role: 'msaitf-summarizer-handler-role', policy_arn: 'arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole' }, {}, 'summarizer-handler'),
+      rc('aws_iam_role', 'sfn', { name: 'msaitf-summarize-content-sfn-role' }, { arn: true }, 'summarize-content'),
+      rc('aws_iam_role_policy', 'sfn', { role: 'msaitf-summarize-content-sfn-role', policy: JSON.stringify({ Statement: [{ Effect: 'Allow', Action: ['lambda:InvokeFunction', ...(over.extraSfnAction ? [over.extraSfnAction] : [])], Resource: '*' }] }) }, {}, 'summarize-content'),
+      rc('aws_sfn_state_machine', 'this', { name: 'msaitf-summarize-content', type: 'STANDARD', definition: over.definition || asl }, {}, 'summarize-content'),
+      rc('aws_s3_bucket', 'this', { bucket: 'msaitf-media-analysis-111122223333-us-east-1' }, {}, 'media-analysis'),
+      rc('aws_dynamodb_table', 'this', { name: 'msaitf-saga-feed-items', hash_key: 'title', billing_mode: 'PAY_PER_REQUEST' }, {}, 'saga-feed-items'),
+      rc('aws_secretsmanager_secret', 'this', { name: 'msaitf-mimir-api-key' }, { arn: true }, 'mimir-api-key'),
+      rc('aws_secretsmanager_secret', 'this', { name: 'msaitf-saga-feeds-mimir-api-key' }, { arn: true }, 'saga-feeds-mimir-api-key'),
+      rc('aws_ssm_parameter', 'this', { name: '/msaitf/infrastructure/vector-bucket-name', type: 'String' }, {}, 'vector-bucket-name'),
+      rc('aws_api_gateway_rest_api', 'actions', { name: 'msaitf-mimir-custom-actions-api' }, { id: true }),
+      rc('aws_api_gateway_method', 'post', { http_method: 'POST' }, { rest_api_id: true, resource_id: true }),
+      rc('aws_bedrockagentcore_agent_runtime', 'this', { agent_runtime_name: 'msaitf_rough_cut_agent', protocol_configuration: [{ server_protocol: 'HTTP' }], network_configuration: [{ network_mode: 'PUBLIC' }], environment_variables: { AGENTCORE_MEMORY_ARN: 'y' } }, {}, 'rough-cut-agent'),
+      ...(over.extra || []),
+    ],
+  };
+}
+
+const OPTS = { tfPrefix: 'msaitf', tfSsmPrefix: '/msaitf' };
+const run = (plan, allow) => compare(extractCdk(cdkTemplates()).model, extractTf(plan, OPTS).model, allow);
+const mismatches = (r) => r.rows.filter((x) => x.status === 'mismatch').map((x) => x.id);
+
+test('helpers: kebab-case, normalization and IAM action extraction', () => {
+  assert.equal(kebab('SagaFeedsIngestionStateMachine'), 'saga-feeds-ingestion-state-machine');
+  assert.equal(kebab('rough_cut_agent'), 'rough-cut-agent');
+  assert.equal(
+    normalizeString('arn:aws:lambda:us-west-2:123456789012:function:msaitf-x', 'msaitf'),
+    'arn:PARTITION:lambda:REGION:ACCOUNT:function:PFX-x',
+  );
+  assert.equal(normalizeString('"arn:aws:secretsmanager:us-east-1:123456789012:secret:msai-mimir-api-key-AbC123"', 'msai'), '"<<secret:mimir-api-key>>"');
+  assert.deepEqual(actionsFromPolicy({ Statement: { Effect: 'Deny', Action: 'S3:DeleteBucket' } }), ['deny:s3:deletebucket']);
+});
+
+test('CDK model: named Lambdas only, role owners, per-stack logical ids, resolved definitions', () => {
+  const { model, gaps } = extractCdk(cdkTemplates());
+  assert.deepEqual(Object.keys(model.lambda), ['summarizer-handler']);
+  assert.deepEqual(model.lambda['summarizer-handler'], { runtime: 'nodejs24.x', architecture: 'x86_64', memory: 512, timeout: 60, env_keys: ['BUCKET', 'TABLE'], layers: 1 });
+  assert.deepEqual(model.iam['lambda:summarizer-handler'], ['managed:AWSLambdaBasicExecutionRole', 's3:getobject', 's3:putobject']);
+  assert.deepEqual(model.iam['sfn:summarize-content'], ['lambda:invokefunction']);
+  assert.deepEqual(Object.keys(model.iam).sort(), ['lambda:summarizer-handler', 'sfn:summarize-content'], 'plumbing role is not compared');
+  assert.deepEqual(Object.keys(model.secret).sort(), ['mimir-api-key', 'saga-feeds-mimir-api-key']);
+  assert.equal(gaps.length, 1);
+  assert.match(model.sfn['summarize-content'].definition, /arn:PARTITION:lambda:REGION:ACCOUNT:function:PFX-summarizer-handler/);
+  assert.deepEqual(Object.keys(model.s3), ['media-analysis']);
+  assert.deepEqual(model.api['mimir-custom-actions-api'], ['POST /actions/summarizer']);
+});
+
+test('matching plan: no mismatches; plan-only unknowns are reported, not failed', () => {
+  const r = run(tfPlan());
+  assert.deepEqual(mismatches(r), ['api:?', 'api:mimir-custom-actions-api']);
+  // The API placement is unknown in a plan: allowlisting the category passes the run.
+  const ok = run(tfPlan(), { aliases: {}, ignore: ['api:*'], notes: {} });
+  assert.equal(ok.failed, false);
+  assert.match(formatTable(ok), /0 mismatch\(es\)/);
+});
+
+test('differences are reported per field and fail the run', () => {
+  const r = run(tfPlan({ lambda: { memory_size: 1024 }, extraSfnAction: 's3:ListBucket', definition: JSON.stringify(ASL) }), { aliases: {}, ignore: ['api:*'], notes: {} });
+  assert.ok(r.failed);
+  const ids = mismatches(r);
+  assert.ok(ids.includes('lambda:summarizer-handler:memory'));
+  assert.ok(ids.includes('iam:sfn:summarize-content'));
+  assert.ok(ids.includes('sfn:summarize-content:definition'));
+});
+
+test('missing and extra resources, aliases and allowlist entries', () => {
+  const extra = [{ address: 'module.pipeline.aws_s3_bucket.extra', mode: 'managed', type: 'aws_s3_bucket', change: { actions: ['create'], after: { bucket: 'msaitf-extra-111122223333-us-east-1' }, after_unknown: {} } }];
+  const r = run(tfPlan({ extra }), { aliases: {}, ignore: ['api:*'], notes: {} });
+  assert.deepEqual(mismatches(r), ['s3:extra']);
+  const aliased = run(tfPlan({ extra }), { aliases: { s3: { extra: 'media-analysis' } }, ignore: ['api:*'], notes: {} });
+  // Two TF buckets now map to one CDK key: the later wins, nothing is reported missing.
+  assert.deepEqual(mismatches(aliased), []);
+  const allowed = run(tfPlan({ extra }), { aliases: {}, ignore: ['api:*', 's3:extra'], notes: { 's3:extra': 'TF-only bucket' } });
+  assert.equal(allowed.failed, false);
+  assert.equal(allowed.rows.find((x) => x.id === 's3:extra').note, 'TF-only bucket');
+});
+
+test('unknown IAM policy and definition at plan time are "unknown", not mismatches', () => {
+  const plan = tfPlan();
+  for (const c of plan.resource_changes) {
+    if (c.type === 'aws_iam_role_policy') { delete c.change.after.policy; c.change.after_unknown.policy = true; }
+    if (c.type === 'aws_sfn_state_machine') { delete c.change.after.definition; c.change.after_unknown.definition = true; }
+  }
+  const r = run(plan, { aliases: {}, ignore: ['api:*'], notes: {} });
+  assert.equal(r.failed, false);
+  assert.ok(r.rows.some((x) => x.id === 'iam:lambda:summarizer-handler' && x.status === 'unknown'));
+  assert.ok(r.rows.some((x) => x.id === 'sfn:summarize-content:definition' && x.status === 'unknown'));
+});
+
+test('state input: API paths rebuilt from ids, roles mapped by ARN', () => {
+  const state = {
+    values: {
+      root_module: {
+        child_modules: [{
+          resources: [
+            { mode: 'managed', type: 'aws_api_gateway_rest_api', address: 'a', values: { id: 'api1', name: 'msaitf-mimir-custom-actions-api' } },
+            { mode: 'managed', type: 'aws_api_gateway_resource', address: 'b', values: { id: 'r2', path: '/actions/summarizer' } },
+            { mode: 'managed', type: 'aws_api_gateway_method', address: 'c', values: { rest_api_id: 'api1', resource_id: 'r2', http_method: 'POST' } },
+            { mode: 'managed', type: 'aws_lambda_function', address: 'd', values: { function_name: 'msaitf-summarizer-handler', runtime: 'nodejs24.x', role: 'arn:aws:iam::111122223333:role/anything' } },
+            { mode: 'managed', type: 'aws_iam_role', address: 'e', values: { name: 'anything', arn: 'arn:aws:iam::111122223333:role/anything' } },
+          ],
+        }],
+      },
+    },
+  };
+  const { model } = extractTf(state, OPTS);
+  assert.deepEqual(model.api, { 'mimir-custom-actions-api': ['POST /actions/summarizer'] });
+  assert.deepEqual(model.iam, { 'lambda:summarizer-handler': [] });
+});
+
+test('CLI: exit codes 0, 1 and 2, table and --json output', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-parity-'));
+  const cdkOut = path.join(dir, 'cdk.out');
+  fs.mkdirSync(cdkOut);
+  for (const [name, tpl] of Object.entries(cdkTemplates())) fs.writeFileSync(path.join(cdkOut, `${name}.template.json`), JSON.stringify(tpl));
+  const good = path.join(dir, 'plan.json');
+  const bad = path.join(dir, 'bad.json');
+  const allow = path.join(dir, 'allow.json');
+  fs.writeFileSync(good, JSON.stringify(tfPlan()));
+  fs.writeFileSync(bad, JSON.stringify(tfPlan({ lambda: { timeout: 900 } })));
+  fs.writeFileSync(allow, JSON.stringify({ ignore: ['api:*'] }));
+  const sink = () => { const s = { text: '', write: (t) => { s.text += t; } }; return s; };
+  const base = ['--cdk-out', cdkOut, '--tf-prefix', 'msaitf', '--tf-ssm-prefix', '/msaitf', '--allowlist', allow];
+  assert.equal(main([...base, '--tf-json', good], sink()), 0);
+  const o = sink();
+  assert.equal(main([...base, '--tf-json', bad], o), 1);
+  assert.match(o.text, /mismatch\s+lambda:summarizer-handler:timeout/);
+  const j = sink();
+  main([...base, '--tf-json', bad, '--json'], j);
+  assert.equal(JSON.parse(j.text).failed, true);
+  assert.equal(main(['--cdk-out', cdkOut], sink()), 2);
+  assert.equal(main(['--cdk-out', path.join(dir, 'nope'), '--tf-json', good], sink()), 2);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const CDK_OUT = process.env.CDK_OUT || path.join(__dirname, '..', 'cdk.out');
+test('synthesized app: every state machine definition resolves without leftover tokens', { skip: !fs.existsSync(path.join(CDK_OUT, 'MSAI-CoreStack.template.json')) && 'no cdk.out: run npx cdk synth --quiet' }, () => {
+  const templates = Object.fromEntries(
+    fs.readdirSync(CDK_OUT).filter((f) => f.endsWith('.template.json')).map((f) => [f.replace(/\.template\.json$/, ''), JSON.parse(fs.readFileSync(path.join(CDK_OUT, f), 'utf-8'))]),
+  );
+  const { model } = extractCdk(templates);
+  assert.ok(Object.keys(model.lambda).length >= 30, 'named Lambdas found');
+  assert.ok(Object.keys(model.sfn).length >= 10, 'state machines found');
+  for (const [k, v] of Object.entries(model.sfn)) {
+    assert.doesNotMatch(v.definition, /<<(ref|getatt|fn)/, `${k} has an unresolved reference`);
+  }
+  assert.ok(UNKNOWN);
+});
