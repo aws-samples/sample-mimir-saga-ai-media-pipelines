@@ -14,6 +14,12 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Upgrade steps
+
+- `ROUGH_CUT_FAILURE_NOTE` is now read by the `<prefix>-story-context-handler`
+  Lambda, not the rough-cut agent. If you set it to `false` on the agent, set
+  it on that Lambda instead.
+
 ### Fixed
 
 - A Generate Package cut no longer comes out short or with a gap in V1 when
@@ -30,6 +36,15 @@ upgrade to that version; a version without it needs only a redeploy. The
   soundbite are dropped (that audio plays from V1) and the rest are trimmed to
   the end of V1. A2 is not part of the Cutter timeline, so a 92 s cut was
   reported as 217 s with an `audio-past-v1` warning.
+- A failed rough cut now leaves a note producers can see: a Saga story note
+  (`/stories/{id}/notes`, as story research writes) titled `Rough cut failed
+  (<type>) - run <execution name>`, with the reason and what to do next. It
+  also covers timeouts and story-read failures, which the agent never saw.
+  The rough-cut state machine writes it through `story-context-handler`'s
+  existing Saga access, so no new permissions or secrets; a failed write
+  never changes the run's result. The `roughCutStatus` write is removed,
+  since Saga drops that field.
+  ([#77](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/77))
 
 ## [1.1.3] - 2026-12-09
 

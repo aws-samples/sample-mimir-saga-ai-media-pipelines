@@ -11,7 +11,7 @@
  * state machine. Each one copies the input of the fixture's reference
  * execution (a run on a fixed story), minus the legacy `mimirApiKey` field, so
  * no new content is needed. Rounds run one after another, so each round reads
- * the story status the previous round wrote. It then checks every run.
+ * the story notes the previous round wrote. It then checks every run.
  * `check` only reads; `--expect` grades the named runs as negative fixtures.
  *
  * A fixture with `"expect": "RoughCutNoVideo"` or `"RoughCutNoSoundbite"` is
@@ -50,10 +50,8 @@ const LOG_FLAGS = ['retrying once', 'failed non-fatally', 'V1 gap remains', 'poo
 // Errors the agent fails with on purpose. A fixture that expects one of them
 // is a negative fixture.
 const NEGATIVE_ERRORS = ['RoughCutNoVideo', 'RoughCutNoSoundbite'];
-// Errors the agent names in its failure note; any other agent error is noted
-// as RoughCutAgentError (rough_cut_agent.py _FAILURE_REASONS).
-const NOTE_ERRORS = ['RoughCutNoVideo', 'RoughCutNoSoundbite', 'ScriptAnalysisError',
-  'SourceMaterialError', 'TimelineAssemblyError'];
+// The [tag] a failed run's note ends with (#77).
+const { classify: noteClass } = require('../lambda/story-context-handler/failure-note');
 
 const span = (c) => Math.max(0, (c.end || 0) - (c.start || 0));
 
@@ -61,7 +59,8 @@ const span = (c) => Math.max(0, (c.end || 0) - (c.start || 0));
  * Pure verdict for one run. `run` = { type, status, errorName, failedState,
  * expectError, summary (execution output), finalResult (S3 artifact),
  * wordCounts ({itemId: words|null}), videoAssets, talkingVideoAssets,
- * agentSeconds, logFlags, storyStatusAfter ({present, value}) }.
+ * agentSeconds, logFlags, noteWrite ({written, reason}), storyNotesAfter
+ * ([{title, description}]) }.
  * Returns { verdict, checks: [{ level: PASS|WARN|FAIL|INVALID_FIXTURE, name, detail }] }.
  */
 function evaluateRun(run) {
@@ -74,7 +73,7 @@ function evaluateRun(run) {
 
   if (run.expectError) {
     expectedFailureChecks(run, add, failure);
-    storyStatusCheck(run, add);
+    failureNoteCheck(run, add);
     return finish(checks);
   }
 
@@ -88,7 +87,7 @@ function evaluateRun(run) {
   const quality = summary.v1DurationMs != null;
   if (run.status !== 'SUCCEEDED' || (!run.finalResult && !quality)) {
     if (run.status === 'SUCCEEDED') add(false, 'FAIL', 'artifact', 'final-result.json not found (older than 7 days?)');
-    storyStatusCheck(run, add);
+    failureNoteCheck(run, add);
     return finish(checks);
   }
   if (!run.finalResult) {
@@ -178,7 +177,7 @@ function evaluateRun(run) {
     add(run.agentSeconds <= MAX_AGENT_S, 'WARN', 'agent-time', `${Math.round(run.agentSeconds)}s`);
   }
   for (const f of run.logFlags || []) add(false, 'WARN', 'agent-log', f);
-  storyStatusCheck(run, add);
+  failureNoteCheck(run, add);
   return finish(checks);
 }
 
@@ -204,48 +203,52 @@ function expectedFailureChecks(run, add, failure) {
     `${run.status}${failure}, want FAILED with ${expect}`);
 }
 
-// roughCutStatus: the agent writes "Rough cut ready (<type>)" after a cut, or
-// "Rough cut failed (<type>): <reason> [<Error>]" when the agent fails. It is
-// read from the story as the next run's GatherStoryContext got it from Saga.
-// No later run on the story = no check (open the story to check it by hand).
-function storyStatusCheck(run, add) {
-  const s = run.storyStatusAfter;
-  if (!s) return;
-  if (run.status !== 'SUCCEEDED' && run.failedState !== 'InvokeRoughCutAgent') return; // agent not reached, no note
-  if (!s.present) {
-    add(false, 'WARN', 'rough-cut-status',
-      'Saga did not return roughCutStatus after this run (note write unverified, or ROUGH_CUT_FAILURE_NOTE off)');
+// Failure note (#77): a failed run's WriteFailureNote state writes a Saga story
+// note titled "Rough cut failed (<type>) - run <execution name>" whose text
+// ends with "[<tag>]". Graded from the run's own history (was it written?)
+// and, when a later run on the story read its notes, from the notes endpoint
+// as that run's GatherStoryContext got them. A success writes no note.
+function failureNoteCheck(run, add) {
+  if (run.status === 'SUCCEEDED' || run.noteWrite === undefined) return; // undefined: not collected
+  const w = run.noteWrite;
+  if (!w) {
+    add(false, 'WARN', 'failure-note', 'no WriteFailureNote in the history (run before #77, or the execution timed out)');
     return;
   }
-  const value = String(s.value || '');
-  let want = run.status === 'SUCCEEDED' ? 'Rough cut ready (' : 'Rough cut failed';
-  let ok = value.startsWith(want);
-  if (run.status !== 'SUCCEEDED' && run.errorName) {
-    const tag = NOTE_ERRORS.includes(run.errorName) ? run.errorName : 'RoughCutAgentError';
-    want += ` ... [${tag}]`;
-    ok = ok && value.endsWith(`[${tag}]`);
+  if (!w.written) {
+    add(false, 'WARN', 'failure-note', w.reason === 'disabled'
+      ? 'not written: ROUGH_CUT_FAILURE_NOTE is off' : `not written (${w.reason || 'unknown'})`);
+    return;
   }
+  const notes = run.storyNotesAfter;
+  if (!notes) {
+    add(true, 'FAIL', 'failure-note', 'written (not read back: no later run on the story)');
+    return;
+  }
+  const mine = notes.find((n) => String(n.title || '').endsWith(` - run ${run.name}`));
+  const tag = noteClass(run.errorName, run.failedState)[0];
+  const ok = !!mine && String(mine.description || '').endsWith(`[${tag}]`);
   // The note itself is not printed: it is read from the story.
-  add(ok, 'FAIL', 'rough-cut-status', ok ? 'note matches the run' : `note does not match "${want}"`);
+  add(ok, 'FAIL', 'failure-note', ok ? 'note on the story matches the run'
+    : mine ? `note does not end with [${tag}]` : 'written, but not in the story\'s notes on the next read');
 }
 
 /**
- * Give each run the story as the next run on the same story read it, unless
- * another run on that story ended in between. Each result carries storyId,
- * stopMs, gatherMs and storyStatusAtStart. shortcut: runs outside this batch
- * (a producer's click) are not seen and can write a note in between, and a
- * success that writes no note looks like one that rewrote an earlier "ready"
- * note; use fixture stories only the smoke check runs on.
+ * Give each run the story's notes as the next run on the same story read
+ * them, unless another run on that story ended in between. Each result
+ * carries storyId, stopMs, gatherMs and storyNotesAtStart. shortcut: runs
+ * outside this batch (a producer's click) are not seen; use fixture stories
+ * only the smoke check runs on.
  */
-function attachStoryStatus(results) {
+function attachStoryNotes(results) {
   for (const r of results) {
     if (!r.storyId || r.stopMs == null) continue;
     const same = results.filter((o) => o !== r && o.storyId === r.storyId);
-    const next = same.filter((o) => o.gatherMs != null && o.gatherMs >= r.stopMs && o.storyStatusAtStart)
+    const next = same.filter((o) => o.gatherMs != null && o.gatherMs >= r.stopMs && o.storyNotesAtStart)
       .sort((a, b) => a.gatherMs - b.gatherMs)[0];
     if (!next) continue;
     if (same.some((o) => o !== next && o.stopMs != null && o.stopMs > r.stopMs && o.stopMs <= next.gatherMs)) continue;
-    r.storyStatusAfter = next.storyStatusAtStart;
+    r.storyNotesAfter = next.storyNotesAtStart;
   }
   return results;
 }
@@ -331,7 +334,8 @@ function collect(smArn, nameOrArn, opts, expectError) {
   const output = ex.output ? JSON.parse(ex.output) : {};
   const events = history(arn);
   let assets = null;
-  let storyStatusAtStart = null;
+  let storyNotesAtStart = null;
+  let noteWrite = null;
   let gatherMs = null;
   let agentStart = null;
   let agentEnd = null;
@@ -342,9 +346,14 @@ function collect(smArn, nameOrArn, opts, expectError) {
       const ctx = JSON.parse(ev.stateExitedEventDetails.output || '{}');
       const payload = ctx.Payload || ctx;
       assets = (payload.assets || []).filter((a) => a && a.itemType === 'video');
-      // Only the status field is kept from the story.
-      const story = payload.story || {};
-      storyStatusAtStart = { present: 'roughCutStatus' in story, value: story.roughCutStatus };
+      // Only rough-cut failure notes are kept from the story's notes.
+      storyNotesAtStart = (payload.notes || []).filter((n) => n && /^Rough cut failed/.test(n.title || ''))
+        .map((n) => ({ title: n.title, description: n.description }));
+    }
+    if (name === 'WriteFailureNote' && ev.type === 'TaskStateExited') {
+      const out = JSON.parse(ev.stateExitedEventDetails.output || '{}');
+      const p = out.Payload || out;
+      noteWrite = { written: p.written === true, reason: p.reason };
     }
     if (name === 'InvokeRoughCutAgent' && ev.type === 'TaskStateEntered') agentStart = new Date(ev.timestamp);
     if (name === 'InvokeRoughCutAgent' && ev.type === 'TaskStateExited') agentEnd = new Date(ev.timestamp);
@@ -383,7 +392,8 @@ function collect(smArn, nameOrArn, opts, expectError) {
     storyId: input.storyId,
     gatherMs,
     stopMs: ex.stopDate ? +new Date(ex.stopDate) : null,
-    storyStatusAtStart,
+    storyNotesAtStart,
+    noteWrite,
   };
 }
 
@@ -394,13 +404,13 @@ function report(results) {
     const { verdict, checks } = evaluateRun(r);
     console.log(`\n${verdict.padEnd(15)} ${r.type || '?'} ${r.name}`);
     for (const c of checks) console.log(`  ${c.level.padEnd(15)} ${c.name}: ${c.detail}`);
-    if (!checks.some((c) => c.name === 'rough-cut-status')) unread++;
+    if (checks.some((c) => c.name === 'failure-note' && /not read back/.test(c.detail))) unread++;
     worst = Math.max(worst, verdict === 'FAIL' ? 1 : verdict === 'INVALID_FIXTURE' ? 2 : 0);
   }
   const fails = results.filter((r) => evaluateRun(r).verdict === 'FAIL').length;
   console.log(`\n${results.length} runs, ${fails} FAIL`);
   if (unread) {
-    console.log(`roughCutStatus not read for ${unread} runs (no later run on the story): open the story in Saga to check it`);
+    console.log(`Failure note not read back for ${unread} runs (no later run on the story): open the story's notes in Saga to check it`);
   }
   return worst === 1 || fails ? 1 : worst;
 }
@@ -448,7 +458,7 @@ function main() {
     const fixtures = JSON.parse(fs.readFileSync(opts.fixtures, 'utf8')).fixtures || [];
     const deadline = Date.now() + opts.waitMin * 60000;
     runs = [];
-    // Rounds run one after another, so round i+1 reads the story status round i wrote.
+    // Rounds run one after another, so round i+1 reads the story notes round i wrote.
     for (let i = 1; i <= opts.runs; i++) {
       const round = [];
       for (const f of fixtures) {
@@ -465,9 +475,9 @@ function main() {
       if (!waitFor(smArn, round.map((r) => r.name), deadline, opts.waitMin)) break;
     }
   }
-  process.exit(report(attachStoryStatus(runs.map((r) => collect(smArn, r.name, opts, r.expect)))));
+  process.exit(report(attachStoryNotes(runs.map((r) => collect(smArn, r.name, opts, r.expect)))));
 }
 
 if (require.main === module) main();
 
-module.exports = { evaluateRun, attachStoryStatus, parseCause, TARGET_MS, SPEECH_WORDS };
+module.exports = { evaluateRun, attachStoryNotes, parseCause, TARGET_MS, SPEECH_WORDS };

@@ -1,5 +1,6 @@
 const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
 const { S3VectorsClient, GetVectorsCommand } = require('@aws-sdk/client-s3vectors');
+const { writeFailureNote } = require('./failure-note');
 
 const secretsClient = new SecretsManagerClient();
 const s3VectorsClient = new S3VectorsClient();
@@ -161,6 +162,11 @@ async function enrichAssets(assets, mimirApiKey) {
 }
 
 exports.handler = async (event) => {
+  // The rough-cut failure path reuses this Lambda's Saga access to leave a
+  // note on the story (#77); see failure-note.js.
+  if (event && event.action === 'roughCutFailureNote') {
+    return writeFailureNote(event, { getSecret: getSecretValue });
+  }
   console.log('Story context handler received:', JSON.stringify(event, null, 2));
 
   const { storyId, sagaApiKeySecretArn, sagaApiUrlSecretArn, mimirApiKeySecretArn, mimirApiKey } = event;
