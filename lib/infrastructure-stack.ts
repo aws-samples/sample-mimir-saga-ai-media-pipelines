@@ -1860,6 +1860,10 @@ export class InfrastructureStack extends cdk.Stack {
             "FunctionName": storyContextHandler.functionArn,
             "Payload": {
               "action": "roughCutFailureNote",
+              // Passed explicitly, as GatherStoryContext gets them, so the
+              // note does not depend on the Lambda's environment.
+              "sagaApiKeySecretArn": sagaApiKeySecret.secretArn,
+              "sagaApiUrlSecretArn": sagaApiUrlSecret.secretArn,
               "storyId": "{% $states.context.Execution.Input.storyId ? $states.context.Execution.Input.storyId : '' %}",
               "roughCutType": "{% $states.context.Execution.Input.roughCutType ? $states.context.Execution.Input.roughCutType : 'ai-vo' %}",
               "executionName": "{% $states.context.Execution.Name %}",
