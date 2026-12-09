@@ -71,6 +71,12 @@ upgrade to that version; a version without it needs only a redeploy. The
   never changes the run's result. The `roughCutStatus` write is removed,
   since Saga drops that field.
   ([#77](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/77))
+- Fresh builds of the `mimir-mcp-server` image start again. Its requirements
+  allowed mcp 2.x, which removed `mcp.server.fastmcp`, so the server exited
+  on import. It now requires `mcp>=1.30.0,<2`: capped below 2, with the floor
+  raised past the 1.x versions that have open advisories. Thanks
+  @vishalhabib99
+  ([#40](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/40)).
 
 ## [1.1.3] - 2026-12-09
 
