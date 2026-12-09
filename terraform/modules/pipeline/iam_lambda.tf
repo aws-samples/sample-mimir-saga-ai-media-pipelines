@@ -421,12 +421,12 @@ locals {
         {
           Action   = "bedrock-agentcore:InvokeAgentRuntime"
           Effect   = "Allow"
-          Resource = "arn:aws:bedrock-agentcore:${local.region}:${local.account_id}:runtime/*"
+          Resource = "arn:${local.partition}:bedrock-agentcore:${local.region}:${local.account_id}:runtime/*"
         },
         {
           Action   = "ssm:GetParameter"
           Effect   = "Allow"
-          Resource = "arn:aws:ssm:${local.region}:${local.account_id}:parameter/fonn-custom-actions/agentcore/*"
+          Resource = "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter${var.ssm_prefix}/fonn-custom-actions/agentcore/*"
         },
         {
           Action   = "states:SendTaskFailure"
@@ -574,7 +574,7 @@ locals {
         {
           Action   = "s3:GetObject"
           Effect   = "Allow"
-          Resource = "arn:aws:s3:::*/*"
+          Resource = "arn:${local.partition}:s3:::*/*"
         },
       ]
     }
@@ -958,8 +958,8 @@ locals {
           Action = "ssm:GetParameter"
           Effect = "Allow"
           Resource = [
-            "arn:aws:ssm:${local.region}:${local.account_id}:parameter/agentcore/shared/memory-id",
-            "arn:aws:ssm:${local.region}:${local.account_id}:parameter/agentcore/xml_processor_agent/runtime-arn",
+            "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter${var.ssm_prefix}/agentcore/shared/memory-id",
+            "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter${var.ssm_prefix}/agentcore/xml_processor_agent/runtime-arn",
           ]
         },
       ]
