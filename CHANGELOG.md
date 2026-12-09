@@ -25,11 +25,12 @@ upgrade to that version; a version without it needs only a redeploy. The
   soundbite. The agent places the best soundbite that Source Material
   matched (one that leaves room for the live read first, then match
   confidence, then relevance), centred between B-roll cover. When Source
-  Material matched no soundbite, the run fails with `RoughCutNoSoundbite`.
-  Part of
-  [#27](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/27):
-  a story whose script analysis finds no soundbite section still fails
-  rather than getting one from the clips.
+  Material matched no soundbite (for example, script analysis wrote no
+  soundbite section), the agent takes one from the story's own talking
+  clips: the video item whose transcript best matches the story, cut to
+  whole sentences, skipping the interviewer's questions. Only a story with
+  no talking clip fails, with `RoughCutNoSoundbite`. Fixes
+  [#27](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/27).
 - The rough-cut state machine now stops after 60 minutes and the
   story-research state machine after 15. Both timeouts were set in CDK but
   never reached the deployed definitions, because CDK drops `timeout` for a
