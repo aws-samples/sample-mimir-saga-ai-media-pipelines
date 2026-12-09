@@ -172,6 +172,11 @@ Saga key and URL the feeds use (`saga-feeds-saga-api-*`). The generated
 secrets, the Mimir webhook token and the Saga actions API key, are always
 created by the module.
 
+Each existing secret must hold the bare value as its secret string (the API
+key or the URL, not JSON), as the module's own secrets do: the Lambdas and
+agents read `SecretString` as is. The pipeline only reads these secrets and
+never writes or rotates them.
+
 If a secret is encrypted with a customer managed KMS key, list the key ARNs in
 `kms_key_arns`: every role that reads one of the given secrets gets
 `kms:Decrypt` on them, limited to calls through Secrets Manager

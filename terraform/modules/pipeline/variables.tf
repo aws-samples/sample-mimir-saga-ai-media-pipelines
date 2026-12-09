@@ -181,7 +181,7 @@ variable "secret_values_version" {
 }
 
 variable "mimir_api_key_secret_arn" {
-  description = "ARN of an existing Secrets Manager secret holding the Mimir API key. When set, the module creates no mimir-api-key secret or value (mimir_api_key is ignored) and every consumer reads this ARN."
+  description = "ARN of an existing Secrets Manager secret holding the Mimir API key as its plain secret string (not JSON). When set, the module creates no mimir-api-key secret or value (mimir_api_key is ignored) and every consumer reads this ARN."
   type        = string
   default     = null
 
@@ -192,7 +192,7 @@ variable "mimir_api_key_secret_arn" {
 }
 
 variable "saga_api_key_secret_arn" {
-  description = "ARN of an existing Secrets Manager secret holding the Saga API key. When set, the module creates no saga-api-key secret (nor the saga-feeds-saga-api-key copy) or value, and every consumer, the Saga feeds included, reads this ARN."
+  description = "ARN of an existing Secrets Manager secret holding the Saga API key as its plain secret string (not JSON). When set, the module creates no saga-api-key secret (nor the saga-feeds-saga-api-key copy) or value, and every consumer, the Saga feeds included, reads this ARN."
   type        = string
   default     = null
 
@@ -203,7 +203,7 @@ variable "saga_api_key_secret_arn" {
 }
 
 variable "saga_api_url_secret_arn" {
-  description = "ARN of an existing Secrets Manager secret holding the Saga API base URL. When set, the module creates no saga-api-url secret (nor the saga-feeds-saga-api-url copy) or value, and every consumer, the Saga feeds included, reads this ARN."
+  description = "ARN of an existing Secrets Manager secret holding the Saga API base URL as its plain secret string (not JSON). When set, the module creates no saga-api-url secret (nor the saga-feeds-saga-api-url copy) or value, and every consumer, the Saga feeds included, reads this ARN."
   type        = string
   default     = null
 
