@@ -49,3 +49,19 @@ if _runtime is None or not hasattr(_runtime, "BedrockAgentCoreApp") or \
     _runtime = MagicMock()
     _runtime.BedrockAgentCoreApp = lambda *a, **k: _FakeAgentCoreApp()
     sys.modules["bedrock_agentcore.runtime"] = _runtime
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_transcript_cache(monkeypatch):
+    """Clear the agent's per-run transcript cache between tests, so one test's
+    fake transcripts never leak into the next. Also stub the agent's Saga
+    story-status write, which failed runs now call too, so no test reaches
+    Secrets Manager or Saga (tests that check it patch it themselves)."""
+    agent = sys.modules.get("rough_cut_agent")
+    if agent is not None and hasattr(agent, "_reset_transcript_cache"):
+        agent._reset_transcript_cache()
+        monkeypatch.setattr(agent, "update_story_status", MagicMock())
+    yield

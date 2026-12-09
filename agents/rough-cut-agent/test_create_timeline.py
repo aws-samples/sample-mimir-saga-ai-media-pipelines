@@ -527,3 +527,22 @@ class TestFrameAlignedPayload:
         assert item_refs["item-1"]["frameDurationInSeconds"] == {
             "numerator": 1001, "denominator": 30000
         }
+
+
+class TestV1AudioGain:
+    """V1 audio gain: soundbites full, cover at nat-sound gain, muted cover silent (#22)."""
+
+    def test_gain_per_clip_kind(self):
+        seq = _make_multitrack_sequence(v1_clips=[
+            {"mimirItemId": "sot", "start": 0, "inPoint": 0, "outPoint": 4000},
+            {"mimirItemId": "quiet", "start": 4000, "inPoint": 0, "outPoint": 4000,
+             "brollCover": True},
+            {"mimirItemId": "talk", "start": 8000, "inPoint": 0, "outPoint": 4000,
+             "brollCover": True, "muteAudio": True},
+        ])
+        _, _, payload, _ = _build_multitrack_timeline_payload(seq, {})
+        gains = [(c["gainMultiplier"]["numerator"], c["gainMultiplier"]["denominator"])
+                 for c in payload["audioTracks"][0]]
+        from tools import NAT_SOUND_GAIN
+        assert gains == [(1, 1), NAT_SOUND_GAIN, (0, 1)]
+        assert len(payload["audioTracks"][1]) == 3  # both channels written

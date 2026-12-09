@@ -2,7 +2,7 @@ from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from strands import Agent
 from strands.models import BedrockModel
 from prompts import SCRIPT_ANALYSIS_PROMPT, SOURCE_MATERIAL_PROMPT, TIMELINE_ASSEMBLY_PROMPT
-from profiles import get_profile, DEFAULT_ROUGH_CUT_TYPE, ROUGH_CUT_PROFILES
+from profiles import get_profile, DEFAULT_ROUGH_CUT_TYPE, ROUGH_CUT_PROFILES, SHORT_FORM_LENGTH_TOLERANCE, PACKAGE_LENGTH_TOLERANCE, failure_note_enabled
 from tools import get_transcript, get_generated_transcript, query_embeddings, get_mimir_item_details, create_timeline, update_story_status, get_word_timing, generate_voiceover, upload_voiceover_to_mimir, create_or_update_linear_instance, _build_linear_instance_slate, sanitize_for_tts, synthesize_speech_mp3
 import json
 import logging
@@ -34,6 +34,8 @@ stepfunctions = boto3.client('stepfunctions')
 # Task tokens that already got a SendTaskSuccess/SendTaskFailure, so invoke()'s
 # outer handler only reports errors that no stage reported.
 _callback_sent: set = set()
+# Task token -> the error name sent with SendTaskFailure, for the failure note.
+_failure_errors: dict = {}
 
 
 def send_task_success(task_token: str, timeline_item_id: str, summary: dict):
@@ -56,6 +58,7 @@ def send_task_success(task_token: str, timeline_item_id: str, summary: dict):
 
 def send_task_failure(task_token: str, error: str, cause: str):
     """Send failure callback to Step Functions with error details."""
+    _failure_errors[task_token] = error
     try:
         stepfunctions.send_task_failure(
             taskToken=task_token,
@@ -66,6 +69,64 @@ def send_task_failure(task_token: str, error: str, cause: str):
         logger.info(f"SendTaskFailure sent: {error}")
     except Exception as e:
         logger.error(f"Failed to send task failure: {e}")
+
+
+class RoughCutQualityError(Exception):
+    """The run would produce an unusable cut, so it fails instead.
+
+    ``error_name`` is the error the agent sends with SendTaskFailure; the state
+    machine carries it into the execution's failure cause.
+    """
+    error_name = "RoughCutQualityError"
+
+
+class RoughCutNoVideo(RoughCutQualityError):
+    """No video to cut: the story has no video asset, or V1 ended up empty."""
+    error_name = "RoughCutNoVideo"
+
+
+class RoughCutNoSoundbite(RoughCutQualityError):
+    """A VOSOT has no soundbite on V1 and Source Material found none to place."""
+    error_name = "RoughCutNoSoundbite"
+
+
+# Producer-facing reason per failure error. Fixed text only: never the
+# exception message, which can carry item ids, URLs or model output.
+_FAILURE_REASONS = {
+    "RoughCutNoVideo": "the story has no usable video",
+    "RoughCutNoSoundbite": "no soundbite was found in the story's video",
+    "ScriptAnalysisError": "the script could not be analysed",
+    "SourceMaterialError": "the script could not be matched to the story's media",
+    "TimelineAssemblyError": "the timeline could not be built",
+}
+_FAILURE_NOTE_FALLBACK = ("RoughCutAgentError", "an internal error stopped the run")
+
+
+def _failure_note(error_name: str, label: str = "") -> str:
+    """Short story-status text for a failed run, e.g. ``Rough cut failed
+    (Generate VOSOT): no soundbite was found in the story's video
+    [RoughCutNoSoundbite]``. Unknown errors get the generic reason."""
+    if error_name not in _FAILURE_REASONS:
+        error_name, reason = _FAILURE_NOTE_FALLBACK
+    else:
+        reason = _FAILURE_REASONS[error_name]
+    return f"Rough cut failed{f' ({label})' if label else ''}: {reason} [{error_name}]"
+
+
+def _post_story_note(story_id: str, note: str) -> None:
+    """Best effort: write *note* to the story through the same story-status
+    PATCH the success path uses. Off with ROUGH_CUT_FAILURE_NOTE=false. Logs
+    only the error type and HTTP status on failure (the request URL comes
+    from a secret)."""
+    if not story_id or not failure_note_enabled():
+        return
+    try:
+        update_story_status(story_id=story_id, status_note=note)
+        logger.info(f"Story status note written for {story_id}")
+    except Exception as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        logger.warning(f"Could not write the story status note: {type(e).__name__}"
+                       + (f" (HTTP {status})" if status else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -1565,6 +1626,24 @@ def _normalize_primary_sequence(assembly: dict, script_analysis: dict,
                 f"{moved} repositioned, total {pos}ms")
 
 
+def _track_clips(assembly: dict, track_id: int) -> list:
+    """The clips on track *track_id* (1 = V1, 2 = V2, 3 = A1, 4 = A2), or []."""
+    for track in assembly.get("sequenceDetails", {}).get("tracks", []):
+        if track.get("id") == track_id:
+            return track.get("clips") or []
+    return []
+
+
+def _v1_track(assembly: dict) -> dict:
+    """The assembly's V1 track, created (empty) when the model left it out."""
+    tracks = assembly.setdefault("sequenceDetails", {}).setdefault("tracks", [])
+    v1 = next((t for t in tracks if t.get("id") == 1), None)
+    if v1 is None:
+        v1 = {"id": 1, "name": "V1 - A-roll", "mediaType": "video", "clips": []}
+        tracks.insert(0, v1)
+    return v1
+
+
 def _short_form_target_ms(shot_config: dict = None) -> int:
     """Target TRT in ms for a short-form cut, else 0.
 
@@ -1839,24 +1918,166 @@ def _broll_eligible_item_ids(enriched_assets, max_words=50):
     clip and excluded. Returns None when transcripts can't be read (no staging
     bucket), signalling the caller to fall back to all clips.
     """
+    if not os.environ.get("TRANSCRIPT_STAGING_BUCKET", ""):
+        return None
+    # No transcript on file (0 words) → almost certainly B-roll cover.
+    return [a["mimirItemId"] for a in enriched_assets
+            if a.get("mimirItemId") and a.get("hasEmbeddings")
+            and (_transcript_word_count(a["mimirItemId"]) or 0) < max_words]
+
+
+# A clip with at least this many transcript words is a talking clip (interview,
+# standup, press conference). The same threshold as _broll_eligible_item_ids
+# and the post-deploy smoke check.
+_TALKING_MIN_WORDS = 50
+
+# Generated transcripts read from the staging bucket, keyed by (bucket, item).
+# run_timeline_assembly clears it at the start of each run.
+_transcript_cache: dict = {}
+
+
+def _reset_transcript_cache() -> None:
+    _transcript_cache.clear()
+
+
+def _staged_transcript(mimir_item_id: str):
+    """The generated transcript for *mimir_item_id* from the staging bucket
+    (``{fullTranscript, sentences: [{text, startTime, endTime, words}]}``,
+    times in seconds), ``{}`` when there is none, or None when no staging
+    bucket is configured."""
     staging = os.environ.get("TRANSCRIPT_STAGING_BUCKET", "")
     if not staging:
         return None
-    s3 = boto3.client("s3")
-    eligible = []
-    for a in enriched_assets:
-        mid = a.get("mimirItemId", "")
-        if not mid or not a.get("hasEmbeddings"):
-            continue
+    key = (staging, mimir_item_id)
+    if key not in _transcript_cache:
         try:
-            resp = s3.get_object(Bucket=staging, Key=f"transcripts/{mid}/transcript.json")
-            word_count = len(json.loads(resp["Body"].read()).get("fullTranscript", "").split())
-            if word_count < max_words:
-                eligible.append(mid)
+            resp = boto3.client("s3").get_object(
+                Bucket=staging, Key=f"transcripts/{mimir_item_id}/transcript.json")
+            data = json.loads(resp["Body"].read())
+            _transcript_cache[key] = data if isinstance(data, dict) else {}
         except Exception:
-            # No transcript on file → almost certainly B-roll cover.
-            eligible.append(mid)
-    return eligible
+            _transcript_cache[key] = {}
+    return _transcript_cache[key]
+
+
+def _transcript_word_count(mimir_item_id: str):
+    """Words in the item's generated transcript; None without a staging bucket."""
+    transcript = _staged_transcript(mimir_item_id)
+    if transcript is None:
+        return None
+    return len(str(transcript.get("fullTranscript") or "").split())
+
+
+def _transcript_sentences(mimir_item_id: str) -> list:
+    """The item's transcript sentences as dicts with ``startMs``, ``endMs``,
+    ``text`` and ``words`` (each ``{startMs, endMs}``), in time order. Entries
+    without usable times are skipped; [] when there is no transcript."""
+    out = []
+    for s in (_staged_transcript(mimir_item_id) or {}).get("sentences") or []:
+        try:
+            start = int(round(float(s["startTime"]) * 1000))
+            end = int(round(float(s["endTime"]) * 1000))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+        words = []
+        for w in s.get("words") or []:
+            try:
+                ws, we = int(round(float(w["startTime"]) * 1000)), int(round(float(w["endTime"]) * 1000))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if we > ws:
+                words.append({"startMs": ws, "endMs": we})
+        out.append({"startMs": start, "endMs": end, "text": str(s.get("text") or ""),
+                    "words": words})
+    return sorted(out, key=lambda s: s["startMs"])
+
+
+# Common words of four or more letters that say nothing about a story.
+_QUERY_STOPWORDS = frozenset(
+    "about after again also back been before being from have here into just know "
+    "like more much only over really said says some than that their them then "
+    "there these they this those very want were what when where which while will "
+    "with would your going think".split())
+
+
+def _query_terms(text: str) -> set:
+    """Lower-case content words (4+ letters, no stopwords) of *text*."""
+    return {w for w in re.findall(r"[a-z']{4,}", (text or "").lower())
+            if w not in _QUERY_STOPWORDS}
+
+
+def _frame_floor_ms(ms: int) -> int:
+    """*ms* rounded down to a whole 29.97 fps frame (1001/30 ms)."""
+    return int(int(ms * 30 // 1001) * 1001 // 30)
+
+
+def _pool_soundbite(enriched_assets: list, query_text: str, shot_config: dict = None):
+    """VOSOT (#27): pick a soundbite from the story's own video when Source
+    Material has no pkg_sot candidate (Script Analysis wrote no pkg_sot
+    section, so nothing was matched).
+
+    Talking clips are video items with at least _TALKING_MIN_WORDS transcript
+    words. In each, the bite window is a run of whole transcript sentences, none
+    of them a question (the interviewer's), lasting between the minimum shot
+    length and the profile's soundbite cap (``max_soundbite_s``, else the time
+    the live read leaves in the target). A window scores by the story-query
+    terms it shares (title and script text), then by its clip's transcript
+    words (the main talking clip), then by length, then input order.
+
+    Returns a V1 clip dict, or None when no talking clip has a usable window.
+    """
+    shot = shot_config or {}
+    target_ms = int(shot.get("target_video_duration_s", 30) * 1000)
+    max_ms = int((shot.get("max_soundbite_s") or 0) * 1000) or max(
+        1000, target_ms - int(shot.get("script_duration_s", 20) * 1000))
+    min_ms = min(max_ms, int(shot.get("min_shot_duration_s", 3) * 1000))
+    query = _query_terms(query_text)
+
+    best, best_key = None, None
+    for order, asset in enumerate(enriched_assets or []):
+        mid = asset.get("mimirItemId")
+        if not mid or asset.get("itemType") != "video":
+            continue
+        words = _transcript_word_count(mid) or 0
+        if words < _TALKING_MIN_WORDS:
+            continue
+        sentences = _transcript_sentences(mid)
+        for i, first in enumerate(sentences):
+            if _is_question(first["text"]):
+                continue
+            terms = set()
+            for last in sentences[i:]:
+                if _is_question(last["text"]):
+                    break
+                dur = last["endMs"] - first["startMs"]
+                if dur > max_ms and last is first:
+                    # One sentence longer than the cap: end at the last word
+                    # that fits.
+                    ends = [w["endMs"] for w in first["words"]
+                            if w["endMs"] <= first["startMs"] + max_ms]
+                    dur = (max(ends) - first["startMs"]) if ends else 0
+                    if dur < min_ms:
+                        break
+                    last = None  # no further sentence can join this window
+                elif dur > max_ms:
+                    break
+                terms |= _query_terms((last or first)["text"])
+                if dur < min_ms:
+                    continue
+                key = (len(terms & query), words, dur, -order, -i)
+                if best_key is None or key > best_key:
+                    best_key = key
+                    best = {"mimirItemId": mid, "inPoint": first["startMs"],
+                            "outPoint": first["startMs"] + _frame_floor_ms(dur)}
+                if last is None:
+                    break
+    if best is None:
+        return None
+    dur = best["outPoint"] - best["inPoint"]
+    best.update({"start": 0, "end": dur, "duration": dur})
+    return best
 
 
 def _query_broll_candidates(bedrock, s3vectors_client, vector_bucket, index_name,
@@ -2016,6 +2237,269 @@ def _fill_v1_per_section(script_analysis, total_ms, enriched_assets, shot_config
     return fillers
 
 
+_CONFIDENCE_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def _sot_section_candidates(source_material: dict):
+    """Yield (index, section, candidate) for the pkg_sot candidates that are not
+    B-roll. run_source_material also injects B-roll candidates into pkg_sot
+    sections (``assetType: broll``, ``trackPlacement: v2_broll``); those are
+    cover, not soundbites."""
+    for order, seg in enumerate((source_material or {}).get("candidateSegments", [])):
+        section = seg.get("scriptSection", "")
+        if not section.startswith("pkg_sot"):
+            continue
+        for cand in seg.get("candidates", []):
+            if cand.get("assetType") == "broll" or cand.get("trackPlacement") == "v2_broll":
+                continue
+            yield order, section, cand
+
+
+def _sot_candidates(source_material: dict) -> list:
+    """Soundbite candidates that can be placed: pkg_sot candidates with a Mimir
+    item and usable in/out points. Returns dicts with ``section``, ``order``
+    (position in candidateSegments), ``candidate``, ``inMs``, ``outMs``.
+    """
+    found = []
+    for order, section, cand in _sot_section_candidates(source_material):
+        try:
+            in_ms = int(float(cand.get("inPointMs")))
+            out_ms = int(float(cand.get("outPointMs")))
+        except (TypeError, ValueError):
+            continue
+        if not cand.get("mimirItemId") or in_ms < 0 or out_ms <= in_ms:
+            continue
+        found.append({"section": section, "order": order, "candidate": cand,
+                      "inMs": in_ms, "outMs": out_ms})
+    return found
+
+
+def _ensure_soundbite(assembly: dict, source_material: dict, shot_config: dict = None,
+                      enriched_assets: list = None, query_text: str = ""):
+    """VOSOT (#27): put a soundbite on V1 when the model placed none.
+
+    Soundbite placement used to be left to the model. When it put no clip on
+    V1, the rebuild took the live-read branch and the VOSOT came out as a plain
+    VO. This inserts ONE soundbite, the VOSOT convention, picked
+    deterministically from the Source Material candidates:
+
+    1. Fit: a bite that leaves room for the live VO read
+       (target video - script duration, 10 s by default) beats one that only
+       fits the target video length, which beats a longer one (shortest first).
+    2. Then ``matchConfidence`` (high, medium, low, unset), then
+       ``relevanceScore`` (highest first), then script order.
+
+    The clip goes on V1 at 0; _normalize_primary_sequence then places it by its
+    pkg_sot section and centres it in the short-form target, and
+    _rebuild_broll_tracks fills the cover head and tail, as for a soundbite the
+    model placed.
+
+    With no placeable candidate (Script Analysis wrote no pkg_sot section, or
+    its candidates have no usable points), the bite comes from the story's own
+    talking clips instead (_pool_soundbite).
+
+    Returns the inserted clip, or None when V1 already holds a clip from a
+    pkg_sot candidate (placed by the model, with or without usable points).
+    Raises RoughCutNoSoundbite when neither Source Material nor the input pool
+    has a soundbite to place.
+    """
+    sot_items = {cand["mimirItemId"] for _, _, cand in _sot_section_candidates(source_material)
+                 if cand.get("mimirItemId")}
+    if any(clip.get("mimirItemId") in sot_items for clip in _track_clips(assembly, 1)):
+        return None
+    candidates = _sot_candidates(source_material)
+    if not candidates:
+        clip = _pool_soundbite(enriched_assets, query_text, shot_config)
+        if clip is None:
+            raise RoughCutNoSoundbite(
+                "VOSOT has no soundbite: the model placed none on V1, Source Material "
+                "matched no pkg_sot clip, and no video item in the story has a talking "
+                f"clip (>= {_TALKING_MIN_WORDS} transcript words with sentence timings)")
+        _v1_track(assembly).setdefault("clips", []).append(clip)
+        logger.warning(
+            f"VOSOT: no soundbite on V1 and no pkg_sot candidate; placed a "
+            f"{clip['duration']}ms bite from the story's talking clips (#27)")
+        return clip
+
+    shot = shot_config or {}
+    target_ms = int(shot.get("target_video_duration_s", 30) * 1000)
+    room_ms = max(0, target_ms - int(shot.get("script_duration_s", 20) * 1000))
+
+    def rank(c):
+        dur = c["outMs"] - c["inMs"]
+        tier = 0 if dur <= room_ms else (1 if dur <= target_ms else 2)
+        try:
+            relevance = float(c["candidate"].get("relevanceScore") or 0)
+        except (TypeError, ValueError):
+            relevance = 0.0
+        return (tier, dur if tier == 2 else 0,
+                _CONFIDENCE_RANK.get(c["candidate"].get("matchConfidence"), 3),
+                -relevance, c["order"])
+
+    best = min(candidates, key=rank)
+    dur = best["outMs"] - best["inMs"]
+    clip = {"mimirItemId": best["candidate"]["mimirItemId"],
+            "start": 0, "end": dur, "duration": dur,
+            "inPoint": best["inMs"], "outPoint": best["outMs"]}
+
+    _v1_track(assembly).setdefault("clips", []).append(clip)
+    logger.warning(
+        f"VOSOT: the model placed no soundbite on V1; inserted {best['section']} "
+        f"({dur}ms, confidence {best['candidate'].get('matchConfidence') or 'unset'}) "
+        f"from {len(candidates)} candidate(s) (#27)")
+    return clip
+
+
+def _is_talking_item(mimir_item_id: str) -> bool:
+    """The item's transcript has at least _TALKING_MIN_WORDS words."""
+    return (_transcript_word_count(mimir_item_id) or 0) >= _TALKING_MIN_WORDS
+
+
+def _mute_talking_cover(assembly: dict) -> int:
+    """#22: no second voice under the voice-over.
+
+    After the rebuild, every V1 cover clip from a talking item gets
+    ``muteAudio`` (the payload builder writes its audio at gain 0), and A2
+    clips from talking items that are not a V1 soundbite are dropped. A2 is
+    not written to Cutter (audio comes from V1/V2), so the A2 drop only keeps
+    the saved sequence honest. Returns the number of muted cover clips.
+    """
+    v1 = _track_clips(assembly, 1)
+    muted = 0
+    for clip in v1:
+        if clip.get("brollCover") and _is_talking_item(clip.get("mimirItemId", "")):
+            clip["muteAudio"] = True
+            muted += 1
+    soundbite_items = {c.get("mimirItemId") for c in v1 if not c.get("brollCover")}
+    for track in assembly.get("sequenceDetails", {}).get("tracks", []):
+        if track.get("id") != 4 or not track.get("clips"):
+            continue
+        keep = [c for c in track["clips"]
+                if c.get("mimirItemId") in soundbite_items
+                or not _is_talking_item(c.get("mimirItemId", ""))]
+        if len(keep) != len(track["clips"]):
+            logger.info(f"Dropped {len(track['clips']) - len(keep)} A2 clip(s) from "
+                        f"talking clips outside a soundbite (#22)")
+            track["clips"] = keep
+    if muted:
+        logger.warning(f"{muted} V1 cover clip(s) come from talking clips; their audio "
+                       f"is muted (#22)")
+    return muted
+
+
+def _clip_ms(clip: dict) -> int:
+    """A clip's length: ``duration``, else outPoint - inPoint."""
+    dur = clip.get("duration") or 0
+    if dur <= 0:
+        dur = max(0, (clip.get("outPoint") or 0) - (clip.get("inPoint") or 0))
+    return int(dur)
+
+
+def _trim_soundbite(clip: dict, max_ms: int, min_ms: int) -> bool:
+    """Shorten *clip* to at most *max_ms*, keeping its in-point.
+
+    The new out-point is the last transcript sentence end that fits, else the
+    last word end, else ``in + max_ms``; ends earlier than ``in + min_ms`` are
+    not used. The length is snapped down to a whole 29.97 fps frame. Returns
+    True when the clip changed.
+    """
+    if _clip_ms(clip) <= max_ms:
+        return False
+    in_ms = int(clip.get("inPoint") or 0)
+    lo, hi = in_ms + min_ms, in_ms + max_ms
+    sentences = _transcript_sentences(clip.get("mimirItemId", ""))
+    ends = [s["endMs"] for s in sentences if lo <= s["endMs"] <= hi]
+    if not ends:
+        ends = [w["endMs"] for s in sentences for w in s["words"] if lo <= w["endMs"] <= hi]
+    dur = _frame_floor_ms((max(ends) if ends else hi) - in_ms)
+    start = clip.get("start", 0) or 0
+    clip.update({"outPoint": in_ms + dur, "duration": dur, "end": start + dur})
+    return True
+
+
+def _cap_soundbites(assembly: dict, source_material: dict, shot_config: dict = None):
+    """Apply the profile's soundbite caps to the V1 clips (#13, #29).
+
+    Runs before the re-layout, when every V1 clip is a soundbite (cover is
+    added by the rebuild). Caps come from the shot config and are off when
+    unset (VO, AI VO):
+
+    - ``max_soundbite_s``: each bite is trimmed to this length (VOSOT 10 s).
+    - ``max_soundbite_count``: only the best N bites stay (VOSOT 1).
+    - ``max_soundbite_share``: soundbites fill at most this share of V1
+      (Package 50%). V1 is the soundbites plus the A1 voice-over packed back
+      to back, so the soundbite budget is ``VO * share / (1 - share)``, and
+      also at most ``target * (1 + length_tolerance) - VO`` so V1 stays inside
+      the target tolerance. With no VO on A1 only the length limit applies.
+      Bites are kept best first; the first one over the budget is trimmed to
+      what is left when that is at least the minimum shot length, and the
+      rest are dropped. The best bite always stays.
+
+    Best = the bite's Source Material pkg_sot candidate by ``matchConfidence``,
+    then ``relevanceScore``, then script order; bites from no candidate rank
+    last, in timeline order. Returns ``(before, after)`` as (count, ms) pairs,
+    or None when no cap applies.
+    """
+    shot = shot_config or {}
+    max_count = shot.get("max_soundbite_count")
+    max_ms = int((shot.get("max_soundbite_s") or 0) * 1000)
+    share = shot.get("max_soundbite_share")
+    bites = _track_clips(assembly, 1)
+    if not bites or not (max_count or max_ms or share):
+        return None
+    min_ms = int(shot.get("min_shot_duration_s", 3) * 1000)
+
+    best_cand = {}
+    for order, _section, cand in _sot_section_candidates(source_material):
+        mid = cand.get("mimirItemId")
+        try:
+            relevance = float(cand.get("relevanceScore") or 0)
+        except (TypeError, ValueError):
+            relevance = 0.0
+        key = (_CONFIDENCE_RANK.get(cand.get("matchConfidence"), 3), -relevance, order)
+        if mid and (mid not in best_cand or key < best_cand[mid]):
+            best_cand[mid] = key
+    ranked = sorted(bites, key=lambda c: (best_cand.get(c.get("mimirItemId"), (4, 0, 0)),
+                                          c.get("start", 0) or 0))
+    before = (len(bites), sum(_clip_ms(c) for c in bites))
+
+    if max_ms:
+        for c in ranked:
+            _trim_soundbite(c, max_ms, min_ms)
+    if max_count:
+        ranked = ranked[:max_count]
+    if share:
+        vo_ms = sum(_clip_ms(c) for c in _track_clips(assembly, 3))
+        target_ms = int(shot.get("target_video_duration_s", 0) * 1000)
+        budget = (target_ms * (1 + (shot.get("length_tolerance") or 0)) - vo_ms
+                  if target_ms else float("inf"))
+        if vo_ms > 0 and share < 1:
+            budget = min(budget, vo_ms * share / (1 - share))
+        kept, left = [], budget
+        for c in ranked:
+            if _clip_ms(c) <= left:
+                kept.append(c)
+                left -= _clip_ms(c)
+            elif left >= min_ms:
+                _trim_soundbite(c, int(left), min_ms)
+                kept.append(c)
+                left -= _clip_ms(c)
+        if not kept:
+            _trim_soundbite(ranked[0], max(min_ms, int(budget)), min_ms)
+            kept = ranked[:1]
+        ranked = kept
+
+    keep = {id(c) for c in ranked}
+    _v1_track(assembly)["clips"] = [c for c in bites if id(c) in keep]
+    after = (len(ranked), sum(_clip_ms(c) for c in ranked))
+    if after != before:
+        logger.warning(
+            f"Soundbite caps: V1 soundbites {before[0]} ({before[1]}ms) -> "
+            f"{after[0]} ({after[1]}ms) (count cap {max_count}, length cap "
+            f"{max_ms or None}ms, share cap {share})")
+    return before, after
+
+
 def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis: dict,
                           shot_config: dict = None) -> None:
     """Rebuild B-roll placement across V1 and V2 (broadcast track layout).
@@ -2049,11 +2533,14 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
     vo_track = tracks_by_id.get(3, {})
 
     if not v2_track:
+        logger.warning("No V2 track in the assembly — skipping B-roll rebuild")
         return
 
     # Get item IDs with embeddings
     item_ids = [a["mimirItemId"] for a in enriched_assets if a.get("hasEmbeddings")]
     if not item_ids:
+        logger.warning("No assets with embeddings — skipping B-roll rebuild, V1 keeps "
+                       "only the model's clips")
         return
 
     s3vectors_client = boto3.client("s3vectors")
@@ -2157,6 +2644,23 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
     broll_ids = [i for i in item_ids if i not in v1_item_ids]
     if not broll_ids:
         broll_ids = item_ids
+    # #22: cover plays under the voice-over (AI voice or live read), so keep
+    # talking clips (interviews, standups, a pre-produced package) out of the
+    # pool, as the per-section path does. With fewer than 3 low-speech clips
+    # the pool stays whole, so V1 can still be gapless; _mute_talking_cover
+    # then mutes any talking clip that lands in cover.
+    quiet = _broll_eligible_item_ids(enriched_assets)
+    if quiet is not None:
+        quiet_set = set(quiet)
+        quiet_ids = [i for i in broll_ids if i in quiet_set]
+        if len(quiet_ids) >= 3:
+            logger.info(f"Cover pool restricted to {len(quiet_ids)}/{len(broll_ids)} "
+                        f"low-speech clips (talking clips excluded, #22)")
+            broll_ids = quiet_ids
+        else:
+            logger.warning(f"Only {len(quiet_ids)} low-speech clip(s) (<3) for cover; "
+                           f"using all {len(broll_ids)} clips, talking clips in cover "
+                           f"will be muted (#22)")
 
     # Query for all B-roll candidates at once (top 50)
     try:
@@ -2278,6 +2782,89 @@ def _rebuild_broll_tracks(assembly: dict, enriched_assets: list, script_analysis
         f"over {len(jump_cut_spans)} jump cut(s), {len(used_segments)} unique segments")
 
 
+# Same limits as the post-deploy smoke check: V1 within ±15% of a short-form
+# target or ±25% of a Package target, soundbites at most half of V1, and the
+# summary length within 1 s of V1.
+_SHORT_FORM_LENGTH_TOLERANCE = SHORT_FORM_LENGTH_TOLERANCE
+_PACKAGE_LENGTH_TOLERANCE = PACKAGE_LENGTH_TOLERANCE
+_MAX_SOUNDBITE_SHARE = 0.5
+_MAX_PAST_V1_MS = 1000
+
+
+def _quality_summary(assembly: dict, shot_config: dict = None, include_sot: bool = False,
+                     synthesize_voiceover: bool = False) -> dict:
+    """Quality fields for the run output, computed from the built tracks.
+
+    A soundbite is a V1 clip without ``brollCover`` (the rebuild flags every
+    cover clip). ``warnings`` lists the checks the cut misses:
+
+    - ``v1-not-gapless``: V1 does not run from 0 without a gap.
+    - ``v1-length-off-target``: V1 is outside the profile target ±15%
+      (short-form) or ±25% (Package).
+    - ``no-soundbite``: a profile with SOT has none on V1.
+    - ``soundbite-share-high``: soundbites fill more than half of V1.
+    - ``no-ai-voice``: an AI-voice profile has no clip on A1.
+    - ``audio-past-v1``: a track runs more than 1 s past the end of V1.
+    - ``cover-from-talking-clip``: a V1 cover clip comes from a talking clip
+      (#22; its audio is muted, but the picture is a talking head).
+
+    ``coverFromTalkingClips`` counts those cover clips; it is None when no
+    transcript staging bucket is configured, so talking clips are unknown.
+    """
+    tracks = assembly.get("sequenceDetails", {}).get("tracks", [])
+    v1 = sorted(_track_clips(assembly, 1), key=lambda c: c.get("start", 0) or 0)
+    a1 = _track_clips(assembly, 3)
+
+    def span(c):
+        return max(0, (c.get("end", 0) or 0) - (c.get("start", 0) or 0))
+
+    v1_end = 0
+    gapless = True
+    for c in v1:
+        if (c.get("start", 0) or 0) > v1_end:
+            gapless = False
+        v1_end = max(v1_end, c.get("end", 0) or 0)
+    total_end = max((c.get("end", 0) or 0 for t in tracks for c in t.get("clips", [])), default=0)
+    soundbites = [c for c in v1 if not c.get("brollCover")]
+    sot_ms = sum(span(c) for c in soundbites)
+    share = round(sot_ms / v1_end, 3) if v1_end else 0
+    target_ms = int((shot_config or {}).get("target_video_duration_s", 0) * 1000)
+    tolerance = (shot_config or {}).get("length_tolerance") or (
+        _SHORT_FORM_LENGTH_TOLERANCE if _short_form_target_ms(shot_config)
+        else _PACKAGE_LENGTH_TOLERANCE)
+
+    warnings = []
+    if v1 and not gapless:
+        warnings.append("v1-not-gapless")
+    if target_ms and abs(v1_end - target_ms) > target_ms * tolerance:
+        warnings.append("v1-length-off-target")
+    if include_sot and not soundbites:
+        warnings.append("no-soundbite")
+    if share > _MAX_SOUNDBITE_SHARE:
+        warnings.append("soundbite-share-high")
+    if synthesize_voiceover and not a1:
+        warnings.append("no-ai-voice")
+    if total_end - v1_end > _MAX_PAST_V1_MS:
+        warnings.append("audio-past-v1")
+    cover_talking = None
+    if os.environ.get("TRANSCRIPT_STAGING_BUCKET", ""):
+        cover_talking = sum(1 for c in v1 if c.get("brollCover")
+                            and _is_talking_item(c.get("mimirItemId", "")))
+        if cover_talking:
+            warnings.append("cover-from-talking-clip")
+
+    return {
+        "clipCount": sum(len(t.get("clips", [])) for t in tracks),
+        "v1DurationMs": v1_end,
+        "soundbiteCount": len(soundbites),
+        "soundbiteShare": share,
+        "a1ClipCount": len(a1),
+        "targetMs": target_ms,
+        "coverFromTalkingClips": cover_talking,
+        "warnings": warnings,
+    }
+
+
 def run_timeline_assembly(
     script_analysis: dict,
     source_material: dict,
@@ -2292,6 +2879,8 @@ def run_timeline_assembly(
     shot_config: dict = None,
     synthesize_voiceover: bool = True,
     timeline_label: str = "Rough Cut",
+    require_soundbite: bool = False,
+    include_sot: bool = False,
 ) -> dict:
     """Assemble a rough cut timeline and create it in Mimir.
 
@@ -2306,6 +2895,10 @@ def run_timeline_assembly(
         task_token: The Step Functions task token for callbacks.
         vo_clips: Dict mapping str(orderIndex) → {mimirItemId, durationMs, ...}
                   pre-synthesized by _synthesize_voiceovers. If None, no VO clips.
+        require_soundbite: VOSOT. Place a soundbite on V1 when the model
+                  placed none, or fail with RoughCutNoSoundbite (#27).
+        include_sot: The profile includes soundbites; a cut without one gets
+                  a ``no-soundbite`` warning in the summary.
 
     Returns:
         A dict with ``timelineItemId``, ``summary``, and ``sequenceDetails``.
@@ -2313,6 +2906,9 @@ def run_timeline_assembly(
     Raises:
         ValueError: If the agent output cannot be parsed or fails validation.
     """
+    # Transcripts are read once per run (soundbite pick, cover filter, summary).
+    _reset_transcript_cache()
+
     # Build the VO clips section for the user message
     vo_clips_section = ""
     if vo_clips:
@@ -2410,6 +3006,20 @@ def run_timeline_assembly(
         # V1 clips → audioTracks[0,1], V2 clips → audioTracks[2,3], VO → audioTracks[4]
         # No need to rebuild A2 from V1 in post-processing.
 
+        # --- Python: VOSOT always carries a soundbite (#27) ---
+        # Before the re-layout, so the inserted bite is placed like one the
+        # model placed. Raises RoughCutNoSoundbite when there is none to place.
+        if require_soundbite:
+            _ensure_soundbite(
+                assembly, source_material, shot_config, enriched_assets,
+                " ".join([story_title] + [s.get("content", "") for s in
+                                          script_analysis.get("parsedSections", [])]))
+
+        # --- Python: soundbite caps (#13, #29) ---
+        # VOSOT: one bite of at most 10 s. Package: soundbites at most half of
+        # V1 and V1 within the target tolerance. Off for VO and AI VO.
+        _cap_soundbites(assembly, source_material, shot_config)
+
         # --- Python: deterministic narrative re-layout (V1 + VO positions) ---
         # Fixes LLM arithmetic drift that overlapped VO narration (A5) with
         # interview soundbite audio (A1/A2). Must run before the V2 rebuild.
@@ -2428,6 +3038,16 @@ def run_timeline_assembly(
             _rebuild_broll_tracks(assembly, enriched_assets, script_analysis, shot_config)
         except Exception as e:
             logger.warning(f"B-roll rebuild failed, using agent's original tracks: {e}")
+
+        # --- Python: no talking clip audible under the voice-over (#22) ---
+        _mute_talking_cover(assembly)
+
+        # An empty program track is not a cut (V1 holds every picture clip).
+        # Fail before create_timeline writes a VO-audio-only timeline.
+        if not _track_clips(assembly, 1):
+            raise RoughCutNoVideo(
+                "V1 is empty after assembly: no soundbite and no B-roll cover could be "
+                "placed, so no timeline was created")
 
         # --- Python: create timeline deterministically ---
         logger.info("Creating timeline in Mimir (Python)")
@@ -2467,10 +3087,12 @@ def run_timeline_assembly(
             logger.info(f"Story status updated for {story_id}")
         except Exception as e:
             logger.warning(f"Failed to update story status: {e}")
+        # Replace an earlier run's failure note, if any (separate PATCH, so a
+        # rejected note never costs the timeline link above).
+        _post_story_note(story_id, f"Rough cut ready ({timeline_label})")
 
         # Build final result
         summary = assembly.get("summary", {})
-        summary.setdefault("clipCount", 0)
         summary.setdefault("totalDurationMs", 0)
         summary.setdefault("trackCount", 4)
         # Report the built length, not the model's estimate (#34): the end of
@@ -2480,6 +3102,16 @@ def run_timeline_assembly(
                          for c in t.get("clips", [])), default=0)
         if built_end > 0:
             summary["totalDurationMs"] = built_end
+        # Quality fields from the built tracks; clipCount replaces the model's count.
+        summary.update(_quality_summary(assembly, shot_config, include_sot=include_sot,
+                                        synthesize_voiceover=synthesize_voiceover))
+        if summary["warnings"]:
+            logger.warning(
+                f"Rough cut off-spec: {', '.join(summary['warnings'])} (V1 "
+                f"{summary['v1DurationMs']}ms vs target {summary['targetMs']}ms, "
+                f"{summary['soundbiteCount']} soundbite(s), share {summary['soundbiteShare']}, "
+                f"{summary['a1ClipCount']} A1 clip(s), {summary['coverFromTalkingClips']} "
+                f"cover clip(s) from talking clips, total {summary['totalDurationMs']}ms)")
 
         final_result = {
             "timelineItemId": timeline_item_id,
@@ -2507,7 +3139,7 @@ def run_timeline_assembly(
         logger.error(f"Timeline assembly failed: {exc}")
         send_task_failure(
             task_token=task_token,
-            error="TimelineAssemblyError",
+            error=exc.error_name if isinstance(exc, RoughCutQualityError) else "TimelineAssemblyError",
             cause=str(exc),
         )
         raise
@@ -2949,6 +3581,8 @@ def invoke(payload):
     Sends SendTaskSuccess/SendTaskFailure callbacks when complete.
     """
     task_token = payload.get("task_token")
+    story_id = ""
+    profile_label = ""
 
     try:
         logger.info(f"Rough Cut Agent invoked with payload keys: {list(payload.keys())}")
@@ -2956,6 +3590,7 @@ def invoke(payload):
         # Select the rough-cut profile (prompt/constraint overrides) by type.
         rough_cut_type = payload.get("roughCutType") or DEFAULT_ROUGH_CUT_TYPE
         profile = get_profile(rough_cut_type)
+        profile_label = profile["label"]
         logger.info(f"Rough cut type: {rough_cut_type} ({profile['label']})")
 
         # Extract payload fields — storyContext comes from the story-context-handler Lambda
@@ -2978,6 +3613,18 @@ def invoke(payload):
 
         story_id = story.get("mId", story.get("id", ""))
         story_title = story.get("mTitle", story.get("title", "Untitled Story"))
+
+        # A cut needs video. With only audio or timeline items the run used to
+        # succeed with a timeline of VO audio and an empty V1. Fail before any
+        # model call or Polly synthesis instead.
+        if not any(a.get("itemType") == "video" and a.get("mimirItemId") for a in assets):
+            item_types = sorted({str(a.get("itemType")) for a in assets})
+            cause = (f"Story has no video assets ({len(assets)} assets, item types: "
+                     f"{', '.join(item_types) or 'none'}); a rough cut needs at least one video item")
+            logger.error(cause)
+            if task_token:
+                send_task_failure(task_token=task_token, error=RoughCutNoVideo.error_name, cause=cause)
+            raise RoughCutNoVideo(cause)
 
         # Generate a run ID for artifact storage
         import time as _time
@@ -3329,6 +3976,9 @@ def invoke(payload):
             shot_config=profile["shot"],
             synthesize_voiceover=profile.get("synthesize_voiceover", True),
             timeline_label=profile.get("timeline_suffix", profile["label"]),
+            # VOSOT only: Package also includes SOT but keeps model placement.
+            require_soundbite=bool(profile.get("include_sot") and profile.get("split_vo_sot")),
+            include_sot=bool(profile.get("include_sot")),
         )
 
         # --- Stage 4: Write script to a new unassigned Saga linear instance ---
@@ -3408,6 +4058,12 @@ def invoke(payload):
                 error="RoughCutAgentError",
                 cause=f"{type(e).__name__}: {e}"[:4000],
             )
+        # Tell the producer in Saga, through the story-status channel.
+        error_name = _failure_errors.pop(task_token, None) if task_token else None
+        if not error_name:
+            error_name = (e.error_name if isinstance(e, RoughCutQualityError)
+                          else "RoughCutAgentError")
+        _post_story_note(story_id, _failure_note(error_name, profile_label))
         # This outer handler returns an error dict so the entrypoint always
         # produces a response.
         return {

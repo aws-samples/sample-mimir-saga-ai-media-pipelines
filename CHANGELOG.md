@@ -14,6 +14,83 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Added
+
+- On failure, the rough-cut agent writes a short note to the story's
+  `roughCutStatus` field. Saga does not currently return or show that
+  field, so producers do not see the note yet; showing it through Saga
+  story notes is a follow-up. An example note is `Rough cut failed
+  (Generate VOSOT): no soundbite was found in the story's video
+  [RoughCutNoSoundbite]`. The agent writes it through the same story
+  update (`PATCH /stories/{id}`) that links a finished cut. A finished cut
+  writes `Rough cut ready (<type>)`
+  there, so an earlier failure note does not stay. The note is fixed text
+  per error and carries no ids, URLs or error details; it needs no new
+  permissions. Set `ROUGH_CUT_FAILURE_NOTE=false` on the rough-cut agent to
+  turn it off.
+- A post-deploy smoke check for the rough cut, `scripts/rough-cut-smoke.js`.
+  `run` starts Generate VO, VOSOT, AI VO and Package on fixed test stories
+  (copied from reference executions listed in a git-ignored fixtures file)
+  and grades each cut: video on V1, gapless V1, length near the target,
+  soundbite present and share, no talking clip audible under the
+  voice-over, the AI voice track, the `roughCutStatus` note, and negative
+  fixtures that must fail with `RoughCutNoVideo` or `RoughCutNoSoundbite`.
+  `check` grades existing runs. It calls Bedrock and Polly and writes to
+  Mimir, so run it on a test stack only.
+
+### Fixed
+
+- A rough cut with no usable video now fails the run with
+  `RoughCutNoVideo` instead of succeeding with a timeline of voice-over
+  audio only. The agent checks before any model call that the story has at
+  least one video asset, and checks again before it creates the timeline
+  that V1 is not empty. The execution's cause names the reason.
+- A VOSOT no longer comes out as a plain VO when the model places no
+  soundbite. The agent places the best soundbite that Source Material
+  matched (one that leaves room for the live read first, then match
+  confidence, then relevance), centred between B-roll cover. When Source
+  Material matched no soundbite (for example, script analysis wrote no
+  soundbite section), the agent takes one from the story's own talking
+  clips: the video item whose transcript best matches the story, cut to
+  whole sentences, skipping the interviewer's questions. Only a story with
+  no talking clip fails, with `RoughCutNoSoundbite`. Fixes
+  [#27](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/27).
+- The rough-cut state machine now stops after 60 minutes and the
+  story-research state machine after 15. Both timeouts were set in CDK but
+  never reached the deployed definitions, because CDK drops `timeout` for a
+  definition passed as a string. The Transcribe and embedding poll loops
+  stop after 40 polls (10 and 20 minutes) and skip that asset, as for any
+  other per-asset failure.
+- The rough-cut run output describes the timeline that was built, so an
+  off-spec cut shows up in the execution output. `summary.clipCount` now
+  counts the built clips instead of repeating the model's count, and the
+  summary adds `v1DurationMs`, `targetMs`, `soundbiteCount`,
+  `soundbiteShare`, `a1ClipCount` and a `warnings` list
+  (`v1-not-gapless`, `v1-length-off-target`, `no-soundbite`,
+  `soundbite-share-high`, `no-ai-voice`, `audio-past-v1`). The other
+  summary fields are unchanged.
+- Soundbites no longer run a VOSOT or Package far past its target length.
+  A VOSOT keeps one soundbite of at most 10 s (the time the 20 s live read
+  leaves in the 30 s target), so it stays at 30 s. In a Package,
+  soundbites fill at most half of V1 and V1 stays within 25% of the 90 s
+  target: the lowest-ranked soundbites (match confidence, then relevance)
+  are dropped first. Soundbites are trimmed at the end of a transcript
+  sentence, else a word, else a whole frame. The caps are in the profile
+  config (`VOSOT_MAX_SOUNDBITE_S`, `PACKAGE_MAX_SOUNDBITE_SHARE_PCT`). VO
+  and AI VO are unchanged. Fixes
+  [#29](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/29);
+  part of
+  [#13](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/13),
+  which also covers cuts that come out too short.
+- A talking clip (an interview, a standup or a pre-produced package, 50 or
+  more transcript words) no longer plays under the voice-over in AI VO,
+  Package and VOSOT cover. The cover pool leaves talking clips out, as the
+  live-read VO path already did. A story with fewer than three quiet clips
+  keeps the whole pool so V1 has no gap, and any talking clip that lands in
+  cover is muted. The run summary adds `coverFromTalkingClips` and a
+  `cover-from-talking-clip` warning. Refs
+  [#22](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/22).
+
 ## [1.1.2] - 2026-12-08
 
 A patch release. Reframe Custom now fails the run, with a named error, when
