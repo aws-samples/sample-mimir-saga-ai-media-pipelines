@@ -81,3 +81,8 @@ output "mcp_gateway_scope" {
   description = "OAuth scope to request for the MCP gateway."
   value       = local.mcp_gateway_scope
 }
+
+output "mimir_registration_result" {
+  description = "Result the registration Lambda returned on the last create/update (custom action and webhook statuses, no secrets)."
+  value       = local.mimir_registration_enabled ? aws_lambda_invocation.register_mimir_integrations[0].result : null
+}
