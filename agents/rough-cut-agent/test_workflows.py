@@ -111,7 +111,7 @@ def _make_payload(rough_cut_type):
                 "content": {"document": [{"children": [{"text": "vo line one"}]}]},
                 "mSyncProviders": [],
             },
-            "assets": [{"mimirItemId": "clip-a", "hasEmbeddings": True}],
+            "assets": [{"mimirItemId": "clip-a", "itemType": "video", "hasEmbeddings": True}],
             "instances": [],
             "notes": [],
         },

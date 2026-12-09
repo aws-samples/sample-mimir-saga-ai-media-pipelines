@@ -32,6 +32,208 @@ upgrade to that version; a version without it needs only a redeploy. The
   (`https://<host>`) overrides the instance for every function, as it
   already did for the token issuer lookup in `./deploy.sh`.
 
+## [1.1.4] - 2026-12-09
+
+A patch release that makes a story's first rough cut work and run faster.
+A cut no longer fails `RoughCutNoVideo` or comes out short because its clips
+were embedded in the same run
+([#82](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/82)),
+and those clips are embedded 10 at a time instead of 3
+([#83](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/83)).
+A Generate Package cut fills V1 to its length floor when B-roll runs out, a
+failed rough cut leaves a Saga story note
+([#80](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/80)),
+and fresh builds of the Mimir MCP server start again
+([#40](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/40)).
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.3 and v1.1.4. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no). The
+  redeploy rebuilds the `mimir-mcp-server` image.
+- One new optional deploy setting, `RoughCutEmbedConcurrency` (1-30,
+  default 10). Nothing to do in Mimir or Saga.
+- `ROUGH_CUT_FAILURE_NOTE` is now read by the `<prefix>-story-context-handler`
+  Lambda, not the rough-cut agent. If you set it to `false` on the agent, set
+  it on that Lambda instead.
+
+### Known issues
+
+- Producers see a failed rough cut's Saga note only when the stack's Saga key
+  is org-scoped. With a tenant-scoped key the note is written with a bare
+  `NTE-` id and does not show on the story.
+
+### Changed
+
+- A story's first rough cut embeds its clips faster. The
+  `EnsureEmbeddings` Map runs 10 clips at once instead of 3 (new optional
+  deploy setting `RoughCutEmbedConcurrency`, 1-30, default 10), and waits 35 s
+  before the first status poll instead of 30 s: Bedrock reports a Nova
+  embedding job `Completed` 30-32 s after it starts, so the 30 s poll just
+  missed it and every clip waited 60 s. Bedrock and Lambda throttling on the
+  embedding tasks is now retried with backoff instead of skipping the clip.
+  Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per
+  account and Region (shared with the Embed Video Content pipeline), so keep
+  the setting well under 30.
+
+### Fixed
+
+- A story's first rough cut no longer fails `RoughCutNoVideo` or comes out
+  short when its clips are embedded during that run. `GatherStoryContext`
+  reads `hasEmbeddings` before `EnsureEmbeddings` runs, so the agent skipped
+  the vector search for every clip embedded in the run. The Invoke Rough Cut
+  Agent Lambda now marks those clips from the embedding results, a vector
+  query that comes back short for clips embedded in the run is retried
+  briefly, and a cut with no vector hits covers V1 from the story's own clips.
+  `RoughCutNoVideo` remains for stories with no usable video.
+
+- A Generate Package cut no longer comes out short or with a gap in V1 when
+  the story's B-roll runs out
+  ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78)).
+  A Package shorter than its length floor (67.5 s for the 90 s target) gets
+  trailing B-roll cover up to 68 s. When the vector query returns fewer cover
+  segments than the cut needs, the agent adds the story's other low-speech
+  clips, then cuts unused parts of clips it already used, then repeats
+  clips, before it leaves a gap. Only a story with no usable cover still
+  leaves one. Cuts that the first pool can fill are laid out as before.
+- The rough-cut summary length matches V1. The model's soundbite audio on A2
+  no longer outlives the soundbite cap and the re-layout: A2 clips of a V1
+  soundbite are dropped (that audio plays from V1) and the rest are trimmed to
+  the end of V1. A2 is not part of the Cutter timeline, so a 92 s cut was
+  reported as 217 s with an `audio-past-v1` warning.
+- A failed rough cut now leaves a Saga story note (`/stories/{id}/notes`, as
+  story research writes) titled `Rough cut failed (<type>) - run <execution
+  name> [<reason>]`, with the reason and what to do next. Saga keeps the
+  note's first line as its title, so that line carries the run name, and a
+  retried write updates the run's note instead of adding a second one.
+  Producers see the note only when the stack's Saga key is org-scoped: a
+  tenant-scoped key writes notes with bare `NTE-` ids. It
+  also covers timeouts and story-read failures, which the agent never saw.
+  The rough-cut state machine writes it through `story-context-handler`'s
+  existing Saga access, so no new permissions or secrets; a failed write
+  never changes the run's result. The `roughCutStatus` write is removed,
+  since Saga drops that field.
+  ([#77](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/77))
+- Fresh builds of the `mimir-mcp-server` image start again. Its requirements
+  allowed mcp 2.x, which removed `mcp.server.fastmcp`, so the server exited
+  on import. It now requires `mcp>=1.30.0,<2`: capped below 2, with the floor
+  raised past the 1.x versions that have open advisories. Thanks
+  @vishalhabib99
+  ([#40](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/40)).
+
+## [1.1.3] - 2026-12-09
+
+A patch release that makes rough cuts more reliable
+([#76](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/76)).
+A rough cut with no usable video fails with `RoughCutNoVideo` instead of
+producing a voice-over-only timeline. Every VOSOT gets a soundbite, and
+soundbites are capped so a VOSOT or Package keeps to its target length.
+Talking clips no longer play under the voice-over. The rough-cut and
+story-research state machines now stop after 60 and 15 minutes, and the run
+output describes the timeline that was built. A post-deploy smoke check,
+`scripts/rough-cut-smoke.js`, grades the four rough-cut actions on a test
+stack.
+
+### Upgrade steps
+
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.1.2 and v1.1.3. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no).
+- **No new or changed parameters,** and nothing to do in Mimir or Saga. The
+  deploy sets `TimeoutSeconds` on the rough-cut (3600) and story-research
+  (900) state machines. The rough-cut agent's failure note is on by default;
+  set `ROUGH_CUT_FAILURE_NOTE=false` on the agent to turn it off.
+- To run the smoke check, copy `scripts/rough-cut-smoke.fixtures.example.json`
+  to `scripts/rough-cut-smoke.fixtures.json` (git-ignored) and name
+  reference executions from your own test stack.
+
+### Known issues
+
+- A Generate Package cut can come out short (under the 67.5 s floor for
+  the 90 s target) or leave a gap in V1 when the story does not have enough
+  B-roll to fill the cut. Short cuts are not padded.
+  ([#78](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/78))
+- Saga does not return or show the `roughCutStatus` field, so producers do
+  not see the rough-cut note yet.
+
+### Added
+
+- On failure, the rough-cut agent writes a short note to the story's
+  `roughCutStatus` field. Saga does not currently return or show that
+  field, so producers do not see the note yet; showing it through Saga
+  story notes is a follow-up. An example note is `Rough cut failed
+  (Generate VOSOT): no soundbite was found in the story's video
+  [RoughCutNoSoundbite]`. The agent writes it through the same story
+  update (`PATCH /stories/{id}`) that links a finished cut. A finished cut
+  writes `Rough cut ready (<type>)`
+  there, so an earlier failure note does not stay. The note is fixed text
+  per error and carries no ids, URLs or error details; it needs no new
+  permissions. Set `ROUGH_CUT_FAILURE_NOTE=false` on the rough-cut agent to
+  turn it off.
+- A post-deploy smoke check for the rough cut, `scripts/rough-cut-smoke.js`.
+  `run` starts Generate VO, VOSOT, AI VO and Package on fixed test stories
+  (copied from reference executions listed in a git-ignored fixtures file)
+  and grades each cut: video on V1, gapless V1, length near the target,
+  soundbite present and share, no talking clip audible under the
+  voice-over, the AI voice track, the `roughCutStatus` note, and negative
+  fixtures that must fail with `RoughCutNoVideo` or `RoughCutNoSoundbite`.
+  `check` grades existing runs. It calls Bedrock and Polly and writes to
+  Mimir, so run it on a test stack only.
+
+### Fixed
+
+- A rough cut with no usable video now fails the run with
+  `RoughCutNoVideo` instead of succeeding with a timeline of voice-over
+  audio only. The agent checks before any model call that the story has at
+  least one video asset, and checks again before it creates the timeline
+  that V1 is not empty. The execution's cause names the reason.
+- A VOSOT no longer comes out as a plain VO when the model places no
+  soundbite. The agent places the best soundbite that Source Material
+  matched (one that leaves room for the live read first, then match
+  confidence, then relevance), centred between B-roll cover. When Source
+  Material matched no soundbite (for example, script analysis wrote no
+  soundbite section), the agent takes one from the story's own talking
+  clips: the video item whose transcript best matches the story, cut to
+  whole sentences, skipping the interviewer's questions. Only a story with
+  no talking clip fails, with `RoughCutNoSoundbite`. Fixes
+  [#27](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/27).
+- The rough-cut state machine now stops after 60 minutes and the
+  story-research state machine after 15. Both timeouts were set in CDK but
+  never reached the deployed definitions, because CDK drops `timeout` for a
+  definition passed as a string. The Transcribe and embedding poll loops
+  stop after 40 polls (10 and 20 minutes) and skip that asset, as for any
+  other per-asset failure.
+- The rough-cut run output describes the timeline that was built, so an
+  off-spec cut shows up in the execution output. `summary.clipCount` now
+  counts the built clips instead of repeating the model's count, and the
+  summary adds `v1DurationMs`, `targetMs`, `soundbiteCount`,
+  `soundbiteShare`, `a1ClipCount` and a `warnings` list
+  (`v1-not-gapless`, `v1-length-off-target`, `no-soundbite`,
+  `soundbite-share-high`, `no-ai-voice`, `audio-past-v1`). The other
+  summary fields are unchanged.
+- Soundbites no longer run a VOSOT or Package far past its target length.
+  A VOSOT keeps one soundbite of at most 10 s (the time the 20 s live read
+  leaves in the 30 s target), so it stays at 30 s. In a Package,
+  soundbites fill at most half of V1 and V1 stays within 25% of the 90 s
+  target: the lowest-ranked soundbites (match confidence, then relevance)
+  are dropped first. Soundbites are trimmed at the end of a transcript
+  sentence, else a word, else a whole frame. The caps are in the profile
+  config (`VOSOT_MAX_SOUNDBITE_S`, `PACKAGE_MAX_SOUNDBITE_SHARE_PCT`). VO
+  and AI VO are unchanged. Fixes
+  [#29](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/29);
+  part of
+  [#13](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/13),
+  which also covers cuts that come out too short.
+- A talking clip (an interview, a standup or a pre-produced package, 50 or
+  more transcript words) no longer plays under the voice-over in AI VO,
+  Package and VOSOT cover. The cover pool leaves talking clips out, as the
+  live-read VO path already did. A story with fewer than three quiet clips
+  keeps the whole pool so V1 has no gap, and any talking clip that lands in
+  cover is muted. The run summary adds `coverFromTalkingClips` and a
+  `cover-from-talking-clip` warning. Refs
+  [#22](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/22).
+
 ## [1.1.2] - 2026-12-08
 
 A patch release. Reframe Custom now fails the run, with a named error, when
@@ -453,7 +655,9 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...v1.1.4
+[1.1.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.0.0...v1.1.0

@@ -70,7 +70,7 @@ def _valid_assembly() -> dict:
         "sequenceDetails": {
             "tracks": [
                 {
-                    "id": "v1",
+                    "id": 1,
                     "name": "V1 - A-roll",
                     "mediaType": "video",
                     "clips": [
@@ -79,13 +79,13 @@ def _valid_assembly() -> dict:
                     ],
                 },
                 {
-                    "id": "v2",
+                    "id": 2,
                     "name": "V2 - B-roll",
                     "mediaType": "video",
                     "clips": [],
                 },
                 {
-                    "id": "a1",
+                    "id": 3,
                     "name": "A1 - Voice-Over",
                     "mediaType": "audio",
                     "clips": [
@@ -93,7 +93,7 @@ def _valid_assembly() -> dict:
                     ],
                 },
                 {
-                    "id": "a2",
+                    "id": 4,
                     "name": "A2 - Interview / Natural Sound",
                     "mediaType": "audio",
                     "clips": [],

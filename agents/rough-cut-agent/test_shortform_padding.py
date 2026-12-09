@@ -121,9 +121,10 @@ class TestShortFormPadding:
         assert (vo[0]["start"], vo[0]["end"]) == (0, 36000)
         _assert_gapless(v1, 36000)
 
-    def test_package_profile_layout_is_unchanged(self):
-        # Package (90 s target) keeps the narrative-length layout: identical to
-        # the pre-#34 behaviour (no shot config), VO from 0, V1 to VO end.
+    def test_package_narrative_is_not_centred_and_pads_to_the_floor(self):
+        # Package (90 s target) does not centre the narrative (#34 is
+        # short-form only): VO from 0, as in the pre-#34 layout. A narrative
+        # under the 67.5 s floor gets trailing cover to 68 s (#78).
         shot = profiles.get_profile("package")["shot"]
         assert shot["target_video_duration_s"] > 30
         with_pkg = _layout(_assembly(vo_clips=[_vo_clip(20000)]), _VO_SCRIPT,
@@ -135,7 +136,7 @@ class TestShortFormPadding:
         v1, vo = with_pkg
         assert (vo[0]["start"], vo[0]["end"]) == (0, 20000)
         assert vo[0]["start"] == legacy_vo[0]["start"]
-        _assert_gapless(v1, 20000)
+        _assert_gapless(v1, 68000)
 
     def test_short_form_target_helper(self):
         assert rca._short_form_target_ms(profiles.get_profile("ai-vo")["shot"]) == 30000
@@ -182,4 +183,4 @@ class TestReportedDuration:
 
     def test_total_duration_is_built_length_for_package(self):
         result, _ = self._run(profiles.get_profile("package")["shot"])
-        assert result["summary"]["totalDurationMs"] == 20000
+        assert result["summary"]["totalDurationMs"] == 68000

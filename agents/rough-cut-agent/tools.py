@@ -557,7 +557,14 @@ def _build_multitrack_timeline_payload(sequence_details, item_details_cache):
         # SOT/interview clips play at full gain. B-roll cover clips (filling
         # the VO-led spans that keep V1 gapless) play at NAT_SOUND_GAIN (~10%) —
         # nat sound under the voice-over, matching the V2 B-roll audio convention.
-        gain = NAT_SOUND_GAIN if clip.get("brollCover") else (1, 1)
+        # Cover from a talking clip (``muteAudio``, #22) is silent, so no second
+        # voice plays under the voice-over.
+        if clip.get("muteAudio"):
+            gain = (0, 1)
+        elif clip.get("brollCover"):
+            gain = NAT_SOUND_GAIN
+        else:
+            gain = (1, 1)
         n_channels = item_refs[mimir_id].get("nAudioChannels", 2)
         for ch in range(n_channels):
             ch_list = v1_audio_ch0 if ch == 0 else v1_audio_ch1
