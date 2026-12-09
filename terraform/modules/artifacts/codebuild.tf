@@ -4,31 +4,10 @@ resource "aws_cloudwatch_log_group" "build" {
   tags              = local.tags
 }
 
-# Batch builds need a source provider (NO_SOURCE fails at DOWNLOAD_BATCHSPEC),
-# so the project source is a small zip in the artifact bucket that holds only
-# the buildspec. The repository itself is fetched inside each job from the
-# public URL, so the project needs no source credentials.
-data "archive_file" "buildspec" {
-  type        = "zip"
-  output_path = "${path.root}/.terraform/tmp/${local.project_name}-buildspec.zip"
-
-  source {
-    content  = local.buildspec
-    filename = "buildspec.yml"
-  }
-}
-
-resource "aws_s3_object" "buildspec" {
-  bucket      = aws_s3_bucket.artifacts.id
-  key         = "_build/buildspec.zip"
-  source      = data.archive_file.buildspec.output_path
-  source_hash = data.archive_file.buildspec.output_base64sha256
-  tags        = local.tags
-}
-
 # One project, run as a batch (aws codebuild start-build-batch): the batch
 # runs the zips job and one job per image on its own architecture, then the
-# manifest job.
+# manifest job. The source is fetched inside the job from the public
+# repository, so the project needs no source credentials.
 resource "aws_codebuild_project" "artifacts" {
   name          = local.project_name
   description   = "Builds Lambda zips, layers and container images for a release version"
@@ -36,10 +15,7 @@ resource "aws_codebuild_project" "artifacts" {
   build_timeout = var.build_timeout_minutes
 
   source {
-    type     = "S3"
-    location = "${aws_s3_bucket.artifacts.id}/${aws_s3_object.buildspec.key}"
-    # Also inline: a CodePipeline run replaces the source with the repository,
-    # which has no buildspec.yml of its own.
+    type      = "NO_SOURCE"
     buildspec = local.buildspec
   }
 

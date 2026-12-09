@@ -38,7 +38,8 @@ locals {
   }
 
   buildspec = yamlencode({
-    version = "0.2"
+    # A number: CodeBuild rejects the quoted string yamlencode writes for "0.2".
+    version = 0.2
     batch = {
       fast-fail = true
       build-graph = concat(
