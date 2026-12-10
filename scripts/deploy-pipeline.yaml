@@ -904,16 +904,9 @@ Resources:
 
             post_build:
               commands:
-                # Saga API smoke test (scripts/saga-smoke-test.sh): passes only
-                # on 2xx with JSON. post_build runs after a failed build too;
-                # then only the config is saved.
-                - |
-                  cd "$PROJECT_DIR"
-                  if [ "$CODEBUILD_BUILD_SUCCEEDING" = "0" ]; then
-                    echo "Build failed: skipping the Saga API smoke test"
-                  else
-                    bash scripts/saga-smoke-test.sh
-                  fi
+                # Save the config first, so a failed smoke test never loses it.
+                # post_build runs after a failed build too; then only the
+                # config is saved.
                 - |
                   cd "$PROJECT_DIR"
                   if [ -f parameters.json ]; then
@@ -926,6 +919,18 @@ Resources:
                     fi
                     echo "Configuration saved to SSM"
                   fi
+                # Saga API smoke test (scripts/saga-smoke-test.sh): GET
+                # <SagaApiUrl>/stories/msai-smoke-check must answer 2xx or a
+                # JSON "not found".
+                - |
+                  cd "$PROJECT_DIR"
+                  if [ "$CODEBUILD_BUILD_SUCCEEDING" = "0" ]; then
+                    echo "Build failed: skipping the Saga API smoke test"
+                  else
+                    bash scripts/saga-smoke-test.sh
+                  fi
+                - |
+                  cd "$PROJECT_DIR"
                   echo "=== Deployment Complete ==="
                   echo "Custom action webhook URLs are in the ${ACRONYM}-CoreStack outputs:"
                   aws cloudformation describe-stacks --stack-name "${ACRONYM}-CoreStack" \

@@ -483,9 +483,37 @@ describe('deploy-pipeline.yaml SSM config save', () => {
     });
   }
 
-  it('post_build skips the smoke test after a failed build, and still saves the config', () => {
+  it('post_build saves the config before the smoke test, and skips the smoke test after a failed build', () => {
     const post = template.slice(template.indexOf('            post_build:'));
     assert.match(post, /if \[ "\$CODEBUILD_BUILD_SUCCEEDING" = "0" \]; then\n\s+echo "Build failed: skipping the Saga API smoke test"\n\s+else\n\s+bash scripts\/saga-smoke-test\.sh\n/);
-    assert.ok(post.indexOf('bash scripts/saga-smoke-test.sh') < post.indexOf('if ! node -e "$SSM_CONFIG_JS"'));
+    assert.ok(post.indexOf('if ! node -e "$SSM_CONFIG_JS"') < post.indexOf('bash scripts/saga-smoke-test.sh'));
+  });
+
+  // Runs the post_build commands in order, as CodeBuild does (stop at the first
+  // failing one), with aws as a shell function and a smoke test that fails.
+  it('post_build: a failed smoke test still leaves the config saved', () => {
+    const post = template.slice(template.indexOf('            post_build:'), template.indexOf('  BuildTriggerRole:'));
+    const blocks = post.split(/^ {16}- \|\n/m).slice(1)
+      .map((b) => b.split('\n').filter((l) => l.startsWith(' '.repeat(18)) || l === '').map((l) => l.slice(18)).join('\n'));
+    assert.equal(blocks.length, 3);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-post-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(example, null, 2));
+      fs.mkdirSync(path.join(dir, 'scripts'));
+      fs.writeFileSync(path.join(dir, 'scripts', 'saga-smoke-test.sh'), 'echo SMOKE-RAN; exit 1\n');
+      const aws = 'aws() { for a in "$@"; do case "$a" in file://*) cat "${a#file://}" > "$PROJECT_DIR/got.json";; esac; done; }';
+      const run = blocks.map((b) => `( ${b.replaceAll('/tmp/ssm-config.json', '"$PROJECT_DIR/ssm-config.json"')}\n) || exit 1`).join('\n');
+      const r = require('node:child_process').spawnSync('bash', ['-c', `${aws}\n${run}\necho POST-OK`], {
+        cwd: dir, env: { PATH: process.env.PATH, PROJECT_DIR: dir, CODEBUILD_BUILD_SUCCEEDING: '1', ACRONYM: 'MSAI', SSM_CONFIG_JS: js, SSM_CONFIG_PARAM: '/MimirSagaReframer/DeploymentConfig/parameters' },
+      });
+      const out = r.stdout.toString() + r.stderr.toString();
+      assert.equal(r.status, 1, out);
+      assert.match(out, /Configuration saved to SSM[\s\S]*SMOKE-RAN/);
+      assert.doesNotMatch(out, /POST-OK|Deployment Complete/);
+      const got = JSON.parse(fs.readFileSync(path.join(dir, 'got.json'), 'utf-8'));
+      assert.deepEqual(got, example.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
