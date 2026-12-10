@@ -46,6 +46,7 @@ async function getMimirApiKey() {
 }
 
 const MODEL_ID = process.env.CLASSIFY_MODEL_ID || 'us.amazon.nova-pro-v1:0';
+const { bedrockModelId, costWorkflow } = require('./cost-allocation');
 const TRANSCRIPT_BUCKET = process.env.TRANSCRIPT_STAGING_BUCKET || '';
 
 // Must mirror the `gfx_template` choice options declared on the Mimir custom
@@ -322,7 +323,10 @@ exports.handler = async (event) => {
   ].filter(Boolean).join('\n\n');
 
   const response = await bedrockClient.send(new ConverseCommand({
-    modelId: MODEL_ID,
+    // Reframe + Graphics and Reframe Custom both call this function; each
+    // passes costWorkflow so the call goes through its own tagged inference
+    // profile (cost allocation). Without profiles: MODEL_ID.
+    modelId: bedrockModelId(MODEL_ID, costWorkflow(event)),
     system: [{ text: SYSTEM_PROMPT }],
     messages: [{ role: 'user', content: [{ text: userMessage }] }],
     inferenceConfig: {

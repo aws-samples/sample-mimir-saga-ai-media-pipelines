@@ -20,7 +20,7 @@ resource "aws_iam_role" "lambda" {
 
   name               = local.lambda_function_names[each.key]
   assume_role_policy = data.aws_iam_policy_document.assume["lambda.amazonaws.com"].json
-  tags               = local.tags
+  tags               = local.lambda_tags[each.key]
 }
 
 resource "aws_iam_role_policy_attachment" "lambda" {
@@ -319,6 +319,8 @@ locals {
             "transcribe:StartTranscriptionJob",
             "transcribe:GetTranscriptionJob",
             "transcribe:DeleteTranscriptionJob",
+            # StartTranscriptionJob with Tags (cost allocation) also authorizes this.
+            "transcribe:TagResource",
           ]
           Effect   = "Allow"
           Resource = "*"
@@ -642,7 +644,8 @@ locals {
           Resource = [aws_s3_bucket.this["reframed-videos"].arn, "${aws_s3_bucket.this["reframed-videos"].arn}/*"]
         },
         {
-          Action   = ["mediaconvert:CreateJob", "mediaconvert:GetJob", "mediaconvert:DescribeEndpoints"]
+          # TagResource: CreateJob with Tags (cost allocation) also authorizes it.
+          Action   = ["mediaconvert:CreateJob", "mediaconvert:GetJob", "mediaconvert:DescribeEndpoints", "mediaconvert:TagResource"]
           Effect   = "Allow"
           Resource = "*"
         },
@@ -825,7 +828,8 @@ locals {
           Resource = [aws_s3_bucket.this["reframed-videos"].arn, "${aws_s3_bucket.this["reframed-videos"].arn}/*"]
         },
         {
-          Action   = ["mediaconvert:CreateJob", "mediaconvert:GetJob", "mediaconvert:DescribeEndpoints"]
+          # TagResource: CreateJob with Tags (cost allocation) also authorizes it.
+          Action   = ["mediaconvert:CreateJob", "mediaconvert:GetJob", "mediaconvert:DescribeEndpoints", "mediaconvert:TagResource"]
           Effect   = "Allow"
           Resource = "*"
         },

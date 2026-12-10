@@ -399,3 +399,45 @@ describe('poll-transcribe action', () => {
     );
   });
 });
+
+describe('start-transcribe cost allocation tags', () => {
+  const { StartTranscriptionJobCommand } = require('@aws-sdk/client-transcribe');
+  const keys = ['COST_ALLOCATION_TAGS', 'WORKFLOW_TAG_KEY', 'COST_WORKFLOW'];
+  const saved = {};
+  beforeEach(() => { for (const k of keys) saved[k] = process.env[k]; });
+  afterEach(() => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
+
+  async function start(event) {
+    let sent;
+    mockTranscribeSendFn = (command) => { assert.ok(command instanceof StartTranscriptionJobCommand); sent = command.input; return {}; };
+    delete require.cache[require.resolve('./index')];
+    const { handler } = require('./index');
+    await handler({ action: 'start-transcribe', itemId: 'item-1', s3Uri: 's3://b/videos/item-1/a.mp4', ...event });
+    return sent;
+  }
+
+  it('tags the job with the deployment tags and the calling workflow', async () => {
+    process.env.COST_ALLOCATION_TAGS = JSON.stringify({ CostCenter: 'msai-test' });
+    process.env.WORKFLOW_TAG_KEY = 'MimirSagaWorkflow';
+    process.env.COST_WORKFLOW = 'shared';
+    const input = await start({ costWorkflow: 'summarize' });
+    assert.deepStrictEqual(input.Tags, [
+      { Key: 'CostCenter', Value: 'msai-test' },
+      { Key: 'MimirSagaWorkflow', Value: 'summarize' },
+    ]);
+  });
+
+  it("uses the function's own workflow when the event names none", async () => {
+    process.env.COST_ALLOCATION_TAGS = '{}';
+    process.env.WORKFLOW_TAG_KEY = 'MimirSagaWorkflow';
+    process.env.COST_WORKFLOW = 'shared';
+    const input = await start({});
+    assert.deepStrictEqual(input.Tags, [{ Key: 'MimirSagaWorkflow', Value: 'shared' }]);
+  });
+
+  it('sends no Tags when cost allocation is not configured', async () => {
+    for (const k of keys) delete process.env[k];
+    const input = await start({ costWorkflow: 'summarize' });
+    assert.strictEqual(input.Tags, undefined);
+  });
+});

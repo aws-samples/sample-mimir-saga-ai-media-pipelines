@@ -46,7 +46,7 @@ resource "aws_cognito_user_pool" "mcp_gateway" {
     sms_message          = "The verification code to your new account is {####}"
   }
 
-  tags = local.tags
+  tags = local.mcp_tags
 }
 
 resource "aws_cognito_resource_server" "mcp_gateway" {
@@ -96,7 +96,7 @@ resource "aws_iam_role" "mcp_gateway" {
       Action    = "sts:AssumeRole"
     }]
   })
-  tags = local.tags
+  tags = local.mcp_tags
 }
 
 resource "aws_iam_role_policy" "mcp_gateway" {
@@ -130,7 +130,7 @@ resource "aws_bedrockagentcore_gateway" "mcp" {
     }
   }
 
-  tags = local.tags
+  tags = local.mcp_tags
 }
 
 resource "aws_bedrockagentcore_gateway_target" "mcp_server" {
@@ -173,5 +173,5 @@ resource "aws_ssm_parameter" "mcp_gateway" {
   description = each.value.description
   type        = "String"
   value       = each.value.value
-  tags        = local.tags
+  tags        = local.mcp_tags
 }

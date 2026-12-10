@@ -86,7 +86,7 @@ resource "aws_cloudwatch_log_group" "sfn" {
 
   name              = "/aws/vendedlogs/states/${local.state_machine_names[each.key]}"
   retention_in_days = local.sfn_log_retention_days[each.key]
-  tags              = local.tags
+  tags              = local.sfn_tags[each.key]
 }
 
 resource "aws_sfn_state_machine" "this" {
@@ -114,7 +114,7 @@ resource "aws_sfn_state_machine" "this" {
     enabled = true
   }
 
-  tags = local.tags
+  tags = local.sfn_tags[each.key]
 
   depends_on = [aws_iam_role_policy.sfn]
 }

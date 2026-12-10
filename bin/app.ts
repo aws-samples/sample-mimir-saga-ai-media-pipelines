@@ -8,6 +8,7 @@ import { AgentCoreStack } from '../lib/agentcore-stack';
 import { InfrastructureStack } from '../lib/infrastructure-stack';
 import { SagaFeedsStack } from '../lib/saga-feeds-stack';
 import { McpGatewayStack } from '../lib/mcp-gateway-stack';
+import { applyCostAllocationTags } from '../lib/cost-allocation';
 import * as path from 'path';
 import * as fs from 'fs';
 
@@ -117,6 +118,12 @@ if (enableSagaFeeds) {
 // Deploy MCP Gateway after AgentCore (needs the mimir-mcp-server runtime ARN)
 const mcpGatewayStack = new McpGatewayStack(app, `${naming.acronym}-McpGatewayStack`, {});
 mcpGatewayStack.addDependency(agentCoreStack);
+
+// Cost allocation: the deployment's own tags (costAllocationTags) on every
+// taggable resource, and the workflow tag (workflowTagKey, default
+// MimirSagaWorkflow) from cost-allocation/workflows.json. See README "Cost
+// allocation".
+applyCostAllocationTags(app, naming.acronym.toLowerCase());
 
 // ===== cdk-nag NagSuppressions =====
 // These suppressions cover patterns that are by-design for this sample project.

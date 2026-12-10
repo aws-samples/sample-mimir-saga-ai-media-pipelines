@@ -55,6 +55,7 @@
       "Parameters": {
         "FunctionName": "${ClassifyCategoryHandlerArn}",
         "Payload": {
+          "costWorkflow": "reframe-graphics",
           "itemId.$": "$$.Execution.Input.itemId",
           "title.$": "$.mimirDetails.title",
           "description.$": "$$.Execution.Input.description",
@@ -223,6 +224,7 @@
               "FunctionName": "${VerticalReframeHandlerArn}",
               "Payload": {
                 "action": "start",
+                "costWorkflow": "reframe-graphics",
                 "itemDetails.$": "$.itemDetails",
                 "mimirDetails.$": "$.mimirDetails",
                 "aspectRatio.$": "$.aspectRatio",
@@ -365,6 +367,7 @@
               "FunctionName": "${VerticalReframeHandlerArn}",
               "Payload": {
                 "action": "start-overlay-only",
+                "costWorkflow": "reframe-graphics",
                 "itemId.$": "$$.Execution.Input.itemId",
                 "originalFileName.$": "$.smartCropPoll.Payload.originalFileName",
                 "croppedVideoUri.$": "$.smartCropPoll.Payload.outputUri",

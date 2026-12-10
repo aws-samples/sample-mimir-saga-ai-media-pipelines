@@ -13,6 +13,7 @@ import sys
 import time
 import boto3
 import botocore.exceptions
+from cost_allocation import bedrock_model_id
 
 # Configure logging so the agent's own INFO logs reach stdout (and therefore the
 # AgentCore CloudWatch runtime logs). Without an explicit handler, the root
@@ -470,7 +471,7 @@ def _get_bedrock_model(env_key: str = "AGENT_MODEL_ID") -> BedrockModel:
     if not model_id:
         logger.info(f"AGENT_MODEL_ID not set, using default model: {_DEFAULT_MODEL_ID}")
         return BedrockModel(
-            model_id=_DEFAULT_MODEL_ID,
+            model_id=bedrock_model_id(_DEFAULT_MODEL_ID),
             temperature=0.3,
             streaming=False,
             max_tokens=_DEFAULT_MAX_TOKENS,
@@ -482,35 +483,48 @@ def _get_bedrock_model(env_key: str = "AGENT_MODEL_ID") -> BedrockModel:
         max_tokens = _CLAUDE_MAX_TOKENS
         logger.info(f"Claude model detected, setting max_tokens to {_CLAUDE_MAX_TOKENS}")
 
-    # Validate model accessibility with a lightweight Bedrock call
-    try:
-        bedrock_client = boto3.client("bedrock-runtime")
-        bedrock_client.converse(
-            modelId=model_id,
-            messages=[{"role": "user", "content": [{"text": "hi"}]}],
-            inferenceConfig={"maxTokens": 1},
-        )
-        logger.info(f"Model {model_id} validated successfully")
-    except Exception as e:
-        code = ((getattr(e, "response", None) or {}).get("Error") or {}).get("Code", "")
-        if code in _TRANSIENT_BEDROCK_CODES or isinstance(e, _TRANSIENT_BEDROCK_ERRORS):
-            # A busy model is still the right model: keep it. Strands retries
-            # throttling on the real calls; falling back here would silently
-            # switch the whole stage to another model for one 1-token probe.
-            logger.warning(
-                f"Model {model_id} check hit a transient error ({code or type(e).__name__}); "
-                f"keeping {model_id}"
+    # What to call, in order: the model through the rough-cut workflow's
+    # tagged application inference profile (cost allocation, when configured),
+    # the model id itself, then the default model the same two ways. The
+    # first one a lightweight Bedrock call accepts is used.
+    candidates = []
+    for mid in (model_id, _DEFAULT_MODEL_ID):
+        for target in (bedrock_model_id(mid), mid):
+            if (mid, target) not in candidates:
+                candidates.append((mid, target))
+
+    bedrock_client = boto3.client("bedrock-runtime")
+    chosen = candidates[-1]
+    for mid, target in candidates:
+        try:
+            bedrock_client.converse(
+                modelId=target,
+                messages=[{"role": "user", "content": [{"text": "hi"}]}],
+                inferenceConfig={"maxTokens": 1},
             )
-        else:
-            logger.error(
-                f"Model {model_id} is not accessible ({e}), "
-                f"falling back to default: {_DEFAULT_MODEL_ID}"
-            )
-            model_id = _DEFAULT_MODEL_ID
-            max_tokens = _DEFAULT_MAX_TOKENS
+            logger.info(f"Model {mid} validated successfully (via {target})")
+            chosen = (mid, target)
+            break
+        except Exception as e:
+            code = ((getattr(e, "response", None) or {}).get("Error") or {}).get("Code", "")
+            if code in _TRANSIENT_BEDROCK_CODES or isinstance(e, _TRANSIENT_BEDROCK_ERRORS):
+                # A busy model is still the right model: keep it. Strands retries
+                # throttling on the real calls; falling back here would silently
+                # switch the whole stage to another model for one 1-token probe.
+                logger.warning(
+                    f"Model {mid} check hit a transient error ({code or type(e).__name__}); "
+                    f"keeping {mid}"
+                )
+                chosen = (mid, target)
+                break
+            logger.error(f"Model {mid} via {target} is not accessible ({e}), trying the next option")
+
+    if chosen[0] != model_id:
+        logger.error(f"Model {model_id} is not accessible, falling back to default: {_DEFAULT_MODEL_ID}")
+        max_tokens = _DEFAULT_MAX_TOKENS
 
     return BedrockModel(
-        model_id=model_id,
+        model_id=chosen[1],
         temperature=0.3,
         streaming=False,
         max_tokens=max_tokens,

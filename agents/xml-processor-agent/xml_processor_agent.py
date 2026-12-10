@@ -6,6 +6,7 @@ import logging
 import threading
 import boto3
 from datetime import datetime
+from cost_allocation import bedrock_model_id
 
 # Configure logging
 logger = logging.getLogger()
@@ -235,7 +236,9 @@ Return only the mapped JSON in the exact Saga feeds format."""
 def create_agent(tools):
     # Nova Pro requires specific parameters for reliable tool use
     bedrock_model = BedrockModel(
-        model_id="amazon.nova-pro-v1:0",
+        # The saga-feeds workflow's tagged application inference profile when
+        # configured (cost allocation), else the model id.
+        model_id=bedrock_model_id("amazon.nova-pro-v1:0"),
         temperature=0,  # Greedy decoding required for Nova Pro tool use
         max_tokens=4000,  # Increased token limit for tool outputs
         streaming=False,

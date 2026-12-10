@@ -25,9 +25,38 @@ variable "ssm_prefix" {
 }
 
 variable "tags" {
-  description = "Tags applied to every taggable resource."
+  description = "Tags applied to every taggable resource, and to the MediaConvert and Transcribe jobs the pipeline starts. Your cost allocation tags go here (README \"Cost allocation\"); the CDK app's equivalent is costAllocationTags."
   type        = map(string)
   default     = {}
+
+  validation {
+    condition     = length(var.tags) <= 48
+    error_message = "tags can hold at most 48 entries: with the workflow tag they must stay under the 50-tag limit per resource."
+  }
+  validation {
+    condition = alltrue([
+      for k, v in var.tags : length(k) >= 1 && length(k) <= 128 && length(v) <= 256 && !startswith(lower(k), "aws:")
+      && can(regex("^[\\p{L}\\p{N}\\s_.:/=+\\-@]*$", k)) && can(regex("^[\\p{L}\\p{N}\\s_.:/=+\\-@]*$", v))
+    ])
+    error_message = "Each tag key must be 1-128 and each value at most 256 letters, digits, spaces or _ . : / = + - @, and keys must not start with aws:."
+  }
+}
+
+variable "workflow_tag_key" {
+  description = "Key of the workflow cost allocation tag: each resource gets the workflow that owns it (cost-allocation/workflows.json) as its value. \"\" turns the tag off. CDK: workflowTagKey."
+  type        = string
+  default     = "MimirSagaWorkflow"
+
+  validation {
+    condition     = var.workflow_tag_key == "" || (length(var.workflow_tag_key) <= 128 && !startswith(lower(var.workflow_tag_key), "aws:") && can(regex("^[\\p{L}\\p{N}\\s_.:/=+\\-@]+$", var.workflow_tag_key)))
+    error_message = "workflow_tag_key must be \"\" or a valid tag key (1-128 letters, digits, spaces or _ . : / = + - @, not starting with aws:)."
+  }
+}
+
+variable "enable_bedrock_inference_profiles" {
+  description = "Create a tagged Bedrock application inference profile per workflow and model and route the pipeline's Bedrock calls through it, so Bedrock spend carries the tags. false: call the model ids directly (for Regions or accounts without application inference profiles). CDK: enableBedrockInferenceProfiles."
+  type        = bool
+  default     = true
 }
 
 # ---------------------------------------------------------------- artifacts

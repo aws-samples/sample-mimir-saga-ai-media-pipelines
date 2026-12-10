@@ -13,9 +13,10 @@ const assert = require('node:assert/strict');
 const Module = require('node:module');
 
 let converse; // () => response, or throws
+let sentCommands = [];
 const fakes = {
   '@aws-sdk/client-bedrock-runtime': {
-    BedrockRuntimeClient: class { async send() { return converse(); } },
+    BedrockRuntimeClient: class { async send(cmd) { sentCommands.push(cmd); return converse(); } },
     ConverseCommand: class { constructor(input) { this.input = input; } },
   },
   '@aws-sdk/client-secrets-manager': {
@@ -110,5 +111,37 @@ describe('summarizer-handler results', () => {
     const out = await handler(event('audio'));
     assert.equal(out.status, 'skipped');
     assert.equal(out.summary, undefined, 'no text that could be written to the description');
+  });
+});
+
+describe('summarizer-handler cost allocation', () => {
+  const PROFILE = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123';
+  const MODEL = 'us.amazon.nova-pro-v1:0';
+  const saved = {};
+  beforeEach(() => {
+    sentCommands = [];
+    for (const k of ['BEDROCK_INFERENCE_PROFILES', 'COST_WORKFLOW']) saved[k] = process.env[k];
+  });
+  const restore = () => {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  };
+
+  it('calls the model id when no inference profiles are configured', async () => {
+    delete process.env.BEDROCK_INFERENCE_PROFILES;
+    converse = reply('Summary.');
+    const out = await handler(event());
+    restore();
+    assert.equal(sentCommands[0].input.modelId, MODEL);
+    assert.equal(out.modelUsed, MODEL);
+  });
+
+  it("calls the summarize workflow's inference profile when configured, and still reports the model id", async () => {
+    process.env.BEDROCK_INFERENCE_PROFILES = JSON.stringify({ summarize: { [MODEL]: PROFILE } });
+    process.env.COST_WORKFLOW = 'summarize';
+    converse = reply('Summary.');
+    const out = await handler(event());
+    restore();
+    assert.equal(sentCommands[0].input.modelId, PROFILE);
+    assert.equal(out.modelUsed, MODEL);
   });
 });

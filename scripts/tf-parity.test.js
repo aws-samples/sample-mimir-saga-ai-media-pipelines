@@ -108,7 +108,7 @@ test('helpers: kebab-case, normalization and IAM action extraction', () => {
 test('CDK model: named Lambdas only, role owners, per-stack logical ids, resolved definitions', () => {
   const { model, gaps } = extractCdk(cdkTemplates());
   assert.deepEqual(Object.keys(model.lambda), ['summarizer-handler']);
-  assert.deepEqual(model.lambda['summarizer-handler'], { runtime: 'nodejs24.x', architecture: 'x86_64', memory: 512, timeout: 60, env_keys: ['BUCKET', 'TABLE'], layers: 1 });
+  assert.deepEqual(model.lambda['summarizer-handler'], { runtime: 'nodejs24.x', architecture: 'x86_64', memory: 512, timeout: 60, env_keys: ['BUCKET', 'TABLE'], layers: 1, workflow: null });
   assert.deepEqual(model.iam['lambda:summarizer-handler'], ['managed:AWSLambdaBasicExecutionRole', 's3:getobject', 's3:putobject']);
   assert.deepEqual(model.iam['sfn:summarize-content'], ['lambda:invokefunction']);
   assert.deepEqual(Object.keys(model.iam).sort(), ['lambda:summarizer-handler', 'sfn:summarize-content'], 'plumbing role is not compared');
@@ -367,4 +367,29 @@ test('CLI --fail-on-unknown: an unknown value fails the run unless its id is all
   fs.writeFileSync(allow, JSON.stringify({ ignore: ['api:*', 'sfn:summarize-content:definition'] }));
   assert.equal(main([...base, '--fail-on-unknown'], out()), 0);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('workflow tag and Bedrock inference profiles are compared per resource', () => {
+  const cdk = {
+    'MSAI-CoreStack': {
+      Resources: {
+        Fn1: { Type: 'AWS::Lambda::Function', Properties: { FunctionName: 'msai-summarizer-handler', Runtime: 'nodejs24.x', Tags: [{ Key: 'MimirSagaWorkflow', Value: 'summarize' }, { Key: 'CostCenter', Value: '1' }] } },
+        Prof1: { Type: 'AWS::Bedrock::ApplicationInferenceProfile', Properties: {
+          InferenceProfileName: 'msai-summarize-nova-pro',
+          ModelSource: { CopyFrom: { 'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':bedrock:', { Ref: 'AWS::Region' }, ':', { Ref: 'AWS::AccountId' }, ':inference-profile/us.amazon.nova-pro-v1:0']] } },
+          Tags: [{ Key: 'MimirSagaWorkflow', Value: 'summarize' }],
+        } },
+      },
+    },
+  };
+  const plan = (fnWf, profWf, model = 'us.amazon.nova-pro-v1:0') => ({
+    resource_changes: [
+      { mode: 'managed', type: 'aws_lambda_function', address: 'f', change: { actions: ['create'], after: { function_name: 'msaitf-summarizer-handler', runtime: 'nodejs24.x', tags: { MimirSagaWorkflow: fnWf } }, after_unknown: {} } },
+      { mode: 'managed', type: 'aws_bedrock_inference_profile', address: 'p', change: { actions: ['create'], after: { name: 'msaitf-summarize-nova-pro', model_source: [{ copy_from: `arn:aws:bedrock:us-east-1:123456789012:inference-profile/${model}` }], tags: { MimirSagaWorkflow: profWf } }, after_unknown: {} } },
+    ],
+  });
+  const cmp = (p) => compare(extractCdk(cdk).model, extractTf(p, { tfPrefix: 'msaitf' }).model).rows.filter((x) => x.status === 'mismatch').map((x) => x.id);
+  assert.deepEqual(cmp(plan('summarize', 'summarize')), []);
+  assert.deepEqual(cmp(plan('shared', 'summarize')), ['lambda:summarizer-handler:workflow']);
+  assert.deepEqual(cmp(plan('summarize', 'chapterize', 'us.amazon.nova-lite-v1:0')), ['bedrock_profile:summarize-nova-pro:copy_from', 'bedrock_profile:summarize-nova-pro:workflow']);
 });

@@ -261,19 +261,35 @@ The MediaConvert `Default` queue setting that Vertical Reframe (Smart Cropping)
 needs in us-west-2 has no Terraform attribute; `deploy.sh` shows the one-time
 CLI step.
 
+## Cost allocation tags
+
+`tags` (example and both modules) go on every taggable resource and, through
+`COST_ALLOCATION_TAGS`, on the MediaConvert and Transcribe jobs the pipeline
+starts; the example also sets them as provider `default_tags`. The pipeline
+module adds the workflow tag (`workflow_tag_key`, default `MimirSagaWorkflow`,
+`""` for none) from `cost-allocation/workflows.json`, the file the CDK app
+reads, and creates one tagged Bedrock application inference profile per
+workflow and model (`aws_bedrock_inference_profile.this`, off with
+`enable_bedrock_inference_profiles = false`). The artifacts module's resources
+(build bucket, ECR, CodeBuild) are `shared`. How to activate the tags in
+Billing and what is and is not attributed: README
+[Cost allocation](../README.md#cost-allocation).
+
 ## Tests and parity
 
 - `terraform test` (from this directory) plans the example and the pipeline
   module with a mocked AWS provider and checks invariants: every Lambda takes its
   code from the manifest, secrets have no plaintext value, the account-settings
-  and registration flags create nothing when off, resources carry the tags.
+  and registration flags create nothing when off, resources carry the tags and
+  the workflow tag, and the inference profiles copy the right model.
 - `.github/workflows/terraform.yml` runs `terraform fmt`, `validate` for every
   module and example, `tflint` and `terraform test` on pull requests, once with
   the newest 6.x AWS provider and once with the 6.73.0 minimum.
 - `scripts/tf-parity.js` compares the synthesized CDK templates with a
   Terraform plan or state (`terraform show -json`): Lambda settings, IAM actions
   per role, SSM names, state machine definitions, buckets, tables, secrets, API
-  methods, AgentCore runtimes and the MCP gateway target name, matched by name. Known differences are listed
+  methods, AgentCore runtimes, the MCP gateway target name, the workflow tag
+  on each of those resources and the Bedrock inference profiles, matched by name. Known differences are listed
   with reasons in `tests/parity-allowlist.json`:
 
   ```bash

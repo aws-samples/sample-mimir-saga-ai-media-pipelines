@@ -307,7 +307,7 @@ resource "aws_cloudwatch_metric_alarm" "sfn_executions_failed" {
   treat_missing_data  = "notBreaching"
   alarm_actions       = [local.alarm_topic_arn]
   ok_actions          = [local.alarm_topic_arn]
-  tags                = local.tags
+  tags                = local.sfn_tags[each.key]
 
   metric_query {
     id          = "expr_1"

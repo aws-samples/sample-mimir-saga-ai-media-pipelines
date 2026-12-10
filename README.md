@@ -16,6 +16,7 @@ AWS CDK project that integrates Mimir (media asset management) and Saga (editori
 - [Graphics Templates (Bodymovin Export)](#graphics-templates-bodymovin-export)
 - [Scripts](#scripts)
 - [Cost](#cost)
+- [Cost allocation](#cost-allocation)
 - [Cleanup](#cleanup)
 - [Security](#security)
 - [License](#license)
@@ -451,6 +452,52 @@ You are responsible for the cost of the AWS services used while running this sam
 | AWS Lambda / Step Functions / S3 / DynamoDB | Orchestration, staging, state | Minor at sample scale |
 
 Costs scale with the number and length of videos processed. Delete the stacks when finished evaluating (see Cleanup).
+
+## Cost allocation
+
+You can see in Cost Explorer what this sample costs you in total and per workflow. The deploy tags its resources two ways:
+
+- **Your tags** (`CostAllocationTags` in parameters.json, CDK context `costAllocationTags`, Terraform `tags`): your own key/value pairs, such as `CostCenter=1234`, on every resource that takes tags and on the MediaConvert and Transcribe jobs the pipeline starts. Empty by default.
+- **The workflow tag** (key `MimirSagaWorkflow`, set with `WorkflowTagKey` / `workflow_tag_key`; `none` / `""` turns it off): the workflow that owns the resource, from [cost-allocation/workflows.json](cost-allocation/workflows.json). CDK and Terraform read the same file, and the CDK/Terraform drift check compares the tag per resource.
+
+Bedrock model calls have no resource of their own, so each workflow calls its models through its own tagged [application inference profile](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-application-inference-profiles.html) (`<prefix>-<workflow>-<model>`, for example `msai-summarize-nova-pro`). The functions get the profile ARNs in `BEDROCK_INFERENCE_PROFILES` and use them when set; otherwise they call the model id as before. Set `EnableBedrockInferenceProfiles=false` (Terraform `enable_bedrock_inference_profiles = false`) in a Region or account where application inference profiles are not available.
+
+### Set your tags
+
+```json
+{ "ParameterKey": "CostAllocationTags", "ParameterValue": "CostCenter=1234,Application=mimir-saga" }
+```
+
+With the CodeBuild deployment, pass it once with `MSAI_PARAM_OVERRIDES='{"CostAllocationTags":"CostCenter=1234"}'` on `start-build`; it is then kept in the SSM config. Locally: `npx cdk deploy --all -c costAllocationTags=CostCenter=1234`. In Terraform, set `tags = { CostCenter = "1234" }` in the example (it also applies them as provider `default_tags`). Keys are 1-128 and values up to 256 letters, digits, spaces or `_ . : / = + - @`, keys must not start with `aws:`, and at most 48 tags fit next to the workflow tag under the 50-tag limit per resource. The deploy refuses anything else.
+
+### Activate the tags in Billing
+
+Tags show in Cost Explorer only after you [activate them as cost allocation tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html) in **Billing and Cost Management > Cost allocation tags**, in the management (payer) account of your organization. Activate your own keys and `MimirSagaWorkflow`. A new key can take up to 24 hours to appear there and up to 24 hours more to activate, and cost is tagged from activation on; a [backfill](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/cost-allocation-backfill.html) can apply it to up to 12 earlier months for resources that already carried the tag. Then group by the tag in Cost Explorer.
+
+### Workflow values
+
+| Value | What carries it |
+|---|---|
+| `rough-cut` | Rough cut state machine, its agent runtime (with its ECR repository and CodeBuild project), the invoke and clip-classification Lambdas, the rough-cut Bedrock profiles, Transcribe jobs it starts |
+| `summarize` | Summarize state machine and Lambdas, its Bedrock profile, Transcribe jobs it starts |
+| `chapterize` | Chapterize state machine and Lambdas, its Bedrock profile, Transcribe jobs it starts |
+| `story-research` | Story research state machine and Lambda, its Bedrock profile |
+| `vertical-reframe` | Vertical Reframe state machine, MediaConvert jobs it starts |
+| `reframe-graphics` | Reframe + Graphics state machine, category and overlay Lambdas, its Bedrock profile, MediaConvert jobs it starts |
+| `reframe-custom` | Reframe Custom state machine and Lambdas, its Bedrock profile, MediaConvert jobs it starts |
+| `embeddings` | Embed Video Content state machine, embedding and stability Lambdas, S3 Vectors bucket and index |
+| `saga-feeds` | SagaFeedsStack, the feeds webhook workflow, feed-items table, xml-processor agent and its Bedrock profile |
+| `mcp` | MCP gateway, its Cognito user pool, the mimir-mcp-server runtime |
+| `shared` | Everything several workflows use: buckets for staging and outputs, the Mimir/Saga Lambdas, transcribe and vertical-reframe handlers, secrets, APIs, AgentCore memory and the shared agent role, alarms topic, observability |
+
+A function shared by several workflows (transcribe-handler, vertical-reframe-handler, classify-category-handler) is tagged `shared`, but the jobs and model calls it makes carry the calling workflow: each state machine passes `costWorkflow` to it. Each function's IAM role carries its function's workflow too, so Bedrock's [IAM principal cost attribution](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/iam-principal-cost-allocation.html) splits the same way if you turn that on.
+
+### What is and is not attributed
+
+- **Attributed per workflow**: Lambda, Step Functions, AgentCore runtimes, S3, S3 Vectors, DynamoDB, ECR, CodeBuild, CloudWatch Logs and alarms, Secrets Manager, SNS, Cognito, API Gateway (tagged resources, metered by the resource); Bedrock text and video model calls made through the profiles (Summarize, Chapterize, Story Research, Reframe classification and scene analysis, the rough-cut agent's models, the xml-processor agent); MediaConvert jobs ([job tags](https://docs.aws.amazon.com/mediaconvert/latest/ug/setting-up-resources-for-catt.html), on-demand queue) and Transcribe jobs ([tags](https://docs.aws.amazon.com/transcribe/latest/dg/tagging.html)).
+- **Under your tags only, as `shared`**: anything tagged `shared` above, and the AgentCore memory that all agents use.
+- **Not attributed by resource tags**: Nova Multimodal Embeddings. Embedding runs use `StartAsyncInvoke` and rough-cut query embeddings use `InvokeModel` on `amazon.nova-2-multimodal-embeddings-v1:0`; neither goes through an application inference profile here (the Bedrock docs do not list `StartAsyncInvoke` among the APIs that take one). Bedrock's IAM principal attribution can still split them by the calling role (embedding Lambdas: `embeddings`; the rough-cut agent role: `shared`). Amazon Polly (voice-over) and Amazon Rekognition calls have no taggable resource. AgentCore runtime compute is tagged by runtime; the gateway's per-call charges follow the gateway's tags. Calls made before the tags were activated stay untagged.
+
 
 ## Cleanup
 

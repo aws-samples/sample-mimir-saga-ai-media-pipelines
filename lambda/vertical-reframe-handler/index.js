@@ -10,6 +10,7 @@
 const { MediaConvertClient, CreateJobCommand, GetJobCommand } = require('@aws-sdk/client-mediaconvert');
 const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
 const { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand, CopyObjectCommand } = require('@aws-sdk/client-s3');
+const { costWorkflow, jobTags } = require('./cost-allocation');
 
 // MediaConvert must run in us-west-2 for Smart Cropping
 const MEDIACONVERT_REGION = 'us-west-2';
@@ -112,7 +113,7 @@ function dimensionsFor(aspectRatioMap, aspectRatio) {
   return aspectRatioMap[aspectRatio];
 }
 
-async function createSmartCropJob(inputBucket, inputKey, outputBucket, itemId, originalFileName, aspectRatio = '9:16', fullCanvas = false) {
+async function createSmartCropJob(inputBucket, inputKey, outputBucket, itemId, originalFileName, aspectRatio = '9:16', fullCanvas = false, tags = {}) {
   const inputS3Uri = `s3://${inputBucket}/${inputKey}`;
   const aspectSuffix = aspectRatio.replace(':', '-');
   const base = baseFilename(originalFileName);
@@ -197,6 +198,8 @@ async function createSmartCropJob(inputBucket, inputKey, outputBucket, itemId, o
   };
 
   if (MEDIACONVERT_QUEUE_ARN) jobSettings.Queue = MEDIACONVERT_QUEUE_ARN;
+  // Cost allocation tags (deployment tags + workflow tag); none when unset.
+  if (Object.keys(tags).length) jobSettings.Tags = tags;
 
   console.log('Creating MediaConvert smart-crop job...');
   const response = await mediaConvertClient.send(new CreateJobCommand(jobSettings));
@@ -263,7 +266,7 @@ async function stageVttToS3(vttUrl, outputBucket, itemId) {
   }
 }
 
-async function createCompositedJob(croppedVideoUri, overlayS3Uri, outputBucket, itemId, originalFileName, aspectRatio, vttS3Uri = null) {
+async function createCompositedJob(croppedVideoUri, overlayS3Uri, outputBucket, itemId, originalFileName, aspectRatio, vttS3Uri = null, tags = {}) {
   const aspectSuffix = aspectRatio.replace(':', '-');
   const base = baseFilename(originalFileName);
   // Full output path — Destination is a key prefix, MediaConvert appends .mp4
@@ -383,6 +386,8 @@ async function createCompositedJob(croppedVideoUri, overlayS3Uri, outputBucket, 
   };
 
   if (MEDIACONVERT_QUEUE_ARN) jobSettings.Queue = MEDIACONVERT_QUEUE_ARN;
+  // Cost allocation tags (deployment tags + workflow tag); none when unset.
+  if (Object.keys(tags).length) jobSettings.Tags = tags;
 
   console.log('Creating MediaConvert compositing job...');
   const response = await mediaConvertClient.send(new CreateJobCommand(jobSettings));
@@ -431,6 +436,7 @@ exports.handler = async (event) => {
         originalFileName,
         aspectRatio || '9:16',
         event.fullCanvas === true,
+        jobTags(costWorkflow(event)),
       );
 
       return {
@@ -475,6 +481,7 @@ exports.handler = async (event) => {
         originalFileName || itemId,
         aspectRatio || '9:16',
         vttS3Uri,
+        jobTags(costWorkflow(event)),
       );
 
       return {

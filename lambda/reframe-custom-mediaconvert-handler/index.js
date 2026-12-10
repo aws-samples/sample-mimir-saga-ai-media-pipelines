@@ -12,6 +12,7 @@
  */
 
 const { MediaConvertClient, CreateJobCommand, GetJobCommand } = require('@aws-sdk/client-mediaconvert');
+const { costWorkflow, jobTags } = require('./cost-allocation');
 const { cropRect, sourceDimensions } = require('./crop');
 
 const MEDIACONVERT_REGION = process.env.MEDIACONVERT_REGION || 'us-west-2';
@@ -231,6 +232,9 @@ exports.handler = async (event) => {
 
   jobSettings.UserMetadata = { itemId, sceneIndex: String(sceneIndex), workflow: `reframe-custom-${decision.toLowerCase()}` };
   if (MEDIACONVERT_QUEUE_ARN) jobSettings.Queue = MEDIACONVERT_QUEUE_ARN;
+  // Cost allocation tags (deployment tags + workflow tag); none when unset.
+  const tags = jobTags(costWorkflow(event));
+  if (Object.keys(tags).length) jobSettings.Tags = tags;
 
   const mc = await getMcClient();
   const resp = await mc.send(new CreateJobCommand(jobSettings));

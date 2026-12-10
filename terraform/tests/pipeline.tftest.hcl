@@ -331,9 +331,114 @@ run "taggable_resources_carry_the_tags" {
       [for r in aws_sfn_state_machine.this : lookup(r.tags, "Environment", "") == "test"],
       [for r in aws_secretsmanager_secret.this : lookup(r.tags, "Environment", "") == "test"],
       [for r in aws_ssm_parameter.this : lookup(r.tags, "Environment", "") == "test"],
+      [for r in aws_cloudwatch_log_group.sfn : lookup(r.tags, "Environment", "") == "test"],
+      [for r in aws_cloudwatch_metric_alarm.sfn_executions_failed : lookup(r.tags, "Environment", "") == "test"],
+      [for r in aws_bedrockagentcore_agent_runtime.this : lookup(r.tags, "Environment", "") == "test"],
+      [for r in aws_bedrock_inference_profile.this : lookup(r.tags, "Environment", "") == "test"],
+      [lookup(aws_bedrockagentcore_memory.shared.tags, "Environment", "") == "test"],
+      [for r in aws_bedrockagentcore_gateway.mcp : lookup(r.tags, "Environment", "") == "test"],
+      [for r in aws_cognito_user_pool.mcp_gateway : lookup(r.tags, "Environment", "") == "test"],
+      [lookup(aws_s3vectors_vector_bucket.this.tags, "Environment", "") == "test"],
+      [for r in aws_s3vectors_index.this : lookup(r.tags, "Environment", "") == "test"],
     ]))
     error_message = "Every taggable resource must set tags = local.tags (from var.tags)."
   }
+
+  # Workflow tag (cost-allocation/workflows.json), default key MimirSagaWorkflow.
+  assert {
+    condition = alltrue(flatten([
+      [for r in aws_lambda_function.this : contains(["rough-cut", "reframe-graphics", "vertical-reframe", "reframe-custom", "summarize", "chapterize", "story-research", "embeddings", "saga-feeds", "mcp", "shared"], lookup(r.tags, "MimirSagaWorkflow", ""))],
+      [for r in aws_ssm_parameter.this : lookup(r.tags, "MimirSagaWorkflow", "") == "shared"],
+    ]))
+    error_message = "Every Lambda must carry a known MimirSagaWorkflow tag; resources not listed in workflows.json are shared."
+  }
+  assert {
+    condition = (
+      aws_lambda_function.this["summarizer-handler-infra"].tags["MimirSagaWorkflow"] == "summarize"
+      && aws_sfn_state_machine.this["rough-cut-timeline"].tags["MimirSagaWorkflow"] == "rough-cut"
+      && aws_cloudwatch_log_group.sfn["vertical-reframe"].tags["MimirSagaWorkflow"] == "vertical-reframe"
+      && aws_bedrockagentcore_agent_runtime.this["mimir-mcp-server"].tags["MimirSagaWorkflow"] == "mcp"
+      && aws_bedrock_inference_profile.this["reframe-custom-nova-pro"].tags["MimirSagaWorkflow"] == "reframe-custom"
+    )
+    error_message = "Workflow tags must follow cost-allocation/workflows.json."
+  }
+}
+
+run "cost_allocation_job_tags_and_inference_profiles" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition     = length(aws_bedrock_inference_profile.this) == 8
+    error_message = "One inference profile per workflows.json profile entry."
+  }
+  assert {
+    condition = (
+      aws_bedrock_inference_profile.this["summarize-nova-pro"].model_source[0].copy_from == "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.nova-pro-v1:0"
+      && aws_bedrock_inference_profile.this["saga-feeds-nova-pro"].model_source[0].copy_from == "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0"
+      && aws_bedrock_inference_profile.this["rough-cut-agent-model"].model_source[0].copy_from == "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6"
+    )
+    error_message = "A system inference profile id copies the inference profile ARN; a foundation model id the foundation-model ARN."
+  }
+  assert {
+    condition = (
+      aws_lambda_function.this["transcribe-handler"].environment[0].variables["COST_ALLOCATION_TAGS"] == jsonencode({ Environment = "test" })
+      && aws_lambda_function.this["transcribe-handler"].environment[0].variables["WORKFLOW_TAG_KEY"] == "MimirSagaWorkflow"
+      && aws_lambda_function.this["reframe-custom-mediaconvert-handler"].environment[0].variables["COST_WORKFLOW"] == "reframe-custom"
+      && aws_lambda_function.this["classify-category-handler"].environment[0].variables["COST_WORKFLOW"] == "reframe-graphics"
+    )
+    error_message = "The job-starting Lambdas get the job tag env vars, the Bedrock callers their workflow."
+  }
+}
+
+run "inference_profiles_and_workflow_tag_off" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings           = false
+    register_mimir_integrations       = false
+    manage_secret_values              = false
+    enable_bedrock_inference_profiles = false
+    workflow_tag_key                  = ""
+  }
+
+  assert {
+    condition     = length(aws_bedrock_inference_profile.this) == 0
+    error_message = "enable_bedrock_inference_profiles = false creates no profiles."
+  }
+  assert {
+    condition = alltrue([
+      for r in aws_lambda_function.this : !contains(keys(r.environment[0].variables), "BEDROCK_INFERENCE_PROFILES") && !contains(keys(r.tags), "MimirSagaWorkflow")
+    ])
+    error_message = "Without profiles no Lambda gets BEDROCK_INFERENCE_PROFILES; with workflow_tag_key = \"\" no resource gets the workflow tag."
+  }
+}
+
+run "cost_allocation_tags_are_validated" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    tags = { "aws:cost" = "x" }
+  }
+
+  expect_failures = [var.tags]
 }
 
 run "mimir_auth_is_read_from_the_mimir_instance_when_unset" {

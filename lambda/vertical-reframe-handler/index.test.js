@@ -162,3 +162,36 @@ describe('vertical-reframe-handler other actions', () => {
     assert.equal(out.status, 'skipped');
   });
 });
+
+describe('vertical-reframe-handler cost allocation tags', () => {
+  const keys = ['COST_ALLOCATION_TAGS', 'WORKFLOW_TAG_KEY', 'COST_WORKFLOW'];
+  const saved = {};
+  beforeEach(() => { for (const k of keys) saved[k] = process.env[k]; });
+  const restore = () => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } };
+  const startEvent = (extra = {}) => ({
+    action: 'start', aspectRatio: '9:16', ...extra,
+    itemDetails: { id: ITEM_ID, itemType: 'video', mimirDetails: { storage: { s3: { uri: 's3://src/a.mp4' } } } },
+  });
+
+  it('tags the smart-crop and overlay jobs with the deployment tags and the calling workflow', async () => {
+    process.env.COST_ALLOCATION_TAGS = JSON.stringify({ CostCenter: 'msai-test' });
+    process.env.WORKFLOW_TAG_KEY = 'MimirSagaWorkflow';
+    process.env.COST_WORKFLOW = 'shared';
+    const jobs = [];
+    createJob = (cmd) => { jobs.push(cmd.input); return { Job: { Id: 'job-1', Status: 'SUBMITTED' } }; };
+    await handler(startEvent({ costWorkflow: 'reframe-graphics' }));
+    await handler({ action: 'start-overlay-only', costWorkflow: 'reframe-graphics', aspectRatio: '9:16', itemId: ITEM_ID, croppedVideoUri: 's3://out/a.mp4', overlayS3Uri: 's3://out/o.mov' });
+    restore();
+    assert.equal(jobs.length, 2);
+    for (const j of jobs) assert.deepEqual(j.Tags, { CostCenter: 'msai-test', MimirSagaWorkflow: 'reframe-graphics' });
+  });
+
+  it('sends no Tags when cost allocation is not configured', async () => {
+    for (const k of keys) delete process.env[k];
+    let input;
+    createJob = (cmd) => { input = cmd.input; return { Job: { Id: 'job-1', Status: 'SUBMITTED' } }; };
+    await handler(startEvent({ costWorkflow: 'vertical-reframe' }));
+    restore();
+    assert.equal(input.Tags, undefined);
+  });
+});

@@ -214,6 +214,7 @@
             "Resource": "${TranscribeHandlerArn}",
             "Parameters": {
               "action": "start-transcribe",
+              "costWorkflow": "chapterize",
               "itemId.$": "$.id",
               "s3Uri.$": "$.transcribeVideo.value"
             },

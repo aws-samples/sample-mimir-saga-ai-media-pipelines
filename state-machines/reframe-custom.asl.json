@@ -86,6 +86,7 @@
       "Parameters": {
         "FunctionName": "${ClassifyCategoryHandlerArn}",
         "Payload": {
+          "costWorkflow": "reframe-custom",
           "itemId.$": "$$.Execution.Input.itemId",
           "title.$": "$.mimirDetails.title",
           "description.$": "$$.Execution.Input.description",
