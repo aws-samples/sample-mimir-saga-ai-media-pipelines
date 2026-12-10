@@ -80,10 +80,17 @@ const naming = createNamingConventions(productName);
 // Apply cdk-nag AWS Solutions checks
 Aspects.of(app).add(new AwsSolutionsChecks({ verbose: true }));
 
+// 'false' = leave the account-wide settings to the account's own owner: no
+// Bedrock model invocation logging, X-Ray Transaction Search or API Gateway
+// account CloudWatch role (Terraform manage_account_settings). Read the same
+// way in the stacks.
+const manageAccountSettings = String(app.node.tryGetContext('manageAccountSettings') ?? 'true') !== 'false';
+
 // Deploy observability stack first
 const observabilityStack = new ObservabilityStack(app, `${naming.acronym}-ObservabilityStack`, {
   productName: naming.displayName,
   acronym: naming.acronym,
+  manageAccountSettings,
 });
 
 // Deploy AgentCore stack after observability (needs logging infrastructure)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CDK vs Terraform drift check, offline (no AWS credentials, no account).
 #
-#   scripts/tf-drift-check.sh [--saga-feeds-off | --existing-secrets] [cdk.out dir]
+#   scripts/tf-drift-check.sh [--saga-feeds-off | --existing-secrets | --account-settings-off] [cdk.out dir]
 #
 # --saga-feeds-off checks the deployment without the Saga wire feeds: synth with
 # -c enableSagaFeeds=false and the run block "pipeline_without_saga_feeds"
@@ -12,6 +12,11 @@
 # and Saga API URL in existing secrets: synth with the mimirApiKeySecretArn,
 # sagaApiKeySecretArn, sagaApiUrlSecretArn and secretsKmsKeyArns context below
 # and the run block "pipeline_with_existing_secrets", which sets the same ARNs.
+#
+# --account-settings-off checks the deployment without the account-wide
+# settings: synth with -c manageAccountSettings=false against the run block
+# "pipeline_from_a_manifest" (manage_account_settings = false), with the
+# allowlist entries for those settings removed, so neither side may create them.
 #
 # 1. cdk.out: the directory given, else a credential-free `npx cdk synth` into a
 #    temporary directory (placeholder account, empty FFmpeg placeholders if the
@@ -48,6 +53,10 @@ elif [ "${1:-}" = "--existing-secrets" ]; then
   )
   run="pipeline_with_existing_secrets"
   shift
+elif [ "${1:-}" = "--account-settings-off" ]; then
+  synth_context=(-c manageAccountSettings=false)
+  account_settings_off=1
+  shift
 fi
 
 cdk_out="${1:-}"
@@ -81,8 +90,24 @@ if (plans.length !== 1) { console.error(`expected one plan for run ${run}, found
 fs.writeFileSync(process.argv[3], JSON.stringify(plans[0].test_plan));
  ' "$work/test.jsonl" "$run" "$work/plan.json"
 
+allowlist="$root/terraform/tests/parity-allowlist.json"
+if [ -n "${account_settings_off:-}" ]; then
+  # Drop the entries that allow the CDK-only account-wide settings (their notes
+  # name manage_account_settings); any of them on either side is then a diff.
+  allowlist="$work/allowlist.json"
+  node -e '
+const fs = require("fs");
+const a = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const drop = a.ignore.filter((id) => /manage_account_settings/.test(a.notes[id] || ""));
+if (drop.length === 0) { console.error("no manage_account_settings allowlist entries found"); process.exit(2); }
+a.ignore = a.ignore.filter((id) => !drop.includes(id));
+console.log("without allowlist entries: " + drop.join(", "));
+fs.writeFileSync(process.argv[2], JSON.stringify(a));
+ ' "$root/terraform/tests/parity-allowlist.json" "$allowlist"
+fi
+
 # Prefixes are the ones standalone.tftest.hcl sets (name_prefix, ssm_prefix).
 echo "== tf-parity"
 node "$root/scripts/tf-parity.js" --cdk-out "$cdk_out" --tf-json "$work/plan.json" \
   --tf-prefix msaitest --tf-ssm-prefix /msaitest \
-  --allowlist "$root/terraform/tests/parity-allowlist.json" --mocked-plan --fail-on-unknown
+  --allowlist "$allowlist" --mocked-plan --fail-on-unknown

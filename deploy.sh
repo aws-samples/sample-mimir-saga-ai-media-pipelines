@@ -75,20 +75,30 @@ while IFS= read -r ctx; do
   [ -n "$ctx" ] && MIMIR_AUTH_CONTEXT+=(-c "$ctx")
 done < <(node scripts/derive-mimir-auth.js parameters.json)
 
+# ManageAccountSettings=false (cdk.json context or parameters.json, as bin/app.ts
+# reads it): the account's own owner keeps its account-wide settings, the
+# MediaConvert Default queue included.
+MANAGE_ACCOUNT_SETTINGS=$(node -p "const fs = require('fs'); const c = JSON.parse(fs.readFileSync('cdk.json')).context || {}; const p = JSON.parse(fs.readFileSync('parameters.json')).find(x => x.ParameterKey === 'ManageAccountSettings'); String(c.manageAccountSettings ?? (p && p.ParameterValue) ?? 'true')" 2>/dev/null || echo true)
+
 # Configure MediaConvert queue in us-west-2 for Smart Cropping (Elemental Inference)
-echo "🎬 Configuring MediaConvert Smart Cropping queue (us-west-2)..."
-MC_ENDPOINT=$(aws mediaconvert describe-endpoints --region us-west-2 --query "Endpoints[0].Url" --output text 2>/dev/null)
-if [ -n "$MC_ENDPOINT" ]; then
-  CURRENT_FEEDS=$(aws mediaconvert get-queue --region us-west-2 --endpoint-url "$MC_ENDPOINT" --name Default --query "Queue.MaximumConcurrentFeeds" --output text 2>/dev/null)
-  if [ "$CURRENT_FEEDS" = "None" ] || [ "$CURRENT_FEEDS" = "0" ] || [ -z "$CURRENT_FEEDS" ]; then
-    echo "  Setting MaximumConcurrentFeeds=2 on Default queue..."
-    aws mediaconvert update-queue --region us-west-2 --endpoint-url "$MC_ENDPOINT" --name Default --maximum-concurrent-feeds 2 >/dev/null
-    echo "  ✅ MediaConvert queue configured"
-  else
-    echo "  ✅ MediaConvert queue already configured (feeds: $CURRENT_FEEDS)"
-  fi
+if [ "$MANAGE_ACCOUNT_SETTINGS" = "false" ]; then
+  echo "⏭  ManageAccountSettings=false: leaving the MediaConvert Default queue (us-west-2) as it is."
+  echo "   Vertical Reframe (Smart Cropping) needs MaximumConcurrentFeeds >= 1 on it."
 else
-  echo "  ⚠️  Could not get MediaConvert endpoint in us-west-2. Smart Cropping may not work."
+  echo "🎬 Configuring MediaConvert Smart Cropping queue (us-west-2)..."
+  MC_ENDPOINT=$(aws mediaconvert describe-endpoints --region us-west-2 --query "Endpoints[0].Url" --output text 2>/dev/null)
+  if [ -n "$MC_ENDPOINT" ]; then
+    CURRENT_FEEDS=$(aws mediaconvert get-queue --region us-west-2 --endpoint-url "$MC_ENDPOINT" --name Default --query "Queue.MaximumConcurrentFeeds" --output text 2>/dev/null)
+    if [ "$CURRENT_FEEDS" = "None" ] || [ "$CURRENT_FEEDS" = "0" ] || [ -z "$CURRENT_FEEDS" ]; then
+      echo "  Setting MaximumConcurrentFeeds=2 on Default queue..."
+      aws mediaconvert update-queue --region us-west-2 --endpoint-url "$MC_ENDPOINT" --name Default --maximum-concurrent-feeds 2 >/dev/null
+      echo "  ✅ MediaConvert queue configured"
+    else
+      echo "  ✅ MediaConvert queue already configured (feeds: $CURRENT_FEEDS)"
+    fi
+  else
+    echo "  ⚠️  Could not get MediaConvert endpoint in us-west-2. Smart Cropping may not work."
+  fi
 fi
 
 # Read stack prefix from cdk.json productName.

@@ -348,3 +348,127 @@ describe('deploy-pipeline.yaml buildspec', () => {
     });
   });
 });
+
+describe('deploy-pipeline.yaml ManageAccountSettings', () => {
+  it('is a true/false stack parameter in a group, passed to the build and seeded', () => {
+    assert.equal(params.ManageAccountSettings.Type, 'String');
+    assert.equal(params.ManageAccountSettings.Default, 'true');
+    assert.match(params.ManageAccountSettings.block, /^    AllowedValues: \['true', 'false'\]$/m);
+    assert.match(section('Metadata'), /^          - ManageAccountSettings$/m);
+    assert.equal(envFromParam.ManageAccountSettings, 'MSAI_MANAGE_ACCOUNT_SETTINGS');
+    withBuild(buildEnv({ ManageAccountSettings: 'false' }), (dir, values) => assert.equal(values.ManageAccountSettings, 'false'));
+    withBuild(buildEnv(), (dir, values) => assert.equal(values.ManageAccountSettings, 'true'));
+  });
+
+  it('ManageAccountSettings=false makes deploy.sh leave the MediaConvert queue alone', () => {
+    const deploySh = fs.readFileSync(path.join(root, 'deploy.sh'), 'utf-8');
+    const expr = deploySh.match(/^MANAGE_ACCOUNT_SETTINGS=\$\(node -p "(.*)" 2>\/dev\/null/m)[1];
+    for (const [value, cdkContext, want] of [['false', {}, 'false'], ['true', {}, 'true'], ['true', { manageAccountSettings: 'false' }, 'false']]) {
+      withBuild(buildEnv({ ManageAccountSettings: value }), (dir) => {
+        fs.writeFileSync(path.join(dir, 'cdk.json'), JSON.stringify({ context: { productName: 'Mimir Saga AI', ...cdkContext } }));
+        assert.equal(execFileSync(process.execPath, ['-p', expr], { cwd: dir }).toString().trim(), want);
+      });
+    }
+    const gate = deploySh.indexOf('if [ "$MANAGE_ACCOUNT_SETTINGS" = "false" ]; then');
+    assert.ok(gate > 0);
+    assert.ok(deploySh.indexOf('aws mediaconvert update-queue') > gate, 'the queue update sits behind the gate');
+    assert.equal((deploySh.match(/aws mediaconvert/g) || []).length, 3, 'no MediaConvert call outside the gate');
+  });
+});
+
+// SSM config save. A Standard parameter holds 4096 characters: the saved
+// config keeps keys and values only, compact, and a failed save fails the build.
+describe('deploy-pipeline.yaml SSM config save', () => {
+  const js = template.match(/^ {14}SSM_CONFIG_JS: "(.*)"$/m)[1];
+  const compact = (entries) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-ssm-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(entries, null, 2));
+      return execFileSync(process.execPath, ['-e', js], { cwd: dir }).toString();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  // A full config: every example key plus up to 30 parameters, with long
+  // ARNs, tags and keys.
+  const full = () => {
+    const long = {
+      MimirApiKey: 'k'.repeat(64), SagaApiKey: 'k'.repeat(64), SagaApiUrl: 'https://abcdefghij.execute-api.ap-southeast-2.amazonaws.com/production',
+      MimirApiKeySecretArn: `arn:aws:secretsmanager:ap-southeast-2:123456789012:secret:${'m'.repeat(60)}-AbCdEf`,
+      SagaApiKeySecretArn: `arn:aws:secretsmanager:ap-southeast-2:123456789012:secret:${'s'.repeat(60)}-GhIjKl`,
+      SagaApiUrlSecretArn: `arn:aws:secretsmanager:ap-southeast-2:123456789012:secret:${'u'.repeat(60)}-MnOpQr`,
+      SecretsKmsKeyArns: Array(3).fill('arn:aws:kms:ap-southeast-2:123456789012:key/11111111-2222-3333-4444-555555555555').join(','),
+      AlarmTopicArn: `arn:aws:sns:ap-southeast-2:123456789012:${'t'.repeat(80)}`,
+      CostAllocationTags: Array(8).fill(0).map((_, i) => `CostCenterTag${i}=value-${'v'.repeat(20)}`).join(','),
+      MimirAllowedIssuer: 'https://cognito-idp.ap-southeast-2.amazonaws.com/ap-southeast-2_AbCdEfGhI',
+      MimirAllowedAudience: Array(3).fill('1a2b3c4d5e6f7g8h9i0j1k2l3m').join(','),
+      MimirAllowedTenant: '11111111-2222-3333-4444-555555555555',
+      EmbeddingsFilterValues: Array(5).fill('some-category-value').join(','),
+    };
+    const entries = example.map((p) => ({ ...p, ParameterValue: long[p.ParameterKey] ?? (p.ParameterValue || 'x'.repeat(30)) }));
+    for (let i = entries.length; i < 30; i++) entries.push({ ParameterKey: `FutureSettingNumber${i}`, ParameterValue: 'x'.repeat(40), Description: 'd'.repeat(300) });
+    return entries;
+  };
+
+  it('saves keys and values only, compact, with a margin under 4096 characters', () => {
+    const entries = full();
+    const saved = compact(entries);
+    assert.deepEqual(JSON.parse(saved), entries.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
+    assert.doesNotMatch(saved, /Description|\n/);
+    // About 3.6 KB today: keep at least 10% of the 4096 free.
+    assert.ok(saved.length <= 4096 * 0.9, `full config is ${saved.length} characters`);
+    assert.ok(JSON.stringify(example, null, 2).length > 4096, 'the example with Descriptions would not fit');
+  });
+
+  it('a config saved before, with Descriptions, restores and saves without them', () => {
+    const saved = compact(example);
+    assert.doesNotMatch(saved, /Description/);
+    assert.deepEqual(Object.fromEntries(JSON.parse(saved).map((p) => [p.ParameterKey, p.ParameterValue])), exampleValues);
+  });
+
+  // Both put-parameter steps, run as the buildspec runs them with a stub aws CLI.
+  const saveBlocks = [...template.matchAll(/^( +)if ! node -e "\$SSM_CONFIG_JS"[\s\S]*?^\1fi$/gm)].map((m) => m[0]);
+  // aws is a shell function, so no real AWS CLI can run whatever PATH holds.
+  const runSave = (block, awsScript, entries = example) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-save-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(entries, null, 2));
+      // The buildspec writes the compact config to /tmp; keep the test's own copy in dir.
+      const script = `aws() { ${awsScript}\n}\n${block.replaceAll('/tmp/ssm-config.json', 'ssm-config.json')}\necho SAVED-OK`;
+      const r = require('node:child_process').spawnSync('bash', ['-c', script], {
+        cwd: dir, env: { PATH: process.env.PATH, SSM_CONFIG_JS: js, SSM_CONFIG_PARAM: '/MimirSagaReframer/DeploymentConfig/parameters' },
+      });
+      const got = fs.existsSync(path.join(dir, 'got.json')) ? fs.readFileSync(path.join(dir, 'got.json'), 'utf-8') : '';
+      return { status: r.status, out: r.stdout.toString() + r.stderr.toString(), got };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('has a seeding save and a post_build save', () => {
+    assert.equal(saveBlocks.length, 2);
+    assert.doesNotMatch(template, /--value "\$\(cat parameters\.json\)" --overwrite \\\n/, 'no put-parameter of the raw file');
+  });
+
+  for (const [i, name] of [[0, 'seeding'], [1, 'post_build']]) {
+    it(`${name}: a failed put-parameter fails the build with a clear message`, () => {
+      const r = runSave(saveBlocks[i], 'echo "An error occurred (ValidationException): Standard tier parameters support a maximum parameter value of 4096 characters." >&2; return 254');
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /ERROR: could not (seed|save parameters\.json to) \/MimirSagaReframer\/DeploymentConfig\/parameters \(\d+ of 4096 chars\)/);
+      assert.doesNotMatch(r.out, /SAVED-OK/);
+    });
+
+    it(`${name}: saves the compact config through file://`, () => {
+      const r = runSave(saveBlocks[i], 'for a in "$@"; do case "$a" in file://*) cat "${a#file://}" > got.json;; esac; done; [ -s got.json ]');
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /SAVED-OK/);
+      assert.deepEqual(JSON.parse(r.got), example.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
+    });
+  }
+
+  it('post_build skips the smoke test after a failed build, and still saves the config', () => {
+    const post = template.slice(template.indexOf('            post_build:'));
+    assert.match(post, /if \[ "\$CODEBUILD_BUILD_SUCCEEDING" = "0" \]; then\n\s+echo "Build failed: skipping the Saga API smoke test"\n\s+else\n\s+bash scripts\/saga-smoke-test\.sh\n/);
+    assert.ok(post.indexOf('bash scripts/saga-smoke-test.sh') < post.indexOf('if ! node -e "$SSM_CONFIG_JS"'));
+  });
+});

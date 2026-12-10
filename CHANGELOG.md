@@ -14,6 +14,50 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Upgrade steps
+
+- **Pipeline template changed: yes.** `scripts/deploy-pipeline.yaml` has the
+  new `ManageAccountSettings` parameter and saves the SSM config compactly.
+  Update the pipeline stack with the new template before the next build; see
+  the [long path](docs/UPGRADING.md#pipeline-template-changed-yes). The
+  default (`true`) keeps the previous behaviour.
+
+### Added
+
+- `ManageAccountSettings` (CDK context `manageAccountSettings`, pipeline
+  stack parameter, `parameters.json`; default `true`), as Terraform's
+  `manage_account_settings`. Set it to `false` when the account already has
+  Bedrock model invocation logging or X-Ray Transaction Search; the deploy
+  then creates none of the account-wide settings (Bedrock invocation logging
+  with its bucket, log group and role; the `/aws/spans/default` log group,
+  the `TransactionSearchAccess` resource policy and the X-Ray destination;
+  the API Gateway account CloudWatch role; the MediaConvert queue setting)
+  and leaves the account's own alone, also on stack delete. README
+  "Account-wide settings". `scripts/tf-drift-check.sh --account-settings-off`
+  compares CDK and Terraform with it off, in CI too.
+
+### Fixed
+
+- One-click pipeline: a fresh deploy into an account whose base
+  infrastructure already owns `/aws/bedrock/modelinvocations`,
+  `/aws/spans/default` and `TransactionSearchAccess` failed in
+  `<prefix>-ObservabilityStack` early validation ("already exists"). Set
+  `ManageAccountSettings=false` (above).
+- One-click pipeline: saving the config to SSM failed on a fresh deploy
+  ("Standard tier parameters support a maximum parameter value of 4096
+  characters"), because the seed copied `parameters.example.json` with its
+  Descriptions (about 9.7 KB). The build still printed "Configuration seeded
+  to SSM" and went on. The saved config now keeps only keys and values,
+  compact (about 3.6 KB for 30 parameters with long ARNs and tags), and a
+  failed save at seeding or in `post_build` fails the build with the size.
+  A config saved before, with Descriptions, still restores.
+- One-click pipeline: the Saga API smoke test passed on any JSON answer,
+  including the HTTP 403 API Gateway returns for a wrong key and for a wrong
+  path or stage ("Missing Authentication Token"). It now passes only on 2xx
+  with JSON, and on 401/403 fails naming the likely causes (a wrong key or a
+  secret that holds JSON, a wrong path or stage). It moved to
+  `scripts/saga-smoke-test.sh` and is skipped after a failed build.
+
 ## [1.3.0] - 2026-12-10
 
 A minor release. The one-click pipeline template exposes every deploy

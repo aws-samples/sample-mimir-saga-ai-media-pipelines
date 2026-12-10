@@ -85,6 +85,11 @@
     "Description": "When 'true', the deploy includes the Saga wire feeds: SagaFeedsStack (feed source and processed buckets, ingestion workflow, xml-processor agent), the feed-items table and the Mimir item-create / item-change feed webhooks. Set to 'false' when feeds run elsewhere. Switching an existing deployment to 'false' does not delete SagaFeedsStack (delete it in CloudFormation) and keeps the feed-items table (RETAIN)."
   },
   {
+    "ParameterKey": "ManageAccountSettings",
+    "ParameterValue": "true",
+    "Description": "When 'true', the deploy sets up the account-wide settings (one per account and Region): Bedrock model invocation logging with its bucket, log group and role, X-Ray Transaction Search with the /aws/spans/default log group and the TransactionSearchAccess resource policy, the API Gateway account CloudWatch Logs role and the MediaConvert Default queue setting in us-west-2. Set to 'false' when the account already has Bedrock invocation logging or X-Ray Transaction Search; the deploy then leaves those settings alone. Same as Terraform manage_account_settings."
+  },
+  {
     "ParameterKey": "EmbeddingsFilterField",
     "ParameterValue": "",
     "Description": "Optional. Mimir metadata fieldId (from the metadata form definition, not the UI label), e.g. 'Station', that decides which video items get embeddings. The Mimir webhook condition uses this id. Leave blank, together with EmbeddingsFilterValues, to embed every video item. Set both or neither."

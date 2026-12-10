@@ -20,7 +20,7 @@ terraform/
 |---|---|---|
 | Builds code and images | on the machine that deploys (npm, Docker, FFmpeg download) | in your account, by the `artifacts` module's CodeBuild projects; Terraform runs need no Docker or npm |
 | Secrets | filled from `parameters.json` by a script after deploy | written by Terraform as write-only values, never in state |
-| Account-wide settings | always managed | behind `manage_account_settings` |
+| Account-wide settings | behind `manageAccountSettings` (`ManageAccountSettings`) | behind `manage_account_settings` |
 | Mimir registration | custom resource on every deploy | `aws_lambda_invocation`, on apply and destroy, behind `register_mimir_integrations` |
 | Naming | fixed `msai-` prefix | `name_prefix` and `ssm_prefix`, so two copies fit in one account |
 
@@ -258,7 +258,11 @@ already configured:
 
 `manage_account_settings = true` (the default) creates them. Set it to `false`
 when another stack or team owns them, including a CDK deployment of this sample
-in the same account and Region.
+in the same account and Region. The CDK app has the same switch,
+`manageAccountSettings` (`ManageAccountSettings` in `parameters.json` and on the
+one-click pipeline stack); `scripts/tf-drift-check.sh --account-settings-off`
+compares the two with it off. Unlike `enable_agent_trace_delivery`, the CDK app
+always attempts the AgentCore trace deliveries and ignores a failure.
 
 The MediaConvert `Default` queue setting that Vertical Reframe (Smart Cropping)
 needs in us-west-2 has no Terraform attribute; `deploy.sh` shows the one-time
@@ -315,7 +319,10 @@ Billing and what is and is not attributed: README
   `-c enableSagaFeeds=false` and compares the `pipeline_without_saga_feeds`
   plan (`enable_saga_feeds = false`). With `--existing-secrets` it gives both
   sides the same existing secret and KMS key ARNs and compares the
-  `pipeline_with_existing_secrets` plan; CI runs all three. What it covers and leaves
+  `pipeline_with_existing_secrets` plan. With `--account-settings-off` it
+  synthesizes with `-c manageAccountSettings=false` and compares the
+  `pipeline_from_a_manifest` plan without the allowlist entries for the
+  account-wide settings. CI runs all four. What it covers and leaves
   out is in [CONTRIBUTING.md](../CONTRIBUTING.md#cdk-and-terraform).
 
 ## Tested

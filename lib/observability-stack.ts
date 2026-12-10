@@ -10,105 +10,117 @@ export interface ObservabilityStackProps extends cdk.StackProps {
   productName: string;
   // Product acronym used to prefix resource names, e.g. "MSAI"
   acronym: string;
+  // false: leave the account-wide settings (Bedrock model invocation logging,
+  // X-Ray Transaction Search) to their owner and create none of their
+  // resources. Context manageAccountSettings; Terraform manage_account_settings.
+  manageAccountSettings?: boolean;
 }
 
 export class ObservabilityStack extends cdk.Stack {
-  public readonly loggingBucket: s3.Bucket;
-  public readonly modelInvocationLogGroup: logs.LogGroup;
+  public readonly loggingBucket?: s3.Bucket;
+  public readonly modelInvocationLogGroup?: logs.LogGroup;
 
   constructor(scope: Construct, id: string, props: ObservabilityStackProps) {
     super(scope, id, props);
 
     // Resource naming prefix derived from the product acronym (e.g. "msai")
     const resourcePrefix = props.acronym.toLowerCase();
+    const manage = props.manageAccountSettings ?? true;
 
-    // S3 bucket for Bedrock model invocation logs
-    this.loggingBucket = new s3.Bucket(this, 'BedrockLoggingBucket', {
-      bucketName: `${resourcePrefix}-bedrock-logs-${this.account}-${this.region}`,
-      encryption: s3.BucketEncryption.S3_MANAGED,
-      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-      autoDeleteObjects: true,
-      enforceSSL: true,
-    });
+    // Account-wide settings (one per account and Region): Bedrock invocation
+    // logging with its bucket, log group and role, and X-Ray Transaction
+    // Search with its spans log group and resource policy. Mirrors Terraform
+    // observability.tf (manage_account_settings).
+    let loggingRole: iam.Role | undefined;
+    if (manage) {
+      // S3 bucket for Bedrock model invocation logs
+      this.loggingBucket = new s3.Bucket(this, 'BedrockLoggingBucket', {
+        bucketName: `${resourcePrefix}-bedrock-logs-${this.account}-${this.region}`,
+        encryption: s3.BucketEncryption.S3_MANAGED,
+        blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+        objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+        autoDeleteObjects: true,
+        enforceSSL: true,
+      });
 
-    // Bucket policy for Bedrock service
-    this.loggingBucket.addToResourcePolicy(new iam.PolicyStatement({
-      sid: 'AmazonBedrockLogsWrite',
-      effect: iam.Effect.ALLOW,
-      principals: [new iam.ServicePrincipal('bedrock.amazonaws.com')],
-      actions: ['s3:PutObject'],
-      resources: [`${this.loggingBucket.bucketArn}/bedrock-logs/AWSLogs/${this.account}/BedrockModelInvocationLogs/*`],
-      conditions: {
-        StringEquals: { 'aws:SourceAccount': this.account },
-        ArnLike: { 'aws:SourceArn': `arn:aws:bedrock:${this.region}:${this.account}:*` }
-      }
-    }));
+      // Bucket policy for Bedrock service
+      this.loggingBucket.addToResourcePolicy(new iam.PolicyStatement({
+        sid: 'AmazonBedrockLogsWrite',
+        effect: iam.Effect.ALLOW,
+        principals: [new iam.ServicePrincipal('bedrock.amazonaws.com')],
+        actions: ['s3:PutObject'],
+        resources: [`${this.loggingBucket.bucketArn}/bedrock-logs/AWSLogs/${this.account}/BedrockModelInvocationLogs/*`],
+        conditions: {
+          StringEquals: { 'aws:SourceAccount': this.account },
+          ArnLike: { 'aws:SourceArn': `arn:aws:bedrock:${this.region}:${this.account}:*` }
+        }
+      }));
 
-    // CloudWatch log group for model invocations
-    this.modelInvocationLogGroup = new logs.LogGroup(this, 'BedrockModelInvocationLogs', {
-      logGroupName: '/aws/bedrock/modelinvocations',
-      retention: logs.RetentionDays.ONE_MONTH,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-    });
+      // CloudWatch log group for model invocations
+      this.modelInvocationLogGroup = new logs.LogGroup(this, 'BedrockModelInvocationLogs', {
+        logGroupName: '/aws/bedrock/modelinvocations',
+        retention: logs.RetentionDays.ONE_MONTH,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+      });
 
-    // CloudWatch log group for X-Ray traces
-    new logs.LogGroup(this, 'XRaySpansLogGroup', {
-      logGroupName: '/aws/spans/default',
-      retention: logs.RetentionDays.ONE_MONTH,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-    });
+      // CloudWatch log group for X-Ray traces
+      new logs.LogGroup(this, 'XRaySpansLogGroup', {
+        logGroupName: '/aws/spans/default',
+        retention: logs.RetentionDays.ONE_MONTH,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+      });
 
-    // IAM role for Bedrock CloudWatch logging
-    const loggingRole = new iam.Role(this, 'BedrockLoggingRole', {
-      assumedBy: new iam.ServicePrincipal('bedrock.amazonaws.com'),
-      inlinePolicies: {
-        LoggingPolicy: new iam.PolicyDocument({
-          statements: [
-            new iam.PolicyStatement({
-              effect: iam.Effect.ALLOW,
-              actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
-              resources: [
-                `${this.modelInvocationLogGroup.logGroupArn}`,
-                `${this.modelInvocationLogGroup.logGroupArn}:*`
-              ]
-            })
-          ]
-        })
-      }
-    });
+      // IAM role for Bedrock CloudWatch logging
+      loggingRole = new iam.Role(this, 'BedrockLoggingRole', {
+        assumedBy: new iam.ServicePrincipal('bedrock.amazonaws.com'),
+        inlinePolicies: {
+          LoggingPolicy: new iam.PolicyDocument({
+            statements: [
+              new iam.PolicyStatement({
+                effect: iam.Effect.ALLOW,
+                actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+                resources: [
+                  `${this.modelInvocationLogGroup.logGroupArn}`,
+                  `${this.modelInvocationLogGroup.logGroupArn}:*`
+                ]
+              })
+            ]
+          })
+        }
+      });
 
-    // CloudWatch Logs resource policy for Transaction Search
-    new logs.CfnResourcePolicy(this, 'TransactionSearchResourcePolicy', {
-      policyName: 'TransactionSearchAccess',
-      policyDocument: JSON.stringify({
-        Version: '2012-10-17',
-        Statement: [
-          {
-            Sid: 'TransactionSearchXRayAccess',
-            Effect: 'Allow',
-            Principal: {
-              Service: 'xray.amazonaws.com'
-            },
-            Action: 'logs:PutLogEvents',
-            Resource: [
-              `arn:${this.partition}:logs:${this.region}:${this.account}:log-group:aws/spans:*`,
-              `arn:${this.partition}:logs:${this.region}:${this.account}:log-group:/aws/spans:*`,
-              `arn:${this.partition}:logs:${this.region}:${this.account}:log-group:/aws/application-signals/data:*`
-            ],
-            Condition: {
-              ArnLike: {
-                'aws:SourceArn': `arn:${this.partition}:xray:${this.region}:${this.account}:*`
+      // CloudWatch Logs resource policy for Transaction Search
+      new logs.CfnResourcePolicy(this, 'TransactionSearchResourcePolicy', {
+        policyName: 'TransactionSearchAccess',
+        policyDocument: JSON.stringify({
+          Version: '2012-10-17',
+          Statement: [
+            {
+              Sid: 'TransactionSearchXRayAccess',
+              Effect: 'Allow',
+              Principal: {
+                Service: 'xray.amazonaws.com'
               },
-              StringEquals: {
-                'aws:SourceAccount': this.account
+              Action: 'logs:PutLogEvents',
+              Resource: [
+                `arn:${this.partition}:logs:${this.region}:${this.account}:log-group:aws/spans:*`,
+                `arn:${this.partition}:logs:${this.region}:${this.account}:log-group:/aws/spans:*`,
+                `arn:${this.partition}:logs:${this.region}:${this.account}:log-group:/aws/application-signals/data:*`
+              ],
+              Condition: {
+                ArnLike: {
+                  'aws:SourceArn': `arn:${this.partition}:xray:${this.region}:${this.account}:*`
+                },
+                StringEquals: {
+                  'aws:SourceAccount': this.account
+                }
               }
             }
-          }
-        ]
-      })
-    });
+          ]
+        })
+      });
+    }
 
     // Lambda function to configure Bedrock logging and Transaction Search
     // Note: Runtime-specific V2 delivery is now handled in AgentCore construct
@@ -126,46 +138,50 @@ def handler(event, context):
         bedrock = boto3.client('bedrock')
         xray = boto3.client('xray')
         logs = boto3.client('logs')
+        # No BucketName: manageAccountSettings=false. The account's own owner
+        # keeps Bedrock invocation logging and Transaction Search; leave them.
+        manage = 'BucketName' in event['ResourceProperties']
         
         if event['RequestType'] == 'Create' or event['RequestType'] == 'Update':
-            # Configure Bedrock logging
-            bedrock.put_model_invocation_logging_configuration(
-                loggingConfig={
-                    'textDataDeliveryEnabled': True,
-                    'imageDataDeliveryEnabled': True,
-                    'embeddingDataDeliveryEnabled': True,
-                    's3Config': {
-                        'bucketName': event['ResourceProperties']['BucketName'],
-                        'keyPrefix': 'bedrock-logs'
-                    },
-                    'cloudWatchConfig': {
-                        'logGroupName': event['ResourceProperties']['LogGroupName'],
-                        'roleArn': event['ResourceProperties']['RoleArn']
+            if manage:
+                # Configure Bedrock logging
+                bedrock.put_model_invocation_logging_configuration(
+                    loggingConfig={
+                        'textDataDeliveryEnabled': True,
+                        'imageDataDeliveryEnabled': True,
+                        'embeddingDataDeliveryEnabled': True,
+                        's3Config': {
+                            'bucketName': event['ResourceProperties']['BucketName'],
+                            'keyPrefix': 'bedrock-logs'
+                        },
+                        'cloudWatchConfig': {
+                            'logGroupName': event['ResourceProperties']['LogGroupName'],
+                            'roleArn': event['ResourceProperties']['RoleArn']
+                        }
                     }
-                }
-            )
-            print("Configured Bedrock logging")
-            
-            # Enable Transaction Search (check if already enabled first)
-            try:
-                current_destination = xray.get_trace_segment_destination()
-                if current_destination.get('Destination') != 'CloudWatchLogs':
-                    xray.update_trace_segment_destination(Destination='CloudWatchLogs')
-                    print("Enabled Transaction Search destination")
-                else:
-                    print("Transaction Search destination already enabled")
-            except Exception as e:
-                print(f"Transaction Search setup: {e}")
-            
-            # Set sampling percentage to 10%
-            try:
-                xray.update_indexing_rule(
-                    Name='Default',
-                    Rule={'Probabilistic': {'DesiredSamplingPercentage': 10}}
                 )
-                print("Configured Transaction Search sampling")
-            except Exception as e:
-                print(f"Transaction Search sampling: {e}")
+                print("Configured Bedrock logging")
+            
+                # Enable Transaction Search (check if already enabled first)
+                try:
+                    current_destination = xray.get_trace_segment_destination()
+                    if current_destination.get('Destination') != 'CloudWatchLogs':
+                        xray.update_trace_segment_destination(Destination='CloudWatchLogs')
+                        print("Enabled Transaction Search destination")
+                    else:
+                        print("Transaction Search destination already enabled")
+                except Exception as e:
+                    print(f"Transaction Search setup: {e}")
+            
+                # Set sampling percentage to 10%
+                try:
+                    xray.update_indexing_rule(
+                        Name='Default',
+                        Rule={'Probabilistic': {'DesiredSamplingPercentage': 10}}
+                    )
+                    print("Configured Transaction Search sampling")
+                except Exception as e:
+                    print(f"Transaction Search sampling: {e}")
             
             # Create shared log group and resource policy
             # Runtime-specific V2 delivery configured in AgentCore construct
@@ -201,7 +217,7 @@ def handler(event, context):
             except Exception as e:
                 print(f"Resource policy: {e}")
             
-        elif event['RequestType'] == 'Delete':
+        elif event['RequestType'] == 'Delete' and manage:
             try:
                 bedrock.delete_model_invocation_logging_configuration()
                 print("Deleted Bedrock logging")
@@ -222,7 +238,9 @@ def handler(event, context):
     // Grant permissions to the Lambda function
     configureLoggingFunction.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
-      actions: [
+      // Without account settings the function only creates the shared
+      // AgentCore log group and its resource policy.
+      actions: !manage ? ['logs:CreateLogGroup', 'logs:PutResourcePolicy', 'logs:DescribeResourcePolicies'] : [
         'bedrock:PutModelInvocationLoggingConfiguration',
         'bedrock:DeleteModelInvocationLoggingConfiguration',
         'bedrock:GetModelInvocationLoggingConfiguration',
@@ -251,7 +269,7 @@ def handler(event, context):
       resources: ['*']
     }));
 
-    configureLoggingFunction.addToRolePolicy(new iam.PolicyStatement({
+    if (loggingRole) configureLoggingFunction.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
       actions: ['iam:PassRole'],
       resources: [loggingRole.roleArn]
@@ -261,9 +279,11 @@ def handler(event, context):
     const loggingConfig = new cdk.CustomResource(this, 'BedrockLoggingConfig', {
       serviceToken: configureLoggingFunction.functionArn,
       properties: {
-        BucketName: this.loggingBucket.bucketName,
-        LogGroupName: this.modelInvocationLogGroup.logGroupName,
-        RoleArn: loggingRole.roleArn,
+        ...(loggingRole && {
+          BucketName: this.loggingBucket!.bucketName,
+          LogGroupName: this.modelInvocationLogGroup!.logGroupName,
+          RoleArn: loggingRole.roleArn,
+        }),
         AccountId: this.account,
         Region: this.region,
         Version: '7.0' // Added logs:PutResourcePolicy permission
@@ -274,6 +294,7 @@ def handler(event, context):
     loggingConfig.node.addDependency(configureLoggingFunction.role!.node.findChild('DefaultPolicy'));
 
     // Outputs
+    if (!this.loggingBucket || !this.modelInvocationLogGroup) return;
     new cdk.CfnOutput(this, 'LoggingBucketName', {
       value: this.loggingBucket.bucketName,
       description: 'S3 bucket for Bedrock model invocation logs'
