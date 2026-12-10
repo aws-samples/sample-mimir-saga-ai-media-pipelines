@@ -114,6 +114,9 @@ export class InfrastructureStack extends cdk.Stack {
     // /webhook/item-change endpoints with their Lambdas (bin/app.ts also skips
     // SagaFeedsStack). For accounts that run feeds separately.
     const enableSagaFeeds = String(this.node.tryGetContext('enableSagaFeeds') ?? 'true') !== 'false';
+    // 'false' = the account already has the API Gateway CloudWatch Logs role
+    // (an account-wide setting); the REST APIs create no AWS::ApiGateway::Account.
+    const manageAccountSettings = String(this.node.tryGetContext('manageAccountSettings') ?? 'true') !== 'false';
     // Base name of the Reframe + Graphics Lottie templates in the templates
     // bucket (`templates/<prefix>-<w>x<h>-<aspect>.json`). Default
     // 'graphics-overlay' is the reference template the bucket deployment
@@ -451,6 +454,7 @@ export class InfrastructureStack extends cdk.Stack {
     const apiLogGroup = new logs.LogGroup(this, 'MimirCustomActionsApiLogs', { retention: logs.RetentionDays.ONE_MONTH });
     const api = new apigateway.RestApi(this, 'MimirCustomActionsApi', {
       restApiName: 'Mimir Custom Actions API',
+      cloudWatchRole: manageAccountSettings,
       description: 'API Gateway for Mimir custom actions',
       deployOptions: {
         stageName: 'prod',
@@ -577,6 +581,7 @@ export class InfrastructureStack extends cdk.Stack {
     const webhookApiLogGroup = new logs.LogGroup(this, 'MimirWebhooksApiLogs', { retention: logs.RetentionDays.ONE_MONTH });
     const webhookApi = new apigateway.RestApi(this, 'ItemChangeWebhookApi', {
       restApiName: 'Mimir Webhooks API',
+      cloudWatchRole: manageAccountSettings,
       description: 'API Gateway for all Mimir webhooks',
       deployOptions: {
         stageName: webhookStageName,

@@ -182,3 +182,7 @@ jobs:
       # Same comparison with the Mimir/Saga secrets given by ARN (CDK
       # mimirApiKeySecretArn & co., Terraform mimir_api_key_secret_arn & co.).
       - run: scripts/tf-drift-check.sh --existing-secrets
+      # Same comparison with the account-wide settings off (CDK
+      # manageAccountSettings=false, Terraform manage_account_settings = false),
+      # with no allowlist entry for them.
+      - run: scripts/tf-drift-check.sh --account-settings-off

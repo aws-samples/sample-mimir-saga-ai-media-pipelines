@@ -10,6 +10,7 @@ bin/**/*.js
 node_modules
 cdk.out
 cdk.out.existing-secrets
+cdk.out.account-settings-off
 .cdk.staging
 
 # Exclude sensitive configuration files

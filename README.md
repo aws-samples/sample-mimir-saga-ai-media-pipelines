@@ -29,7 +29,7 @@ Five CDK stacks deployed to a single AWS account:
 - **AgentCoreStack** — Bedrock AgentCore runtimes for AI agents (rough-cut-agent, xml-processor-agent, mimir-mcp-server)
 - **McpGatewayStack** — AgentCore Gateway with Cognito JWT auth for the MCP server
 - **SagaFeedsStack** — Wire feed ingestion pipeline (AP, Reuters → Saga stories). Optional: set `EnableSagaFeeds` to `false` in `parameters.json` when feeds run elsewhere; the deploy then also leaves out the feed-items table, the feeds webhook workflow, the `/webhook/item-create` and `/webhook/item-change` endpoints and the xml-processor agent. An existing `SagaFeedsStack` is not deleted by the switch (delete it in CloudFormation).
-- **ObservabilityStack** — Bedrock model invocation logging
+- **ObservabilityStack** — Bedrock model invocation logging and X-Ray Transaction Search, account-wide settings that `ManageAccountSettings=false` leaves to the account's own owner (see [Account-wide settings](#account-wide-settings))
 
 ### State Machines
 
@@ -217,6 +217,7 @@ Every deploy setting of `parameters.json` is a parameter of the pipeline stack, 
 | `VisibilityGroupMap` | blank | Mimir visibility group per ingest source (JSON) |
 | `GraphicsTemplatePrefix` | `graphics-overlay` | Reframe + Graphics template name; see [Choosing the template](#choosing-the-template) |
 | `EnableSagaFeeds` | `true` | `false` deploys without the Saga wire feeds (SagaFeedsStack is skipped) |
+| `ManageAccountSettings` | `true` | Set `false` when the account already has Bedrock model invocation logging or X-Ray Transaction Search (for example from your own base infrastructure); the deploy then leaves those settings alone. See [Account-wide settings](#account-wide-settings) |
 | `AlarmTopicArn` | blank | Existing SNS topic for the state machine failure alarms; blank creates one |
 | `EnableEmbeddingsWebhook` | `true` | Register the Mimir Embed Video Content webhook |
 | `EmbeddingsFilterField`, `EmbeddingsFilterValues` | blank | Embed only matching items, set both or neither; see [Embeddings Filter](#embeddings-filter-optional) |
@@ -231,7 +232,7 @@ Every deploy setting of `parameters.json` is a parameter of the pipeline stack, 
 
 If your Mimir API key, Saga API key and Saga API URL already live in Secrets Manager, give their ARNs instead of the values. Nothing is pasted, and no copy of a value is made: the stack creates no secret for it, the build reads it from your secret, `parameters.json` and the SSM config hold only the ARN, and the deployed functions, agents and the Mimir registration read your secret directly. `deploy.sh` never writes to it.
 
-Each secret must hold the bare value as a plain string (the key or the URL), not JSON. Use the complete ARN, with its 6-character suffix. In step 1 above, replace the two key parameters with:
+Each secret must hold the bare value as a plain string (the key or the URL). A JSON secret (key/value pairs) is not supported yet: the build and the functions would use the whole JSON text as the key or URL, and the Saga API smoke test then fails with HTTP 401 or 403. Use the complete ARN, with its 6-character suffix. In step 1 above, replace the two key parameters with:
 
 ```bash
     ParameterKey=MimirApiKeySecretArn,ParameterValue='arn:aws:secretsmanager:<region>:<account>:secret:<mimir-key-name>-AbCdEf' \
@@ -260,7 +261,7 @@ Unlike the other parameters, the ARNs apply on every build: an existing pipeline
      { "ParameterKey": "MimirAllowedTenant", "ParameterValue": "<your-mimir-tenant-id>" }
    ]
    ```
-   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency`, `AlarmTopicArn`, and `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn`, `SecretsKmsKeyArns` to [use existing secrets](#using-existing-secrets) instead of `MimirApiKey`, `SagaApiKey` and `SagaApiUrl`, and `CostAllocationTags`, `WorkflowTagKey`, `EnableBedrockInferenceProfiles` for [Cost allocation](#cost-allocation) — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
+   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency`, `AlarmTopicArn`, and `ManageAccountSettings` (see [Account-wide settings](#account-wide-settings)), and `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn`, `SecretsKmsKeyArns` to [use existing secrets](#using-existing-secrets) instead of `MimirApiKey`, `SagaApiKey` and `SagaApiUrl`, and `CostAllocationTags`, `WorkflowTagKey`, `EnableBedrockInferenceProfiles` for [Cost allocation](#cost-allocation) — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
 3. Install dependencies:
    ```bash
    npm install
@@ -389,6 +390,19 @@ Each state machine has a CloudWatch alarm, `<prefix>-<workflow>-executions-faile
 
 A failed run is also visible to the producer where the workflow writes back: a rough cut leaves a Saga note when it fails, and when it succeeds but misses the spec (`ROUGH_CUT_FAILURE_NOTE` on the story-context handler turns both off).
 
+### Account-wide settings
+
+Some settings exist once per account and Region, and a deploy with `ManageAccountSettings=true` (the default) sets them up:
+
+- Bedrock model invocation logging, with its log bucket (`<prefix>-bedrock-logs-<account>-<region>`), the `/aws/bedrock/modelinvocations` log group and a role
+- X-Ray Transaction Search (trace segment destination CloudWatch Logs, 10% indexing), with the `/aws/spans/default` log group and the `TransactionSearchAccess` log resource policy
+- The API Gateway account CloudWatch Logs role
+- `MaximumConcurrentFeeds` on the MediaConvert `Default` queue in us-west-2 (`deploy.sh`, for Vertical Reframe Smart Cropping)
+
+Set `ManageAccountSettings` to `false` (pipeline stack parameter, `parameters.json`, or CDK context `manageAccountSettings`) when the account already has Bedrock invocation logging or X-Ray Transaction Search, for example from your own base infrastructure. A fresh deploy with `true` into such an account fails early: `MSAI-ObservabilityStack` reports that `/aws/bedrock/modelinvocations`, `/aws/spans/default` or `TransactionSearchAccess` already exist. With `false` the deploy creates none of the above and leaves the account's settings alone, also when the stack is deleted. It still creates the AgentCore runtime log group and its delivery policy. The REST API stages log to CloudWatch, so the account must already have an API Gateway CloudWatch Logs role, and Vertical Reframe needs the MediaConvert queue setting above. It matches Terraform's `manage_account_settings` ([terraform/README.md](terraform/README.md#account-wide-settings)).
+
+Set it for a new deployment. Switching an existing deployment from `true` to `false` deletes the bucket, log groups, role and resource policy listed above but leaves the account's Bedrock logging and X-Ray settings pointing at them; point those settings at their new owner's resources yourself.
+
 ### MCP Gateway
 
 The McpGatewayStack creates:
@@ -479,6 +493,7 @@ Two constraints worth knowing before you design anything:
 | `upload-video-to-mimir.py` | Upload a video from S3 into an existing Mimir item |
 | `create-mimir-webhook.sh` | Interactive webhook creation |
 | `derive-mimir-auth.js` | Called by `deploy.sh`: reads the Mimir token issuer and audience from `https://<MimirInstance>.mjoll.no/api/v1` when `parameters.json` leaves them blank |
+| `saga-smoke-test.sh` | Called by the one-click pipeline after `deploy.sh`: `GET <SagaApiUrl>/stories` with the key must answer 2xx with JSON |
 | `clear-timed-metadata.js` | Clear chapter/marker data from a Mimir item (for testing) |
 | `test-vector-search.js` | Test embedding search queries |
 | `get-mimir-item-details.js` | Fetch item details from Mimir API |

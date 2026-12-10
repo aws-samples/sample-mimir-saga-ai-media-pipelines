@@ -41,6 +41,7 @@ Metadata:
           - VisibilityGroupMap
           - GraphicsTemplatePrefix
           - EnableSagaFeeds
+          - ManageAccountSettings
           - AlarmTopicArn
       - Label:
           default: "Embeddings"
@@ -101,6 +102,8 @@ Metadata:
         default: "Graphics Template Prefix"
       EnableSagaFeeds:
         default: "Enable Saga Wire Feeds"
+      ManageAccountSettings:
+        default: "Manage Account-wide Settings"
       AlarmTopicArn:
         default: "Alarm SNS Topic ARN (blank = create one)"
       EnableEmbeddingsWebhook:
@@ -304,6 +307,18 @@ Parameters:
       delete SagaFeedsStack (delete it in CloudFormation) and keeps the
       feed-items table (RETAIN). Seeds SSM on the first build only; later,
       change it with MSAI_PARAM_OVERRIDES.
+
+  ManageAccountSettings:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >
+      Set to 'false' when the account already has Bedrock model invocation
+      logging or X-Ray Transaction Search; the deploy then leaves those
+      settings alone. 'true' sets up the account-wide settings: Bedrock
+      invocation logging (bucket, log group, role), Transaction Search (log
+      group, resource policy), the API Gateway CloudWatch role and the
+      MediaConvert queue in us-west-2. Seeds SSM on the first build only.
 
   AlarmTopicArn:
     Type: String
@@ -652,6 +667,8 @@ Resources:
             Value: !Ref GraphicsTemplatePrefix
           - Name: MSAI_ENABLE_SAGA_FEEDS
             Value: !Ref EnableSagaFeeds
+          - Name: MSAI_MANAGE_ACCOUNT_SETTINGS
+            Value: !Ref ManageAccountSettings
           - Name: MSAI_ALARM_TOPIC_ARN
             Value: !Ref AlarmTopicArn
           - Name: MSAI_ENABLE_EMBEDDINGS_WEBHOOK
@@ -682,6 +699,9 @@ Resources:
           env:
             variables:
               PROJECT_DIR: /codebuild/output/src/sample-mimir-saga-ai-media-pipelines
+              # parameters.json as saved to SSM: keys and values only, compact
+              # (a Standard parameter holds 4096 characters).
+              SSM_CONFIG_JS: "const p=JSON.parse(require('fs').readFileSync('parameters.json'));process.stdout.write(JSON.stringify(p.map(({ParameterKey,ParameterValue})=>({ParameterKey,ParameterValue}))))"
 
           phases:
             install:
@@ -772,6 +792,7 @@ Resources:
                         EnableTranscribeFallback: process.env.MSAI_TRANSCRIBE_FALLBACK || 'true',
                         GraphicsTemplatePrefix: process.env.MSAI_GRAPHICS_TEMPLATE_PREFIX || 'graphics-overlay',
                         EnableSagaFeeds: process.env.MSAI_ENABLE_SAGA_FEEDS || 'true',
+                        ManageAccountSettings: process.env.MSAI_MANAGE_ACCOUNT_SETTINGS || 'true',
                         AlarmTopicArn: process.env.MSAI_ALARM_TOPIC_ARN || '',
                         EnableEmbeddingsWebhook: process.env.MSAI_ENABLE_EMBEDDINGS_WEBHOOK || 'true',
                         EmbeddingsFilterField: process.env.MSAI_EMBEDDINGS_FILTER_FIELD || '',
@@ -789,9 +810,12 @@ Resources:
                       }
                       fs.writeFileSync('parameters.json', JSON.stringify(params, null, 2));
                     "
-                    aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString \
-                      --value "$(cat parameters.json)" --overwrite \
-                      --description "Deployment parameters - seeded by CodeBuild first run"
+                    if ! node -e "$SSM_CONFIG_JS" > /tmp/ssm-config.json || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString \
+                      --value file:///tmp/ssm-config.json --overwrite \
+                      --description "Deployment parameters - seeded by CodeBuild first run"; then
+                      echo "ERROR: could not seed $SSM_CONFIG_PARAM ($(wc -c < /tmp/ssm-config.json) of 4096 chars)."
+                      exit 1
+                    fi
                     echo "Configuration seeded to SSM (SecureString)"
                   fi
 
@@ -813,6 +837,7 @@ Resources:
                 # 2. Edit the SSM parameter directly (one-off correction):
                 #    aws ssm put-parameter --name "$SSM_CONFIG_PARAM" \
                 #      --type SecureString --value "$(cat parameters.json)" --overwrite
+                #    with keys and values only (4096 characters at most).
                 #
                 # 3. Delete the SSM parameter to re-seed from the stack
                 #    parameters on the next build (full reset).
@@ -871,54 +896,26 @@ Resources:
 
             post_build:
               commands:
-                # Smoke test: the Saga API URL has repeatedly been set to a
-                # value that looks right at a glance (e.g. the Mimir base URL)
-                # but points at something that serves HTML. The deploy itself
-                # reports SUCCEEDED because no CDK resource depends on Saga
-                # being reachable, so the failure only surfaces later when a
-                # user triggers a rough-cut. Catch it here instead.
+                # Saga API smoke test (scripts/saga-smoke-test.sh): passes only
+                # on 2xx with JSON. post_build runs after a failed build too;
+                # then only the config is saved.
                 - |
                   cd "$PROJECT_DIR"
-                  SAGA_URL=$(node -p "(JSON.parse(require('fs').readFileSync('parameters.json')).find(p=>p.ParameterKey==='SagaApiUrl')||{}).ParameterValue||''" 2>/dev/null)
-                  SAGA_KEY=$(node -p "(JSON.parse(require('fs').readFileSync('parameters.json')).find(p=>p.ParameterKey==='SagaApiKey')||{}).ParameterValue||''" 2>/dev/null)
-                  # Values kept in existing secrets: use the ones CodeBuild
-                  # resolved for this build (masked in the log), and never
-                  # print the URL.
-                  SAGA_URL_SHOWN="$SAGA_URL"
-                  if [ -z "$SAGA_URL" ] && [ -n "$MSAI_SAGA_API_URL_SECRET_ARN" ]; then SAGA_URL="$MSAI_SAGA_API_URL"; SAGA_URL_SHOWN="(from $MSAI_SAGA_API_URL_SECRET_ARN)"; fi
-                  if [ -z "$SAGA_KEY" ] && [ -n "$MSAI_SAGA_API_KEY_SECRET_ARN" ]; then SAGA_KEY="$MSAI_SAGA_API_KEY"; fi
-                  if [ -z "$SAGA_URL" ] || [ -z "$SAGA_KEY" ]; then
-                    echo "⚠️  Skipping Saga API smoke test — SagaApiUrl or SagaApiKey not set in parameters.json"
+                  if [ "$CODEBUILD_BUILD_SUCCEEDING" = "0" ]; then
+                    echo "Build failed: skipping the Saga API smoke test"
                   else
-                    echo "🔍 Smoke-testing Saga API at $SAGA_URL_SHOWN ..."
-                    HTTP_CODE=$(curl -sS -o /tmp/saga_body -D /tmp/saga_headers -w "%{http_code}" --max-time 15 \
-                      -H "x-api-key: $SAGA_KEY" "$SAGA_URL/stories" 2>/dev/null || echo "000")
-                    if grep -qiE "^content-type:[[:space:]]*application/json" /tmp/saga_headers; then
-                      echo "✅ Saga API smoke test passed (HTTP $HTTP_CODE, JSON response)"
-                    else
-                      echo "❌ Saga API smoke test FAILED. SagaApiUrl likely points at the wrong service."
-                      echo "   URL:         $SAGA_URL_SHOWN"
-                      echo "   HTTP status: $HTTP_CODE"
-                      echo "   Response headers (first 5):"
-                      head -5 /tmp/saga_headers 2>/dev/null | sed 's/^/     /'
-                      echo "   Response body (first 200 chars):"
-                      head -c 200 /tmp/saga_body 2>/dev/null | sed 's/^/     /'
-                      echo ""
-                      echo "   Fix: update the SagaApiUrl parameter on the pipeline"
-                      echo "   CloudFormation stack to the correct Saga REST API URL"
-                      echo "   (an API Gateway invoke URL in the form"
-                      echo "   https://<id>.execute-api.<region>.amazonaws.com/v1),"
-                      echo "   delete the SSM parameter $SSM_CONFIG_PARAM to force"
-                      echo "   a re-seed, then re-run the build."
-                      exit 1
-                    fi
+                    bash scripts/saga-smoke-test.sh
                   fi
                 - |
                   cd "$PROJECT_DIR"
                   if [ -f parameters.json ]; then
-                    aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString \
-                      --value "$(cat parameters.json)" --overwrite \
-                      --description "Deployment parameters - updated by deploy"
+                    if ! node -e "$SSM_CONFIG_JS" > /tmp/ssm-config.json || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString \
+                      --value file:///tmp/ssm-config.json --overwrite \
+                      --description "Deployment parameters - updated by deploy"; then
+                      echo "ERROR: could not save parameters.json to $SSM_CONFIG_PARAM ($(wc -c < /tmp/ssm-config.json) of 4096 chars)."
+                      echo "The next build restores the config saved before this one."
+                      exit 1
+                    fi
                     echo "Configuration saved to SSM"
                   fi
                   echo "=== Deployment Complete ==="
