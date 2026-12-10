@@ -222,6 +222,8 @@ Every deploy setting of `parameters.json` is a parameter of the pipeline stack, 
 | `EmbeddingsFilterField`, `EmbeddingsFilterValues` | blank | Embed only matching items, set both or neither; see [Embeddings Filter](#embeddings-filter-optional) |
 | `RoughCutEmbedConcurrency` | `10` | Clips the rough cut embeds at once (1-30) |
 | `PollyEngine`, `PollyVoiceId` | `generative`, `Stephen` | AI voice-over voice |
+| `CostAllocationTags` | blank | Your own cost allocation tags, `Key=Value,Key2=Value2` or a JSON object (at most 48); see [Cost allocation](#cost-allocation). Activate the keys in the payer account's Billing console to see them in Cost Explorer |
+| `WorkflowTagKey` | `MimirSagaWorkflow` | Key of the tag naming each resource's workflow; `none` turns it off. See [Cost allocation](#cost-allocation) |
 | `RepoUrl`, `GitBranch`, `GitHubTokenSecretName` | this repo, `main`, blank | Deployment source |
 
 ### Using existing secrets
@@ -238,9 +240,9 @@ Each secret must hold the bare value as a plain string (the key or the URL), not
 
 Set a value or its ARN, not both: the stack refuses `MimirApiKey` together with `MimirApiKeySecretArn` (and the same for the Saga key and URL). If a secret is encrypted with a customer managed KMS key, also pass `ParameterKey=SecretsKmsKeyArns,ParameterValue='arn:aws:kms:...:key/...'`: the build role and every role that reads one of the secrets get `kms:Decrypt` on those keys through Secrets Manager only, and the key policy must allow them. Secrets that use `aws/secretsmanager` need nothing more.
 
-Unlike the other parameters, the ARNs apply on every build: an existing pipeline switched to existing secrets also clears the old values from the SSM config. The stacks then stop managing their own Mimir key and Saga key/URL secrets (CloudFormation retains them; delete them yourself when nothing reads them). The same settings work for a local deploy in `parameters.json` (`MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn`, `SecretsKmsKeyArns`), and Terraform has them as `mimir_api_key_secret_arn` and co. ([terraform/README.md](terraform/README.md#existing-secrets)).
+Unlike the other parameters, the ARNs apply on every build: an existing pipeline switched to existing secrets also clears the old values from the SSM config. The app stacks then stop managing their own Mimir key and Saga key/URL secrets (CloudFormation retains them; delete them yourself when nothing reads them). The pipeline stack's own `MimirApiKeySecret` and `SagaApiKeySecret` are not retained: blanking `MimirApiKey` or `SagaApiKey` deletes them. They are only build-time seed copies that the CodeBuild project reads; the app stacks keep theirs. The same settings work for a local deploy in `parameters.json` (`MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn`, `SecretsKmsKeyArns`), and Terraform has them as `mimir_api_key_secret_arn` and co. ([terraform/README.md](terraform/README.md#existing-secrets)).
 
-> **Note**: The CodeBuild role uses `AdministratorAccess` because CDK deploys resources across many services. Scope it down for production accounts. The role also has an explicit `secretsmanager:GetSecretValue` grant on just the two API key secrets, so CodeBuild can still resolve them after you scope it down.
+> **Note**: The CodeBuild role uses `AdministratorAccess` because CDK deploys resources across many services. Scope it down for production accounts. The role also has an explicit `secretsmanager:GetSecretValue` grant on the secrets the build reads, so CodeBuild can still resolve them after you scope it down: the key secrets the stack creates from pasted keys and the existing secret ARNs you give (up to three), plus `kms:Decrypt` on `SecretsKmsKeyArns` through Secrets Manager only.
 
 ## Local Deployment (for developers)
 

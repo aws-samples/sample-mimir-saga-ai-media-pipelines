@@ -55,6 +55,11 @@ Metadata:
           - PollyEngine
           - PollyVoiceId
       - Label:
+          default: "Cost Allocation"
+        Parameters:
+          - CostAllocationTags
+          - WorkflowTagKey
+      - Label:
           default: "Deployment Source"
         Parameters:
           - RepoUrl
@@ -109,6 +114,10 @@ Metadata:
         default: "Polly Engine"
       PollyVoiceId:
         default: "Polly Voice ID"
+      CostAllocationTags:
+        default: "Cost Allocation Tags (optional, Key=Value,Key2=Value2)"
+      WorkflowTagKey:
+        default: "Workflow Tag Key ('none' = no workflow tag)"
       RepoUrl:
         default: "Git Repository URL"
       GitBranch:
@@ -366,6 +375,28 @@ Parameters:
       engine. A cloned (custom) voice ID also works with the generative
       engine. Seeds SSM on the first build only.
 
+  # Validated by the app at synth (lib/cost-allocation.ts), not here.
+  CostAllocationTags:
+    Type: String
+    Default: ''
+    Description: >
+      Optional. Your own cost allocation tags for every resource the deploy
+      creates and the MediaConvert and Transcribe jobs it starts, as
+      Key=Value,Key2=Value2 or a JSON object, e.g. CostCenter=1234. At most
+      48 tags; no aws: prefix. Activate the keys in the payer account's
+      Billing console (Cost allocation tags) to see them in Cost Explorer.
+      Seeds SSM on the first build only; later, change it with
+      MSAI_PARAM_OVERRIDES.
+
+  WorkflowTagKey:
+    Type: String
+    Default: MimirSagaWorkflow
+    Description: >
+      Key of the workflow cost allocation tag: each resource, inference
+      profile and job gets the workflow that owns it as the value (e.g.
+      rough-cut, summarize, shared). 'none' turns the tag off. Seeds SSM on
+      the first build only; later, change it with MSAI_PARAM_OVERRIDES.
+
   RepoUrl:
     Type: String
     Default: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines.git
@@ -621,6 +652,10 @@ Resources:
             Value: !Ref PollyEngine
           - Name: MSAI_POLLY_VOICE_ID
             Value: !Ref PollyVoiceId
+          - Name: MSAI_COST_ALLOCATION_TAGS
+            Value: !Ref CostAllocationTags
+          - Name: MSAI_WORKFLOW_TAG_KEY
+            Value: !Ref WorkflowTagKey
           - Name: MSAI_PARAM_OVERRIDES
             Value: '{}'
       Source:
@@ -727,7 +762,9 @@ Resources:
                         EmbeddingsFilterValues: process.env.MSAI_EMBEDDINGS_FILTER_VALUES || '',
                         RoughCutEmbedConcurrency: process.env.MSAI_ROUGH_CUT_EMBED_CONCURRENCY || '10',
                         PollyEngine: process.env.MSAI_POLLY_ENGINE || 'generative',
-                        PollyVoiceId: process.env.MSAI_POLLY_VOICE_ID || 'Stephen'
+                        PollyVoiceId: process.env.MSAI_POLLY_VOICE_ID || 'Stephen',
+                        CostAllocationTags: process.env.MSAI_COST_ALLOCATION_TAGS || '',
+                        WorkflowTagKey: process.env.MSAI_WORKFLOW_TAG_KEY || 'MimirSagaWorkflow'
                       };
                       for (const [key, value] of Object.entries(values)) {
                         const p = params.find(p => p.ParameterKey === key);

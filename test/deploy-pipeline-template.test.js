@@ -272,6 +272,61 @@ describe('deploy-pipeline.yaml buildspec', () => {
     }
   });
 
+  it('seeds the cost allocation settings, and a blank tag list is one the app accepts', () => {
+    // parameters.example.json gets CostAllocationTags and WorkflowTagKey with
+    // the cost allocation change (lib/cost-allocation.ts); add them where it
+    // has not, so the seeding is tested either way.
+    const COST = { CostAllocationTags: '', WorkflowTagKey: 'MimirSagaWorkflow' };
+    const seed = (env, entries) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-cost-'));
+      try {
+        fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(entries));
+        run(dir, SEED, env);
+        run(dir, PIN, env);
+        return readParams(dir);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const withCost = [...example, ...Object.entries(COST).filter(([k]) => !(k in exampleValues))
+      .map(([k, v]) => ({ ParameterKey: k, ParameterValue: v }))];
+    const keys = { MimirApiKey: 'k', SagaApiKey: 'k', SagaApiUrl: 'https://saga.example/v1' };
+
+    assert.equal(params.CostAllocationTags.Type, 'String');
+    assert.equal(params.WorkflowTagKey.Type, 'String');
+    assert.equal(params.CostAllocationTags.AllowedPattern, undefined, 'validation is the app\'s');
+    assert.equal(params.WorkflowTagKey.AllowedPattern, undefined, 'validation is the app\'s');
+    assert.equal(envFromParam.CostAllocationTags, 'MSAI_COST_ALLOCATION_TAGS');
+    assert.equal(envFromParam.WorkflowTagKey, 'MSAI_WORKFLOW_TAG_KEY');
+
+    const defaults = seed(buildEnv(keys), withCost);
+    assert.equal(defaults.CostAllocationTags, '');
+    assert.equal(defaults.WorkflowTagKey, 'MimirSagaWorkflow');
+
+    const set = seed(buildEnv({ ...keys, CostAllocationTags: 'CostCenter=1234,Team=news', WorkflowTagKey: 'none' }), withCost);
+    assert.equal(set.CostAllocationTags, 'CostCenter=1234,Team=news');
+    assert.equal(set.WorkflowTagKey, 'none');
+
+    const json = '{"CostCenter":"1234"}';
+    const overridden = seed({ ...buildEnv({ ...keys, CostAllocationTags: 'CostCenter=1' }), MSAI_PARAM_OVERRIDES: JSON.stringify({ CostAllocationTags: json }) }, withCost);
+    assert.equal(overridden.CostAllocationTags, json, 'MSAI_PARAM_OVERRIDES still wins');
+
+    // Without the keys in the config (an app without cost allocation), the
+    // seeding adds none, so the settings are not passed to it.
+    const without = seed(buildEnv({ ...keys, CostAllocationTags: 'CostCenter=1234' }), example.filter((p) => !(p.ParameterKey in COST)));
+    assert.ok(!('CostAllocationTags' in without) && !('WorkflowTagKey' in without));
+
+    const lib = path.join(root, 'lib', 'cost-allocation.ts');
+    if (fs.existsSync(lib)) {
+      require('ts-node').register({ transpileOnly: true, compilerOptions: { module: 'commonjs' } });
+      const { parseCostAllocationTags, resolveWorkflowTagKey } = require(lib);
+      assert.deepEqual(parseCostAllocationTags(defaults.CostAllocationTags), {});
+      assert.equal(resolveWorkflowTagKey(defaults.WorkflowTagKey), 'MimirSagaWorkflow');
+      assert.deepEqual(parseCostAllocationTags(set.CostAllocationTags), { CostCenter: '1234', Team: 'news' });
+      assert.equal(resolveWorkflowTagKey(set.WorkflowTagKey), '');
+    }
+  });
+
   it('EnableSagaFeeds=false makes deploy.sh skip SagaFeedsStack', () => {
     const deploySh = fs.readFileSync(path.join(root, 'deploy.sh'), 'utf-8');
     const expr = deploySh.match(/^ENABLE_SAGA_FEEDS=\$\(node -p "(.*)" 2>\/dev\/null/m)[1];

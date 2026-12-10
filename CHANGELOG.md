@@ -113,6 +113,8 @@ Saga note, and Reframe Custom reports when it fell back
   build like the others. `EmbeddingsFilterFieldKey` stays a CDK and
   Terraform setting only (leave it blank) and is no longer in
   `parameters.example.json`.
+- The one-click pipeline template also has `CostAllocationTags` (blank) and
+  `WorkflowTagKey` (`MimirSagaWorkflow`) for the cost allocation tags.
 - Existing secrets for the Mimir API key, Saga API key and Saga API URL:
   `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn` and
   `SecretsKmsKeyArns`, in the pipeline template, `parameters.json` and the
