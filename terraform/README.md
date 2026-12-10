@@ -305,6 +305,7 @@ Billing and what is and is not attributed: README
   terraform -chdir=terraform/examples/standalone show -json tfplan > /tmp/plan.json
   node scripts/tf-parity.js --cdk-out cdk.out --tf-json /tmp/plan.json \
     --tf-prefix <name_prefix> --tf-ssm-prefix <ssm_prefix> \
+    --cdk-ssm-prefix /<PascalCase productName> \
     --allowlist terraform/tests/parity-allowlist.json
   ```
 
@@ -378,7 +379,7 @@ Mimir registration (off for a side-by-side copy).
   - Three account-wide resources (Bedrock invocation logging role and bucket,
     API Gateway CloudWatch role), created only with
     `manage_account_settings = true`.
-  - Three per-agent `/agentcore/<agent>/codebuild-project-name` SSM
+  - Three per-agent `<ssm_prefix>/agentcore/<agent>/codebuild-project-name` SSM
     parameters; nothing reads them and there is no per-agent project.
   - The EventBridge role of the feed ingestion rule has a different name (an
     alias, not counted). ECR repository names differ and are not compared.

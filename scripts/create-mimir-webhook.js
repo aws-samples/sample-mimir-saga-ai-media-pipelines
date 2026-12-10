@@ -13,7 +13,7 @@ async function createMimirWebhook() {
     const webhookUrl = "https://your-api-gateway-url.execute-api.us-east-1.amazonaws.com/prod/webhook/item-create";
 
     // The webhook API rejects calls without this header. Export the value of
-    // the MimirWebhookToken secret (SSM /infrastructure/webhook-token-secret-arn)
+    // the MimirWebhookToken secret (SSM /<PascalCase>/infrastructure/webhook-token-secret-arn)
     // as MIMIR_WEBHOOK_TOKEN before running; it is never printed.
     const webhookToken = process.env.MIMIR_WEBHOOK_TOKEN;
     if (!webhookToken) {

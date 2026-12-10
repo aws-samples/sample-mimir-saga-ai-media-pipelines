@@ -166,7 +166,7 @@ The generated maps are named `<name>_all` in the module and filtered by `enable_
 | Core | `ReframeCustomSceneAnalysisHandler222DA2D1` | AWS::Lambda::Function | `aws_lambda_function.this["reframe-custom-scene-analysis-handler"]` |
 | Core | `ReframeCustomSceneAnalysisHandlerServiceRole775A23FA` | AWS::IAM::Role | `aws_iam_role.lambda["reframe-custom-scene-analysis-handler"]` |
 | Core | `ReframeCustomSceneAnalysisHandlerServiceRoleDefaultPolicyC4DFE5B9` | AWS::IAM::Policy | `aws_iam_role_policy.lambda["reframe-custom-scene-analysis-handler"]` |
-| Core | `ReframeCustomStateMachineArnParam22A7C7DB` | AWS::SSM::Parameter | `aws_ssm_parameter.this["fonn-custom-actions/reframe-custom/state-machine-arn"]` |
+| Core | `ReframeCustomStateMachineArnParam22A7C7DB` | AWS::SSM::Parameter | `aws_ssm_parameter.this["reframe-custom/state-machine-arn"]` |
 | Core | `ReframeCustomStitchHandler9FA8DA72` | AWS::Lambda::Function | `aws_lambda_function.this["reframe-custom-stitch-handler"]` |
 | Core | `ReframeCustomStitchHandlerServiceRole4A3B2491` | AWS::IAM::Role | `aws_iam_role.lambda["reframe-custom-stitch-handler"]` |
 | Core | `ReframeCustomStitchHandlerServiceRoleDefaultPolicy6DA5CF7B` | AWS::IAM::Policy | `aws_iam_role_policy.lambda["reframe-custom-stitch-handler"]` |

@@ -6,6 +6,7 @@ import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { MultiAgentCore } from './constructs/multi-agent-core';
 import { createInferenceProfiles } from './cost-allocation';
 import { anyExistingSecret, existingSecretKmsStatement } from './constructs/api-secrets';
+import { agentCoreNamePrefix, ssmRoot } from './naming';
 
 export interface AgentCoreStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -27,22 +28,22 @@ export class AgentCoreStack extends cdk.Stack {
 
     // Read secret ARNs and vector bucket name from SSM (exported by InfrastructureStack)
     const mimirApiKeySecretArn = ssm.StringParameter.valueForStringParameter(
-      this, '/infrastructure/mimir-api-key-arn'
+      this, `${ssmRoot(this)}/infrastructure/mimir-api-key-arn`
     );
     const sagaApiKeySecretArn = ssm.StringParameter.valueForStringParameter(
-      this, '/infrastructure/saga-api-key-arn'
+      this, `${ssmRoot(this)}/infrastructure/saga-api-key-arn`
     );
     const sagaApiUrlSecretArn = ssm.StringParameter.valueForStringParameter(
-      this, '/infrastructure/saga-api-url-arn'
+      this, `${ssmRoot(this)}/infrastructure/saga-api-url-arn`
     );
     const vectorBucketName = ssm.StringParameter.valueForStringParameter(
-      this, '/infrastructure/vector-bucket-name'
+      this, `${ssmRoot(this)}/infrastructure/vector-bucket-name`
     );
     const videoStagingBucketName = ssm.StringParameter.valueForStringParameter(
-      this, '/infrastructure/video-staging-bucket-name'
+      this, `${ssmRoot(this)}/infrastructure/video-staging-bucket-name`
     );
     const mediaAnalysisBucketName = ssm.StringParameter.valueForStringParameter(
-      this, '/infrastructure/media-analysis-bucket-name'
+      this, `${ssmRoot(this)}/infrastructure/media-analysis-bucket-name`
     );
 
     // AI voice-over voice (parameters.json: PollyEngine / PollyVoiceId).
@@ -65,6 +66,7 @@ export class AgentCoreStack extends cdk.Stack {
     // Deploy agents on AgentCore Runtime
     this.multiAgentCore = new MultiAgentCore(this, 'MultiAgentCore', {
       projectName: 'fonn-group-custom-actions',
+      namePrefix: agentCoreNamePrefix(props.acronym),
       sagaFeedsBucketAccess: enableSagaFeeds,
       agents: [
         {
@@ -173,14 +175,14 @@ export class AgentCoreStack extends cdk.Stack {
 
     // Store rough-cut-agent runtime ARN in SSM for cross-stack reference
     new ssm.StringParameter(this, 'RoughCutAgentRuntimeArnParameter', {
-      parameterName: '/fonn-custom-actions/agentcore/rough-cut-agent/runtime-arn',
+      parameterName: `${ssmRoot(this)}/agentcore/rough-cut-agent/runtime-arn`,
       stringValue: this.multiAgentCore.getRuntimeArn('rough-cut-agent') || '',
       description: 'Rough Cut Agent Runtime ARN'
     });
 
     // Store mimir-mcp-server runtime ARN in SSM
     new ssm.StringParameter(this, 'MimirMcpServerRuntimeArnParameter', {
-      parameterName: '/fonn-custom-actions/agentcore/mimir-mcp-server/runtime-arn',
+      parameterName: `${ssmRoot(this)}/agentcore/mimir-mcp-server/runtime-arn`,
       stringValue: this.multiAgentCore.getRuntimeArn('mimir-mcp-server') || '',
       description: 'Mimir MCP Server Runtime ARN'
     });

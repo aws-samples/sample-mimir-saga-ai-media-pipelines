@@ -68,7 +68,7 @@ function tinyApp(context) {
   const app = new cdk.App({ context });
   const stack = new cdk.Stack(app, 'MSAI-CoreStack', { env: { account: '123456789012', region: 'us-east-1' } });
   new s3.CfnBucket(stack, 'Feeds', { bucketName: `msai-saga-feeds-processed-${cdk.Aws.ACCOUNT_ID}` });
-  new cdk.CfnResource(stack, 'Runtime', { type: 'AWS::BedrockAgentCore::Runtime', properties: { AgentRuntimeName: 'rough_cut_agent' } });
+  new cdk.CfnResource(stack, 'Runtime', { type: 'AWS::BedrockAgentCore::Runtime', properties: { AgentRuntimeName: 'msai_rough_cut_agent' } });
   const profiles = createInferenceProfiles(stack, 'msai', 'lambda', '');
   applyCostAllocationTags(app, 'msai');
   const t = app.synth().getStackByName('MSAI-CoreStack').template;
@@ -210,7 +210,7 @@ describe('synthesized app (cdk.out)', () => {
       assert.ok(f.Properties.Environment.Variables.BEDROCK_INFERENCE_PROFILES, key);
       assert.ok(f.Properties.Environment.Variables.COST_WORKFLOW, key);
     }
-    const rc = resources.find((r) => r.Type === 'AWS::BedrockAgentCore::Runtime' && r.Properties.AgentRuntimeName === 'rough_cut_agent');
+    const rc = resources.find((r) => r.Type === 'AWS::BedrockAgentCore::Runtime' && r.Properties.AgentRuntimeName === 'msai_rough_cut_agent');
     assert.ok(rc.Properties.EnvironmentVariables.BEDROCK_INFERENCE_PROFILES);
   });
 

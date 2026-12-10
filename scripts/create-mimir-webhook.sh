@@ -6,9 +6,11 @@
 
 set -e
 
-# Parameter Store root. Empty for a CDK deployment; set it when the stack was
-# deployed under a prefix (e.g. SSM_PREFIX=/MimirSagaAI for the Terraform module).
-SSM_PREFIX="${SSM_PREFIX:-}"
+# Parameter Store root: /<PascalCase of cdk.json productName> for a CDK
+# deployment (default /MimirSagaAI), or the Terraform module's ssm_prefix.
+if [ -z "${SSM_PREFIX:-}" ]; then
+    SSM_PREFIX="/$(node -p "const n = (JSON.parse(require('fs').readFileSync('cdk.json')).context || {}).productName || 'Mimir Saga AI'; n.trim().split(/\s+/).map(w => w[0].toUpperCase() + w.slice(1)).join('').replace(/[^a-zA-Z0-9]/g, '')" 2>/dev/null || echo MimirSagaAI)"
+fi
 
 PARAMS_FILE="./parameters.json"
 if [ ! -f "$PARAMS_FILE" ]; then

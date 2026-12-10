@@ -159,10 +159,10 @@ resource "aws_bedrockagentcore_gateway_target" "mcp_server" {
 
 locals {
   mcp_gateway_ssm = var.enable_mcp_gateway ? {
-    "fonn-custom-actions/mcp-gateway/client-id" = { value = aws_cognito_user_pool_client.mcp_gateway[0].id, description = "Cognito App Client ID for the MCP Gateway" }
-    "fonn-custom-actions/mcp-gateway/token-url" = { value = "https://${aws_cognito_user_pool_domain.mcp_gateway[0].domain}.auth.${local.region}.amazoncognito.com/oauth2/token", description = "Cognito OAuth token endpoint for the MCP Gateway" }
-    "fonn-custom-actions/mcp-gateway/scope"     = { value = local.mcp_gateway_scope, description = "OAuth scope required to invoke MCP tools" }
-    "fonn-custom-actions/mcp-gateway/url"       = { value = aws_bedrockagentcore_gateway.mcp[0].gateway_url, description = "MCP Gateway URL" }
+    "mcp-gateway/client-id" = { value = aws_cognito_user_pool_client.mcp_gateway[0].id, description = "Cognito App Client ID for the MCP Gateway" }
+    "mcp-gateway/token-url" = { value = "https://${aws_cognito_user_pool_domain.mcp_gateway[0].domain}.auth.${local.region}.amazoncognito.com/oauth2/token", description = "Cognito OAuth token endpoint for the MCP Gateway" }
+    "mcp-gateway/scope"     = { value = local.mcp_gateway_scope, description = "OAuth scope required to invoke MCP tools" }
+    "mcp-gateway/url"       = { value = aws_bedrockagentcore_gateway.mcp[0].gateway_url, description = "MCP Gateway URL" }
   } : {}
 }
 

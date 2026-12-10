@@ -154,7 +154,7 @@ const MIMIR_FUNCTIONS = {
   ],
   'MSAI-SagaFeedsStack': ['msai-mimir-asset-handler', 'msai-mimir-details-handler', 'msai-update-mimir-title'],
 };
-const MIMIR_RUNTIMES = ['rough_cut_agent', 'mimir_mcp_server'];
+const MIMIR_RUNTIMES = ['msai_rough_cut_agent', 'msai_mimir_mcp_server'];
 
 function resourcesOf(stack) {
   const file = path.join(CDK_OUT, `${stack}.template.json`);

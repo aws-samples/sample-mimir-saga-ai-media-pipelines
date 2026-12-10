@@ -10,12 +10,15 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import { Construct } from 'constructs';
+import { agentCoreName, ssmRoot } from '../naming';
 
 export interface AgentCoreProps {
   /**
    * Name of the agent (will be converted to underscore format)
    */
   readonly agentName: string;
+  /** Lowercase product prefix for physical names (agentCoreNamePrefix), e.g. msai. */
+  readonly namePrefix: string;
   
   /**
    * Path to the agent source code directory
@@ -80,6 +83,10 @@ export class AgentCore extends Construct {
     
     // Convert agent name to underscore format (like CLI does)
     const normalizedAgentName = props.agentName.replace(/-/g, '_');
+    // Physical names carry the product prefix so two deployments can share an
+    // account: runtime msai_rough_cut_agent, ECR/CodeBuild msai-bedrock-agentcore-rough_cut_agent.
+    const runtimeName = agentCoreName(props.namePrefix, props.agentName);
+    const codeBuildProjectName = `${props.namePrefix}-bedrock-agentcore-${normalizedAgentName}-builder`;
     const region = cdk.Stack.of(this).region;
     const account = cdk.Stack.of(this).account;
     
@@ -229,7 +236,7 @@ export class AgentCore extends Construct {
       
       // Create agent-specific parameter pointing to shared memory
       new ssm.StringParameter(this, 'MemoryIdParameter', {
-        parameterName: `/agentcore/${normalizedAgentName}/memory-id`,
+        parameterName: `${ssmRoot(this)}/agentcore/${normalizedAgentName}/memory-id`,
         stringValue: cdk.Fn.select(1, cdk.Fn.split('/', this.memoryId)),
         description: `AgentCore Memory ID for ${props.agentName} (shared)`
       });
@@ -238,7 +245,7 @@ export class AgentCore extends Construct {
       memory = new cdk.CfnResource(this, 'Memory', {
         type: 'AWS::BedrockAgentCore::Memory',
         properties: {
-          Name: `${normalizedAgentName}_memory`,
+          Name: agentCoreName(props.namePrefix, `${props.agentName}_memory`),
           Description: `Memory store for ${props.agentName} agent`,
           EventExpiryDuration: Math.min(props.eventExpiryDuration || 30, 365),
           MemoryExecutionRoleArn: memoryExecutionRole.roleArn
@@ -248,27 +255,27 @@ export class AgentCore extends Construct {
       this.memoryId = memory.ref;
       
       new ssm.StringParameter(this, 'MemoryIdParameter', {
-        parameterName: `/agentcore/${normalizedAgentName}/memory-id`,
+        parameterName: `${ssmRoot(this)}/agentcore/${normalizedAgentName}/memory-id`,
         stringValue: cdk.Fn.select(1, cdk.Fn.split('/', this.memoryId)),
         description: `AgentCore Memory ID for ${props.agentName}`
       });
     }
     
     new ssm.StringParameter(this, 'MemoryExecutionRoleParameter', {
-      parameterName: `/agentcore/${normalizedAgentName}/memory-execution-role-arn`,
+      parameterName: `${ssmRoot(this)}/agentcore/${normalizedAgentName}/memory-execution-role-arn`,
       stringValue: memoryExecutionRole.roleArn,
       description: `AgentCore Memory Execution Role ARN for ${props.agentName}`
     });
     
     new ssm.StringParameter(this, 'AgentNameParameter', {
-      parameterName: `/agentcore/${normalizedAgentName}/agent-name`,
-      stringValue: normalizedAgentName,
+      parameterName: `${ssmRoot(this)}/agentcore/${normalizedAgentName}/agent-name`,
+      stringValue: runtimeName,
       description: `Normalized agent name for ${props.agentName}`
     });
     
     // Phase 2: ECR Repository and CodeBuild (matching CLI patterns)
     this.ecrRepository = new ecr.Repository(this, 'ECRRepository', {
-      repositoryName: `bedrock-agentcore-${normalizedAgentName}`,
+      repositoryName: `${props.namePrefix}-bedrock-agentcore-${normalizedAgentName}`,
       imageScanOnPush: true,
       removalPolicy: cdk.RemovalPolicy.DESTROY, // For testing/dev cleanup
       emptyOnDelete: true, // Automatically delete images on stack deletion
@@ -287,7 +294,7 @@ export class AgentCore extends Construct {
 
     // CodeBuild project matching CLI naming and build patterns
     const codeBuildProject = new codebuild.Project(this, 'CodeBuildProject', {
-      projectName: `bedrock-agentcore-${normalizedAgentName}-builder`,
+      projectName: codeBuildProjectName,
       source: codebuild.Source.s3({
         bucket: sourceAsset.bucket,
         path: sourceAsset.s3ObjectKey
@@ -337,11 +344,16 @@ export class AgentCore extends Construct {
     // Grant CodeBuild access to the source asset
     sourceAsset.grantRead(codeBuildProject);
 
-    // Create WaitCondition Handle for build completion signaling
-    const buildWaitHandle = new cdk.CfnWaitConditionHandle(this, 'BuildWaitHandle');
+    // Create WaitCondition Handle for build completion signaling. A wait
+    // condition waits only when it is created, so its logical id follows the
+    // physical names: renaming the ECR repository and CodeBuild project (which
+    // replaces the runtime) also creates a new wait condition, and the new
+    // runtime waits for the first image in the new repository.
+    const buildWaitId = require('crypto').createHash('sha256').update(codeBuildProjectName).digest('hex').slice(0, 8).toUpperCase();
+    const buildWaitHandle = new cdk.CfnWaitConditionHandle(this, `BuildWaitHandle${buildWaitId}`);
 
     // Create WaitCondition that waits for build completion signal
-    const buildWaitCondition = new cdk.CfnWaitCondition(this, 'BuildWaitCondition', {
+    const buildWaitCondition = new cdk.CfnWaitCondition(this, `BuildWaitCondition${buildWaitId}`, {
       handle: buildWaitHandle.ref,
       timeout: '3600', // 1 hour timeout (much longer than Lambda's 15 minutes)
       count: 1 // Wait for 1 success signal
@@ -498,18 +510,21 @@ def handler(event, context):
       }
     });
 
-    // Build trigger depends on source asset
+    // Build trigger depends on source asset, and starts the build only once
+    // the completion rule and handler (with the current wait handle) are in place.
     buildTriggerResource.node.addDependency(sourceAsset);
+    buildTriggerResource.node.addDependency(buildCompletionRule);
+    buildTriggerResource.node.addDependency(buildCompletionHandler);
     
     // Store ECR and CodeBuild parameters
     new ssm.StringParameter(this, 'ECRRepositoryParameter', {
-      parameterName: `/agentcore/${normalizedAgentName}/ecr-repository-uri`,
+      parameterName: `${ssmRoot(this)}/agentcore/${normalizedAgentName}/ecr-repository-uri`,
       stringValue: this.ecrRepository.repositoryUri,
       description: `ECR Repository URI for ${props.agentName}`
     });
     
     new ssm.StringParameter(this, 'CodeBuildProjectParameter', {
-      parameterName: `/agentcore/${normalizedAgentName}/codebuild-project-name`,
+      parameterName: `${ssmRoot(this)}/agentcore/${normalizedAgentName}/codebuild-project-name`,
       stringValue: codeBuildProject.projectName,
       description: `CodeBuild Project Name for ${props.agentName}`
     });
@@ -520,7 +535,7 @@ def handler(event, context):
     const agentRuntime = new cdk.CfnResource(this, 'AgentCoreRuntime', {
       type: 'AWS::BedrockAgentCore::Runtime',
       properties: {
-        AgentRuntimeName: `${normalizedAgentName}`,
+        AgentRuntimeName: runtimeName,
         Description: `AgentCore Runtime for ${props.agentName}`,
         AgentRuntimeArtifact: {
           ContainerConfiguration: {
@@ -733,7 +748,7 @@ def send_response(event, context, status, reason):
 
     // Store runtime ARN in Parameter Store
     new ssm.StringParameter(this, 'RuntimeArnParameter', {
-      parameterName: `/agentcore/${normalizedAgentName}/runtime-arn`,
+      parameterName: `${ssmRoot(this)}/agentcore/${normalizedAgentName}/runtime-arn`,
       stringValue: this.runtimeArn,
       description: `AgentCore Runtime ARN for ${props.agentName}`
     });
@@ -849,7 +864,7 @@ def handler(event, context):
 
     // Hash observability config inputs - only update when config changes
     const observabilityHash = Buffer.from([
-      normalizedAgentName,
+      runtimeName,
       region,
       account,
       '/aws/vendedlogs/bedrock-agentcore/runtime/APPLICATION_LOGS'
@@ -859,7 +874,7 @@ def handler(event, context):
       serviceToken: observabilityConfig.functionArn,
       properties: {
         RuntimeArn: this.runtimeArn,
-        RuntimeName: normalizedAgentName,
+        RuntimeName: runtimeName,
         AccountId: account,
         Region: region,
         LogGroup: '/aws/vendedlogs/bedrock-agentcore/runtime/APPLICATION_LOGS',

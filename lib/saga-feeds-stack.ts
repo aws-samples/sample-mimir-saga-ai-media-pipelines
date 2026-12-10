@@ -15,6 +15,7 @@ import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { apiSecret, existingSecretArn, grantSecretRead, markExistingSecret } from './constructs/api-secrets';
 import { stateMachineDefinition } from './state-machine-definition';
 import { addStateMachineFailureAlarm, importAlarmTopic } from './state-machine-alarms';
+import { ssmRoot } from './naming';
 
 
 export interface SagaFeedsStackProps extends cdk.StackProps {
@@ -46,7 +47,7 @@ export class SagaFeedsStack extends cdk.Stack {
     // Import Mimir API key secret from InfrastructureStack via Parameter Store
     const mimirApiKeySecretArn = ssm.StringParameter.valueForStringParameter(
       this,
-      '/infrastructure/mimir-api-key-arn'
+      `${ssmRoot(this)}/infrastructure/mimir-api-key-arn`
     );
 
     const mimirApiKeySecret = secretsmanager.Secret.fromSecretCompleteArn(
@@ -100,8 +101,8 @@ export class SagaFeedsStack extends cdk.Stack {
 
     // AgentCore Lambda Functions
     // AgentCore parameters written by MSAI-AgentCoreStack, read at runtime.
-    const xmlProcessorRuntimeArnParameter = '/agentcore/xml_processor_agent/runtime-arn';
-    const sharedMemoryIdParameter = '/agentcore/shared/memory-id';
+    const xmlProcessorRuntimeArnParameter = `${ssmRoot(this)}/agentcore/xml_processor_agent/runtime-arn`;
+    const sharedMemoryIdParameter = `${ssmRoot(this)}/agentcore/shared/memory-id`;
 
     const getAgentcoreParametersLambda = new lambda.Function(this, 'GetAgentcoreParametersLambda', {
       functionName: `${resourcePrefix}-get-agentcore-parameters`,
@@ -219,9 +220,16 @@ export class SagaFeedsStack extends cdk.Stack {
         'bedrock-agentcore:InvokeAgentRuntime',
         'states:SendTaskSuccess',
         'states:SendTaskFailure',
-        'ssm:GetParameter'
       ],
       resources: ['*']
+    }));
+    invokeXmlProcessorAgentLambda.addToRolePolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ['ssm:GetParameter'],
+      resources: [
+        `arn:aws:ssm:${this.region}:${this.account}:parameter${sharedMemoryIdParameter}`,
+        `arn:aws:ssm:${this.region}:${this.account}:parameter${xmlProcessorRuntimeArnParameter}`
+      ]
     }));
 
     // Step Functions Tasks

@@ -20,7 +20,7 @@ locals {
       description = "DynamoDB table name for Saga feed items"
       value       = local.feeds_table_names["saga-feed-items"]
     }
-    "fonn-custom-actions/reframe-custom/state-machine-arn" = {
+    "reframe-custom/state-machine-arn" = {
       description = "ARN of the ReframeCustom Step Functions state machine"
       value       = local.state_machine_arns["reframe-custom"]
     }

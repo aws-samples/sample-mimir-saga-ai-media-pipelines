@@ -3,6 +3,7 @@ import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
+import { ssmRoot } from './naming';
 
 /**
  * MCP Gateway Stack
@@ -21,7 +22,7 @@ export class McpGatewayStack extends cdk.Stack {
 
     // Read the MCP server runtime ARN from SSM (deployed by AgentCoreStack)
     const mcpServerRuntimeArn = ssm.StringParameter.valueForStringParameter(
-      this, '/fonn-custom-actions/agentcore/mimir-mcp-server/runtime-arn'
+      this, `${ssmRoot(this)}/agentcore/mimir-mcp-server/runtime-arn`
     );
 
     // --- Cognito User Pool for Gateway Auth ---
@@ -178,25 +179,25 @@ export class McpGatewayStack extends cdk.Stack {
     // should resolve them from these fixed parameter paths rather than
     // hardcoding values copied out of the console.
     new ssm.StringParameter(this, 'GatewayClientIdParameter', {
-      parameterName: '/fonn-custom-actions/mcp-gateway/client-id',
+      parameterName: `${ssmRoot(this)}/mcp-gateway/client-id`,
       stringValue: appClient.userPoolClientId,
       description: 'Cognito App Client ID for the MCP Gateway',
     });
 
     new ssm.StringParameter(this, 'GatewayTokenUrlParameter', {
-      parameterName: '/fonn-custom-actions/mcp-gateway/token-url',
+      parameterName: `${ssmRoot(this)}/mcp-gateway/token-url`,
       stringValue: `https://${domain.domainName}.auth.${region}.amazoncognito.com/oauth2/token`,
       description: 'Cognito OAuth token endpoint for the MCP Gateway',
     });
 
     new ssm.StringParameter(this, 'GatewayScopeParameter', {
-      parameterName: '/fonn-custom-actions/mcp-gateway/scope',
+      parameterName: `${ssmRoot(this)}/mcp-gateway/scope`,
       stringValue: 'mcp-gateway/invoke',
       description: 'OAuth scope required to invoke MCP tools',
     });
 
     new ssm.StringParameter(this, 'GatewayUrlParameter', {
-      parameterName: '/fonn-custom-actions/mcp-gateway/url',
+      parameterName: `${ssmRoot(this)}/mcp-gateway/url`,
       stringValue: gatewayUrl,
       description: 'MCP Gateway URL',
     });

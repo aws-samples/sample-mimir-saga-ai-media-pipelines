@@ -180,7 +180,7 @@ Deploy without a local development environment. A small CloudFormation stack cre
    The stack stores each key in its own Secrets Manager secret (see the `MimirApiKeySecretArn` and `SagaApiKeySecretArn` outputs). The CodeBuild project references those secrets as `SECRETS_MANAGER` environment variables, so no key value appears in the project or build definitions. When you update the pipeline stack later, keep the existing key values ("Use existing value" in the console, `UsePreviousValue=true` in the CLI); clearing a key deletes its secret.
 
 2. Stack creation automatically starts the first build (~30–45 minutes). Follow progress via the `BuildConsoleUrl` stack output.
-3. Your `parameters.json` is persisted as an SSM SecureString parameter (`/MimirSagaAI/DeploymentConfig/parameters`), so re-deploys are one command:
+3. Your `parameters.json` is persisted as an SSM SecureString parameter (`/MimirSagaAI/DeploymentConfig/parameters`), so re-deploys are one command. Every SSM parameter the stacks create sits under the same root, the PascalCase of `ProductName` (`/MimirSagaAI/infrastructure/...`, `/MimirSagaAI/agentcore/...`), so deployments with different product names can share an account:
 
    ```bash
    aws codebuild start-build --project-name MSAI-DeployPipeline-build

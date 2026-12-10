@@ -54,9 +54,9 @@ describe('existing secrets (cdk.out.existing-secrets)', { skip }, () => {
   it('points the SSM *-arn parameters and the Mimir registration at the given ARNs', () => {
     const core = load('CoreStack');
     const ssm = Object.fromEntries(ofType(core, 'AWS::SSM::Parameter').map(([, r]) => [r.Properties.Name, r.Properties.Value]));
-    assert.equal(ssm['/infrastructure/mimir-api-key-arn'], ARNS.mimir);
-    assert.equal(ssm['/infrastructure/saga-api-key-arn'], ARNS.sagaKey);
-    assert.equal(ssm['/infrastructure/saga-api-url-arn'], ARNS.sagaUrl);
+    assert.equal(ssm['/MimirSagaAI/infrastructure/mimir-api-key-arn'], ARNS.mimir);
+    assert.equal(ssm['/MimirSagaAI/infrastructure/saga-api-key-arn'], ARNS.sagaKey);
+    assert.equal(ssm['/MimirSagaAI/infrastructure/saga-api-url-arn'], ARNS.sagaUrl);
     const reg = ofType(core, 'AWS::CloudFormation::CustomResource').map(([, r]) => r.Properties)
       .find((p) => p.MimirApiKeySecretArn !== undefined);
     assert.equal(reg.MimirApiKeySecretArn, ARNS.mimir);
