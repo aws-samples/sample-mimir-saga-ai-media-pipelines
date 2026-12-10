@@ -11,7 +11,6 @@
     },
     "ProcessItemsReframe": {
       "Type": "Map",
-      "End": true,
       "ItemsPath": "$.items",
       "ItemProcessor": {
         "ProcessorConfig": {
@@ -63,7 +62,16 @@
                 "itemType.$": "$.itemType",
                 "metadata.$": "$.metadata"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ReframeFailed"
+              }
+            ]
           },
           "StartVerticalReframe": {
             "Next": "CheckStartResult",
@@ -90,7 +98,16 @@
                 "itemDetails.$": "$",
                 "aspectRatio.$": "$$.Execution.Input.aspectRatio"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ReframeFailed"
+              }
+            ]
           },
           "CheckStartResult": {
             "Type": "Choice",
@@ -105,9 +122,13 @@
           },
           "ReframeFailed": {
             "Type": "Pass",
-            "Result": {
+            "QueryLanguage": "JSONata",
+            "Output": {
               "status": "failed",
-              "reason": "MediaConvert job failed"
+              "reason": "Vertical reframe failed",
+              "itemId": "{% $states.input.id ? $states.input.id : ($states.input.itemId ? $states.input.itemId : ($states.input.item.id ? $states.input.item.id : 'unknown')) %}",
+              "error": "{% $states.input.error.Error ? $states.input.error.Error : ($states.input.status ? 'MediaConvert.' & $states.input.status : 'VerticalReframe.NoJob') %}",
+              "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : ($states.input.errorMessage ? $states.input.errorMessage : ($states.input.jobId ? 'MediaConvert job ' & $states.input.jobId : 'no MediaConvert job started')) %}"
             },
             "End": true
           },
@@ -127,6 +148,11 @@
               {
                 "Variable": "$.status",
                 "StringEquals": "error",
+                "Next": "ReframeFailed"
+              },
+              {
+                "Variable": "$.status",
+                "StringEquals": "CANCELED",
                 "Next": "ReframeFailed"
               }
             ],
@@ -160,7 +186,16 @@
                 "outputUri.$": "$.outputUri",
                 "aspectRatio.$": "$.aspectRatio"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ReframeFailed"
+              }
+            ]
           },
           "WaitForReframe": {
             "Type": "Wait",
@@ -194,11 +229,53 @@
                 "outputUri.$": "$.outputUri",
                 "aspectRatio.$": "$.aspectRatio"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "UploadFailed"
+              }
+            ]
+          },
+          "UploadFailed": {
+            "Type": "Pass",
+            "QueryLanguage": "JSONata",
+            "Output": {
+              "status": "failed",
+              "reason": "Upload to Mimir failed",
+              "itemId": "{% $states.input.id ? $states.input.id : ($states.input.itemId ? $states.input.itemId : ($states.input.item.id ? $states.input.item.id : 'unknown')) %}",
+              "error": "{% $states.input.error.Error ? $states.input.error.Error : 'VerticalReframe.UploadFailed' %}",
+              "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : 'no cause' %}"
+            },
+            "End": true
           }
         }
       },
-      "MaxConcurrency": 2
+      "MaxConcurrency": 2,
+      "Next": "CheckReframeItemsResults"
+    },
+    "CheckReframeItemsResults": {
+      "Type": "Choice",
+      "QueryLanguage": "JSONata",
+      "Choices": [
+        {
+          "Condition": "{% $count($states.input[status = 'failed']) > 0 %}",
+          "Next": "ReframeItemsFailed"
+        }
+      ],
+      "Default": "ReframeItemsSucceeded"
+    },
+    "ReframeItemsFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "VerticalReframe.ItemsFailed",
+      "Cause": "{% ($f := $states.input[status = 'failed']; $string($count($f)) & ' of ' & $string($count($states.input)) & ' items failed: ' & $join($f.($string(itemId) & ' (' & $string(error) & ')'), ', ') & '. First error: ' & $substring($string($f[0].cause), 0, 1000)) %}"
+    },
+    "ReframeItemsSucceeded": {
+      "Type": "Succeed"
     }
   },
   "TimeoutSeconds": 3600

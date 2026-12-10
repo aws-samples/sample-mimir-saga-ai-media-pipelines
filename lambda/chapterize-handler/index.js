@@ -255,14 +255,8 @@ Return ONLY valid JSON in this exact format:
     }
 
     if (!chapters.length) {
-      return {
-        id: itemDetails.id,
-        title: itemDetails.title,
-        chapters: [],
-        warning: 'No chapters could be extracted from the AI response',
-        rawResponse: responseText.substring(0, 200),
-        timestamp: new Date().toISOString()
-      };
+      throw namedError('ChapterizeNoChapters',
+        `No chapters could be extracted from the ${MODEL_ID} response for item ${itemDetails.id}: ${responseText.substring(0, 200)}`);
     }
 
     // Validate and clean chapters
@@ -298,6 +292,10 @@ Return ONLY valid JSON in this exact format:
     }
 
     console.log(`Generated ${chapters.length} chapters (from ${rawCount} raw, after merge)`);
+    if (!chapters.length) {
+      throw namedError('ChapterizeNoChapters',
+        `All ${rawCount} chapters from the ${MODEL_ID} response for item ${itemDetails.id} fall outside the ${videoDurationMs} ms video`);
+    }
 
     return {
       id: itemDetails.id,
@@ -309,14 +307,15 @@ Return ONLY valid JSON in this exact format:
     };
 
   } catch (error) {
+    // Throw, so the state machine's catch marks this item failed. An empty
+    // chapter list would end the run SUCCEEDED with nothing written.
     console.error('Error in chapterize handler:', error);
-    return {
-      id: event.itemDetails?.id || 'unknown',
-      title: event.itemDetails?.title || 'Unknown',
-      chapters: [],
-      error: true,
-      errorMessage: error.message,
-      timestamp: new Date().toISOString()
-    };
+    throw error;
   }
 };
+
+function namedError(name, message) {
+  const err = new Error(message);
+  err.name = name;
+  return err;
+}

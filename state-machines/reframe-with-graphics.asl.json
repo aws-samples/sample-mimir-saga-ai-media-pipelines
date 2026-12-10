@@ -66,7 +66,6 @@
     },
     "ProcessAspectRatios": {
       "Type": "Map",
-      "End": true,
       "ItemsPath": "$$.Execution.Input.aspectRatios",
       "ItemSelector": {
         "aspectRatio.$": "$$.Map.Item.Value",
@@ -154,7 +153,16 @@
                 "textYOffset.$": "$.textYOffset",
                 "textFontSize.$": "$.textFontSize"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "OverlayFailed"
+              }
+            ]
           },
           "SetTemplate916": {
             "Type": "Pass",
@@ -215,7 +223,16 @@
                 "aspectRatio.$": "$.aspectRatio",
                 "fullCanvas": true
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "SmartCropFailed"
+              }
+            ]
           },
           "CheckSmartCropStarted": {
             "Type": "Choice",
@@ -267,7 +284,16 @@
                 "aspectRatio.$": "$.aspectRatio",
                 "originalFileName.$": "$.smartCropResult.Payload.originalFileName"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "SmartCropFailed"
+              }
+            ]
           },
           "CheckSmartCropStatus": {
             "Type": "Choice",
@@ -285,6 +311,11 @@
               {
                 "Variable": "$.smartCropPoll.Payload.status",
                 "StringEquals": "error",
+                "Next": "SmartCropFailed"
+              },
+              {
+                "Variable": "$.smartCropPoll.Payload.status",
+                "StringEquals": "CANCELED",
                 "Next": "SmartCropFailed"
               }
             ],
@@ -338,7 +369,16 @@
                 "vttUrl.$": "$.vttUrlResolved",
                 "burnCaptions.$": "$$.Execution.Input.userMetadata.burnCaptions"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "CompositedFailed"
+              }
+            ]
           },
           "SetVttFromMimir": {
             "Type": "Pass",
@@ -380,7 +420,16 @@
                 "aspectRatio.$": "$.aspectRatio",
                 "originalFileName.$": "$.compositedResult.Payload.originalFileName"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "CompositedFailed"
+              }
+            ]
           },
           "CheckCompositedStatus": {
             "Type": "Choice",
@@ -398,6 +447,11 @@
               {
                 "Variable": "$.compositedPoll.Payload.status",
                 "StringEquals": "error",
+                "Next": "CompositedFailed"
+              },
+              {
+                "Variable": "$.compositedPoll.Payload.status",
+                "StringEquals": "CANCELED",
                 "Next": "CompositedFailed"
               }
             ],
@@ -431,27 +485,93 @@
                 "outputUri.$": "$.compositedPoll.Payload.outputUri",
                 "aspectRatio.$": "$.aspectRatio"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "UploadFailed"
+              }
+            ]
           },
           "CompositedFailed": {
             "Type": "Pass",
-            "Result": {
+            "QueryLanguage": "JSONata",
+            "Output": {
               "status": "failed",
-              "reason": "Compositing job failed"
+              "reason": "Compositing job failed",
+              "itemId": "{% $states.context.Execution.Input.itemId %}",
+              "aspectRatio": "{% $states.input.aspectRatio %}",
+              "error": "{% $states.input.error.Error ? $states.input.error.Error : ($states.input.compositedPoll.Payload.status ? 'MediaConvert.' & $states.input.compositedPoll.Payload.status : 'ReframeGraphics.NoJob') %}",
+              "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : ($states.input.compositedPoll.Payload.errorMessage ? $states.input.compositedPoll.Payload.errorMessage : ($states.input.compositedPoll.Payload.jobId ? 'MediaConvert job ' & $states.input.compositedPoll.Payload.jobId : 'no MediaConvert job')) %}"
             },
             "End": true
           },
           "SmartCropFailed": {
             "Type": "Pass",
-            "Result": {
+            "QueryLanguage": "JSONata",
+            "Output": {
               "status": "failed",
-              "reason": "Smart crop job failed"
+              "reason": "Smart crop job failed",
+              "itemId": "{% $states.context.Execution.Input.itemId %}",
+              "aspectRatio": "{% $states.input.aspectRatio %}",
+              "error": "{% $states.input.error.Error ? $states.input.error.Error : ($states.input.smartCropPoll.Payload.status ? 'MediaConvert.' & $states.input.smartCropPoll.Payload.status : 'ReframeGraphics.NoJob') %}",
+              "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : ($states.input.smartCropPoll.Payload.errorMessage ? $states.input.smartCropPoll.Payload.errorMessage : ($states.input.smartCropPoll.Payload.jobId ? 'MediaConvert job ' & $states.input.smartCropPoll.Payload.jobId : 'no MediaConvert job')) %}"
+            },
+            "End": true
+          },
+          "OverlayFailed": {
+            "Type": "Pass",
+            "QueryLanguage": "JSONata",
+            "Output": {
+              "status": "failed",
+              "reason": "Overlay render failed",
+              "itemId": "{% $states.context.Execution.Input.itemId %}",
+              "aspectRatio": "{% $states.input.aspectRatio %}",
+              "error": "{% $states.input.error.Error ? $states.input.error.Error : 'ReframeGraphics.OverlayFailed' %}",
+              "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : 'no cause' %}"
+            },
+            "End": true
+          },
+          "UploadFailed": {
+            "Type": "Pass",
+            "QueryLanguage": "JSONata",
+            "Output": {
+              "status": "failed",
+              "reason": "Upload to Mimir failed",
+              "itemId": "{% $states.context.Execution.Input.itemId %}",
+              "aspectRatio": "{% $states.input.aspectRatio %}",
+              "error": "{% $states.input.error.Error ? $states.input.error.Error : 'ReframeGraphics.UploadFailed' %}",
+              "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : 'no cause' %}"
             },
             "End": true
           }
         }
       },
-      "MaxConcurrency": 3
+      "MaxConcurrency": 3,
+      "Next": "CheckAspectRatiosResults"
+    },
+    "CheckAspectRatiosResults": {
+      "Type": "Choice",
+      "QueryLanguage": "JSONata",
+      "Choices": [
+        {
+          "Condition": "{% $count($states.input[status = 'failed']) > 0 %}",
+          "Next": "AspectRatiosFailed"
+        }
+      ],
+      "Default": "AspectRatiosSucceeded"
+    },
+    "AspectRatiosFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "ReframeGraphics.AspectRatiosFailed",
+      "Cause": "{% ($f := $states.input[status = 'failed']; $string($count($f)) & ' of ' & $string($count($states.input)) & ' aspect ratios for item ' & $string($states.context.Execution.Input.itemId) & ' failed: ' & $join($f.($string(aspectRatio) & ' (' & $string(error) & ')'), ', ') & '. First error: ' & $substring($string($f[0].cause), 0, 1000)) %}"
+    },
+    "AspectRatiosSucceeded": {
+      "Type": "Succeed"
     }
   },
   "TimeoutSeconds": 3600

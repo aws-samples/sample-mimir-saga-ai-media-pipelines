@@ -177,11 +177,14 @@ exports.handler = async (event) => {
     const contentType = itemDetails.itemType;
     
     if (contentType !== 'video') {
+      // The state machine sends only video items here. Return no summary text,
+      // so nothing can be written over the item's description.
       return {
         id: itemDetails.id,
         title: itemDetails.title,
         itemType: contentType,
-        summary: `Summarization for ${contentType} items is not yet supported.`,
+        status: 'skipped',
+        reason: `Summarization for ${contentType} items is not supported`,
         timestamp: new Date().toISOString()
       };
     }
@@ -241,14 +244,19 @@ Keep the summary under 200 words. Do not invent facts not supported by the video
     console.log(`Calling Bedrock Converse with model: ${MODEL_ID}`);
     const response = await bedrockClient.send(new ConverseCommand(converseInput));
     
-    const summary = response.output?.message?.content?.[0]?.text || 'Summary generation failed';
+    const summary = (response.output?.message?.content?.[0]?.text || '').trim();
+    if (!summary) {
+      // Never hand an empty or placeholder text to UpdateMimirWithSummary: it
+      // would overwrite the item's description.
+      throw namedError('SummaryEmpty', `Model ${MODEL_ID} returned no summary text for item ${itemDetails.id}`);
+    }
     console.log('Summary generated successfully, length:', summary.length);
 
     return {
       id: itemDetails.id,
       title: itemDetails.title,
       itemType: contentType,
-      summary: summary.trim(),
+      summary,
       modelUsed: MODEL_ID,
       videoSource: videoLocation.source,
       usedTranscript: !!transcriptExcerpt,
@@ -256,16 +264,15 @@ Keep the summary under 200 words. Do not invent facts not supported by the video
     };
     
   } catch (error) {
+    // Throw, so the state machine's catch marks this item failed and nothing is
+    // written to Mimir. A returned payload would be PATCHed into the description.
     console.error('Error in summarizer handler:', error);
-    
-    return {
-      id: event.itemDetails?.id || 'unknown',
-      title: event.itemDetails?.title || 'Unknown',
-      itemType: event.itemDetails?.itemType || 'unknown',
-      summary: `Error generating summary: ${error.message}`,
-      error: true,
-      errorMessage: error.message,
-      timestamp: new Date().toISOString()
-    };
+    throw error;
   }
 };
+
+function namedError(name, message) {
+  const err = new Error(message);
+  err.name = name;
+  return err;
+}

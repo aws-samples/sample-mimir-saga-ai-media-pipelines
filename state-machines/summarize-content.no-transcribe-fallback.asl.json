@@ -14,7 +14,6 @@
     },
     "ProcessItemsSummarizer": {
       "Type": "Map",
-      "End": true,
       "ItemsPath": "$.items",
       "ItemProcessor": {
         "ProcessorConfig": {
@@ -26,20 +25,8 @@
             "Type": "Choice",
             "Choices": [
               {
-                "Or": [
-                  {
-                    "Variable": "$.itemType",
-                    "StringEquals": "video"
-                  },
-                  {
-                    "Variable": "$.itemType",
-                    "StringEquals": "audio"
-                  },
-                  {
-                    "Variable": "$.itemType",
-                    "StringEquals": "text"
-                  }
-                ],
+                "Variable": "$.itemType",
+                "StringEquals": "video",
                 "Next": "GetMimirDetailsSummarizer"
               }
             ],
@@ -49,7 +36,7 @@
             "Type": "Pass",
             "Result": {
               "status": "skipped",
-              "reason": "Item type not supported for summarization"
+              "reason": "Only video items are summarized"
             },
             "End": true
           },
@@ -78,7 +65,16 @@
                 "itemType.$": "$.itemType",
                 "metadata.$": "$.metadata"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "SummaryFailed"
+              }
+            ]
           },
           "SummarizeContent": {
             "Next": "UpdateMimirWithSummary",
@@ -100,6 +96,7 @@
                 "ErrorEquals": [
                   "States.ALL"
                 ],
+                "ResultPath": "$.error",
                 "Next": "SummaryFailed"
               }
             ],
@@ -136,19 +133,53 @@
                 "itemId.$": "$.id",
                 "summary.$": "$.summary"
               }
-            }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "SummaryFailed"
+              }
+            ]
           },
           "SummaryFailed": {
             "Type": "Pass",
-            "Result": {
+            "QueryLanguage": "JSONata",
+            "Output": {
               "status": "failed",
-              "reason": "Summarization failed"
+              "reason": "Summarization failed",
+              "itemId": "{% $states.input.id ? $states.input.id : ($states.input.itemId ? $states.input.itemId : ($states.input.item.id ? $states.input.item.id : 'unknown')) %}",
+              "error": "{% $states.input.error.Error ? $states.input.error.Error : 'Summarize.Failed' %}",
+              "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : 'no cause' %}"
             },
             "End": true
           }
         }
       },
-      "MaxConcurrency": 3
+      "MaxConcurrency": 3,
+      "Next": "CheckSummarizeItemsResults"
+    },
+    "CheckSummarizeItemsResults": {
+      "Type": "Choice",
+      "QueryLanguage": "JSONata",
+      "Choices": [
+        {
+          "Condition": "{% $count($states.input[status = 'failed']) > 0 %}",
+          "Next": "SummarizeItemsFailed"
+        }
+      ],
+      "Default": "SummarizeItemsSucceeded"
+    },
+    "SummarizeItemsFailed": {
+      "Type": "Fail",
+      "QueryLanguage": "JSONata",
+      "Error": "Summarize.ItemsFailed",
+      "Cause": "{% ($f := $states.input[status = 'failed']; $string($count($f)) & ' of ' & $string($count($states.input)) & ' items failed: ' & $join($f.($string(itemId) & ' (' & $string(error) & ')'), ', ') & '. First error: ' & $substring($string($f[0].cause), 0, 1000)) %}"
+    },
+    "SummarizeItemsSucceeded": {
+      "Type": "Succeed"
     }
   },
   "TimeoutSeconds": 900
