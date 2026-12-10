@@ -77,7 +77,8 @@ upgrade to that version; a version without it needs only a redeploy. The
   Saga's 400 "Entity ... not found"). It fails on 401 or 403 "Forbidden" (key
   rejected), on 403 "Missing Authentication Token" (wrong URL path or stage)
   and without JSON (wrong service). `post_build` now saves the config to SSM
-  before the smoke test, so a failed check never loses it.
+  before the smoke test, so a failed check never loses it
+  ([#97](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/97)).
 
 ## [1.3.0] - 2026-12-10
 
