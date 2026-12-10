@@ -67,7 +67,8 @@ upgrade to that version; a version without it needs only a redeploy. The
   deleted; the Rule still refuses two explicit values. README "Using
   existing secrets" says so, adds the steps to go back to pasted values, and
   no longer says a stack update can never delete a key. Fixes the second
-  v1.3.0 known issue.
+  v1.3.0 known issue
+  ([#95](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/95)).
 
 ## [1.3.0] - 2026-12-10
 
