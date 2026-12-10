@@ -27,9 +27,21 @@ variable "ssm_prefix" {
 }
 
 variable "tags" {
-  description = "Extra tags for every resource. Applied through the provider's default_tags and passed to the modules."
+  description = "Extra tags for every resource, e.g. your cost allocation tags ({ CostCenter = \"1234\" }). Applied through the provider's default_tags and passed to the modules, which also put them on the MediaConvert and Transcribe jobs the pipeline starts."
   type        = map(string)
   default     = {}
+}
+
+variable "workflow_tag_key" {
+  description = "Key of the workflow cost allocation tag (value: the workflow that owns the resource). \"\" turns it off."
+  type        = string
+  default     = "MimirSagaWorkflow"
+}
+
+variable "enable_bedrock_inference_profiles" {
+  description = "Route Bedrock calls through tagged application inference profiles, one per workflow and model. false: call the model ids directly."
+  type        = bool
+  default     = true
 }
 
 variable "source_repository_url" {

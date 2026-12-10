@@ -4,6 +4,7 @@ import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
 import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { MultiAgentCore } from './constructs/multi-agent-core';
+import { createInferenceProfiles } from './cost-allocation';
 
 export interface AgentCoreStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -53,6 +54,13 @@ export class AgentCoreStack extends cdk.Stack {
     // 'false' = no xml-processor agent: only the Saga feeds ingestion uses it.
     const enableSagaFeeds = String(this.node.tryGetContext('enableSagaFeeds') ?? 'true') !== 'false';
 
+    // Tagged Bedrock application inference profiles for the agents' models
+    // (cost-allocation/workflows.json); passed in BEDROCK_INFERENCE_PROFILES.
+    // None with enableBedrockInferenceProfiles=false.
+    const agentModelId = 'us.anthropic.claude-sonnet-4-6';
+    const inferenceProfiles = createInferenceProfiles(this, resourcePrefix, 'agentcore', agentModelId,
+      (consumer) => enableSagaFeeds || consumer !== 'agentcore:xml-processor-agent');
+
     // Deploy agents on AgentCore Runtime
     this.multiAgentCore = new MultiAgentCore(this, 'MultiAgentCore', {
       projectName: 'fonn-group-custom-actions',
@@ -63,6 +71,7 @@ export class AgentCoreStack extends cdk.Stack {
           sourceCodePath: './agents/xml-processor-agent',
           enableLongTermMemory: true,
           enabled: enableSagaFeeds,
+          environmentVariables: inferenceProfiles.envFor('agentcore:xml-processor-agent'),
         },
         {
           name: 'rough-cut-agent',
@@ -79,7 +88,8 @@ export class AgentCoreStack extends cdk.Stack {
             STABILITY_BUCKET: mediaAnalysisBucketName,
             POLLY_VOICE_ID: pollyVoiceId,
             POLLY_ENGINE: pollyEngine,
-            AGENT_MODEL_ID: 'us.anthropic.claude-sonnet-4-6',
+            AGENT_MODEL_ID: agentModelId,
+            ...inferenceProfiles.envFor('agentcore:rough-cut-agent'),
           },
         },
         {

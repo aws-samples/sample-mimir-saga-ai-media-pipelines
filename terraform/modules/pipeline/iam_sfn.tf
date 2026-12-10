@@ -575,7 +575,7 @@ resource "aws_iam_role" "sfn" {
       Action    = "sts:AssumeRole"
     }]
   })
-  tags = local.tags
+  tags = local.sfn_tags[each.key]
 }
 
 resource "aws_iam_role_policy" "sfn" {

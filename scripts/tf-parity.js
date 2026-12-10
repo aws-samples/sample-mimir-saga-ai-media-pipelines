@@ -121,6 +121,18 @@ function actionsFromPolicy(doc) {
 
 const uniqSorted = (a) => [...new Set(a)].sort();
 
+// Value of tag `key` in a CloudFormation Tags list ([{Key, Value}]) or map, or
+// a Terraform tags map; undefined when absent.
+function tagValue(tags, key) {
+  if (!tags || !key) return undefined;
+  if (Array.isArray(tags)) {
+    const t = tags.find((x) => x && x.Key === key);
+    return t ? t.Value : undefined;
+  }
+  return typeof tags === 'object' ? tags[key] : undefined;
+}
+const DEFAULT_WORKFLOW_TAG_KEY = 'MimirSagaWorkflow';
+
 const bucketKey = (name, prefix) =>
   stripPrefix(normalizeString(name, prefix), prefix).replace(/-ACCOUNT(-REGION)?$/, '');
 
@@ -143,6 +155,8 @@ function constructKey(meta, logicalId) {
 
 function extractCdk(templates, opts = {}) {
   const prefix = opts.cdkPrefix || 'msai';
+  const wfKey = opts.workflowTagKey === undefined ? DEFAULT_WORKFLOW_TAG_KEY : opts.workflowTagKey;
+  const wf = (p) => tagValue(p.Tags, wfKey) ?? null;
   const ssmPrefix = opts.cdkSsmPrefix || '';
   const model = emptyModel();
   const gaps = [];
@@ -264,6 +278,7 @@ function extractCdk(templates, opts = {}) {
         timeout: p.Timeout || 3,
         env_keys: Object.keys(env).sort(),
         layers: (p.Layers || []).length,
+        workflow: wf(p),
       };
     }
     if (r.Type === 'AWS::StepFunctions::StateMachine') {
@@ -276,7 +291,7 @@ function extractCdk(templates, opts = {}) {
         const subs = resolve(p.DefinitionSubstitutions);
         def = def.replace(/\$\{([A-Za-z0-9_]+)\}/g, (m, k) => (subs[k] !== undefined ? String(subs[k]) : m));
       }
-      model.sfn[key] = { type: p.StateMachineType || 'STANDARD', definition: canonicalDefinition(def, prefix) };
+      model.sfn[key] = { type: p.StateMachineType || 'STANDARD', definition: canonicalDefinition(def, prefix), workflow: wf(p) };
     }
   }
 
@@ -326,14 +341,14 @@ function extractCdk(templates, opts = {}) {
         break;
       }
       case 'AWS::S3::Bucket':
-        if (physical[sid]) model.s3[bucketKey(physical[sid].ref, prefix)] = {};
+        if (physical[sid]) model.s3[bucketKey(physical[sid].ref, prefix)] = { workflow: wf(p) };
         break;
       case 'AWS::S3Vectors::VectorBucket':
-        model.s3vectors[`bucket:${bucketKey(resolve(p.VectorBucketName), prefix)}`] = {};
+        model.s3vectors[`bucket:${bucketKey(resolve(p.VectorBucketName), prefix)}`] = { workflow: wf(p) };
         break;
       case 'AWS::S3Vectors::Index':
         model.s3vectors[`index:${bucketKey(resolve(p.IndexName), prefix)}`] = {
-          dimension: p.Dimension, distance_metric: p.DistanceMetric, data_type: p.DataType,
+          dimension: p.Dimension, distance_metric: p.DistanceMetric, data_type: p.DataType, workflow: wf(p),
         };
         break;
       case 'AWS::DynamoDB::Table': {
@@ -343,6 +358,7 @@ function extractCdk(templates, opts = {}) {
           hash_key: (ks.find((k) => k.KeyType === 'HASH') || {}).AttributeName,
           range_key: (ks.find((k) => k.KeyType === 'RANGE') || {}).AttributeName || null,
           billing_mode: p.BillingMode || 'PROVISIONED',
+          workflow: wf(p),
         };
         break;
       }
@@ -353,7 +369,7 @@ function extractCdk(templates, opts = {}) {
           key = `${kebab(r.stack.replace(/^[A-Z]+-|Stack$/g, ''))}-${key}`;
         }
         seen[`secret:${key}`] = r.stack;
-        model.secret[key] = { generated: !!p.GenerateSecretString };
+        model.secret[key] = { generated: !!p.GenerateSecretString, workflow: wf(p) };
         break;
       }
       case 'AWS::BedrockAgentCore::Runtime': {
@@ -363,6 +379,17 @@ function extractCdk(templates, opts = {}) {
           protocol: typeof proto === 'string' ? proto : (proto && proto.ServerProtocol) || 'HTTP',
           network_mode: (p.NetworkConfiguration && p.NetworkConfiguration.NetworkMode) || 'PUBLIC',
           env_keys: Object.keys(p.EnvironmentVariables || {}).sort(),
+          workflow: wf(p),
+        };
+        break;
+      }
+      case 'AWS::Bedrock::ApplicationInferenceProfile': {
+        // Cost allocation profiles (lib/cost-allocation.ts): keyed by name
+        // without the prefix; the model they copy and their workflow tag.
+        const key = stripPrefix(normalizeString(resolve(p.InferenceProfileName), prefix), prefix);
+        model.bedrock_profile[key] = {
+          copy_from: normalizeString(resolve(p.ModelSource && p.ModelSource.CopyFrom), prefix),
+          workflow: wf(p),
         };
         break;
       }
@@ -446,6 +473,10 @@ const first = (x) => (Array.isArray(x) ? x[0] : x) || {};
 
 function extractTf(doc, opts = {}) {
   const prefix = opts.tfPrefix || 'msai';
+  const wfKey = opts.workflowTagKey === undefined ? DEFAULT_WORKFLOW_TAG_KEY : opts.workflowTagKey;
+  // The workflow tag from the resource's own tags (tags_all also holds the
+  // provider default_tags, which never carry it).
+  const wf = (i) => (isUnknown(i.u, 'tags') ? UNKNOWN : tagValue(i.v.tags, wfKey) ?? tagValue(i.v.tags_all, wfKey) ?? null);
   const ssmPrefix = opts.tfSsmPrefix || '';
   const model = emptyModel();
   const unknown = [];
@@ -470,6 +501,7 @@ function extractTf(doc, opts = {}) {
       // A map with any unknown value is unknown as a whole at plan time.
       env_keys: envU === true ? UNKNOWN : envKeys,
       layers: u.layers === true ? UNKNOWN : layersN,
+      workflow: wf(i),
     };
     if (typeof v.role === 'string') lambdaByRoleArn[v.role] = v.role in lambdaByRoleArn ? null : key;
   }
@@ -482,6 +514,7 @@ function extractTf(doc, opts = {}) {
     model.sfn[key] = {
       type: v.type || 'STANDARD',
       definition: isUnknown(u, 'definition') || v.definition == null ? UNKNOWN : canonicalDefinition(v.definition, prefix),
+      workflow: wf(i),
     };
     if (typeof v.role_arn === 'string') sfnByRoleArn[v.role_arn] = v.role_arn in sfnByRoleArn ? null : key;
   }
@@ -550,22 +583,23 @@ function extractTf(doc, opts = {}) {
   }
   for (const i of byType('aws_s3_bucket')) {
     if (typeof i.v.bucket !== 'string') { unknown.push(`s3:${i.address}:bucket`); continue; }
-    model.s3[bucketKey(i.v.bucket, prefix)] = {};
+    model.s3[bucketKey(i.v.bucket, prefix)] = { workflow: wf(i) };
   }
   for (const i of byType('aws_s3vectors_vector_bucket')) {
-    if (typeof i.v.vector_bucket_name === 'string') model.s3vectors[`bucket:${bucketKey(i.v.vector_bucket_name, prefix)}`] = {};
+    if (typeof i.v.vector_bucket_name === 'string') model.s3vectors[`bucket:${bucketKey(i.v.vector_bucket_name, prefix)}`] = { workflow: wf(i) };
     else unknown.push(`s3vectors:${i.address}:vector_bucket_name`);
   }
   for (const i of byType('aws_s3vectors_index')) {
     if (typeof i.v.index_name !== 'string') { unknown.push(`s3vectors:${i.address}:index_name`); continue; }
     model.s3vectors[`index:${bucketKey(i.v.index_name, prefix)}`] = {
-      dimension: i.v.dimension, distance_metric: i.v.distance_metric, data_type: i.v.data_type,
+      dimension: i.v.dimension, distance_metric: i.v.distance_metric, data_type: i.v.data_type, workflow: wf(i),
     };
   }
   for (const i of byType('aws_dynamodb_table')) {
     if (typeof i.v.name !== 'string') { unknown.push(`dynamodb:${i.address}:name`); continue; }
     model.dynamodb[stripPrefix(normalizeString(i.v.name, prefix), prefix)] = {
       hash_key: i.v.hash_key, range_key: i.v.range_key || null, billing_mode: i.v.billing_mode || 'PROVISIONED',
+      workflow: wf(i),
     };
   }
   const versions = byType('aws_secretsmanager_secret_version')
@@ -582,7 +616,7 @@ function extractTf(doc, opts = {}) {
     if (typeof i.v.name !== 'string') { unknown.push(`secret:${i.address}:name`); continue; }
     const skey = kebab(stripPrefix(normalizeString(i.v.name, prefix), prefix));
     const hasVersion = typeof i.v.arn === 'string' ? generated.has(i.v.arn) : generatedByName.has(skey);
-    model.secret[skey] = { generated: hasVersion ? true : undefined };
+    model.secret[skey] = { generated: hasVersion ? true : undefined, workflow: wf(i) };
   }
   for (const i of byType('aws_bedrockagentcore_agent_runtime')) {
     const { v, u } = i;
@@ -595,6 +629,16 @@ function extractTf(doc, opts = {}) {
         ...Object.keys(v.environment_variables || {}),
         ...(envU && typeof envU === 'object' ? Object.keys(envU) : []),
       ]),
+      workflow: wf(i),
+    };
+  }
+  for (const i of byType('aws_bedrock_inference_profile')) {
+    if (typeof i.v.name !== 'string') { unknown.push(`bedrock_profile:${i.address}:name`); continue; }
+    const ms = first(i.v.model_source);
+    const msU = first(i.u.model_source);
+    model.bedrock_profile[stripPrefix(normalizeString(i.v.name, prefix), prefix)] = {
+      copy_from: msU.copy_from === true || i.u.model_source === true ? UNKNOWN : normalizeString(ms.copy_from, prefix),
+      workflow: wf(i),
     };
   }
   for (const i of byType('aws_bedrockagentcore_gateway_target')) {
@@ -641,7 +685,7 @@ function extractTf(doc, opts = {}) {
 // ---------------------------------------------------------------- compare
 
 function emptyModel() {
-  return { lambda: {}, iam: {}, ssm: {}, sfn: {}, s3: {}, s3vectors: {}, dynamodb: {}, secret: {}, api: {}, agentcore: {}, mcp_gateway: {} };
+  return { lambda: {}, iam: {}, ssm: {}, sfn: {}, s3: {}, s3vectors: {}, dynamodb: {}, secret: {}, api: {}, agentcore: {}, mcp_gateway: {}, bedrock_profile: {} };
 }
 
 function loadAllowlist(file) {

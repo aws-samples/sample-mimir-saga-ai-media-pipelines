@@ -18,6 +18,7 @@ import { resolveGraphicsTemplatePrefix } from './graphics-template-prefix';
 import { stateMachineDefinition } from './state-machine-definition';
 import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { addStateMachineFailureAlarm, createAlarmTopic } from './state-machine-alarms';
+import { createInferenceProfiles, jobTagEnvironment } from './cost-allocation';
 
 export interface InfrastructureStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -32,6 +33,13 @@ export class InfrastructureStack extends cdk.Stack {
 
     // Resource naming prefix derived from the product acronym (e.g. "msai")
     const resourcePrefix = props.acronym.toLowerCase();
+
+    // Tagged Bedrock application inference profiles, one per workflow and
+    // model (cost-allocation/workflows.json). The Lambdas that call Bedrock get
+    // them in BEDROCK_INFERENCE_PROFILES (applied below, after the Lambdas);
+    // with enableBedrockInferenceProfiles=false there are none and they call
+    // the model ids as before.
+    const inferenceProfiles = createInferenceProfiles(this, resourcePrefix, 'lambda', '');
 
     // Read configuration from CDK context (populated from parameters.json in bin/).
     // MimirApiKey, SagaApiKey and SagaApiUrl are deliberately not read here:
@@ -318,6 +326,8 @@ export class InfrastructureStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(60),
       memorySize: 256,
       environment: {
+        // Tags for the Transcribe jobs it starts (cost allocation).
+        ...jobTagEnvironment(this, 'shared'),
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
         MIMIR_API_BASE: mimirApiBase,
@@ -335,6 +345,8 @@ export class InfrastructureStack extends cdk.Stack {
         'transcribe:StartTranscriptionJob',
         'transcribe:GetTranscriptionJob',
         'transcribe:DeleteTranscriptionJob',
+        // StartTranscriptionJob with Tags (cost allocation) also authorizes this.
+        'transcribe:TagResource',
       ],
       resources: ['*'],
     }));
@@ -1214,6 +1226,9 @@ export class InfrastructureStack extends cdk.Stack {
         OUTPUT_BUCKET: outputBucket.bucketName,
         MEDIACONVERT_ROLE_ARN: mediaConvertRole.roleArn,
         MIMIR_API_BASE: mimirApiBase,
+        // Tags for the MediaConvert jobs it starts; each state machine passes
+        // its own workflow as costWorkflow.
+        ...jobTagEnvironment(this, 'shared'),
       },
     });
 
@@ -1224,7 +1239,8 @@ export class InfrastructureStack extends cdk.Stack {
     // Grant MediaConvert permissions
     verticalReframeHandler.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
-      actions: ['mediaconvert:CreateJob', 'mediaconvert:GetJob', 'mediaconvert:DescribeEndpoints'],
+      // TagResource: CreateJob with Tags (cost allocation) also authorizes it.
+      actions: ['mediaconvert:CreateJob', 'mediaconvert:GetJob', 'mediaconvert:DescribeEndpoints', 'mediaconvert:TagResource'],
       resources: ['*'],
     }));
     verticalReframeHandler.addToRolePolicy(new iam.PolicyStatement({
@@ -1428,6 +1444,7 @@ export class InfrastructureStack extends cdk.Stack {
       timeout: cdk.Duration.minutes(5),
       memorySize: 256,
       environment: {
+        ...jobTagEnvironment(this, 'reframe-custom'),
         OUTPUT_BUCKET: outputBucket.bucketName,
         MEDIACONVERT_ROLE_ARN: rcMediaConvertRoleArn,
         MEDIACONVERT_REGION: 'us-west-2',
@@ -1509,7 +1526,8 @@ export class InfrastructureStack extends cdk.Stack {
     outputBucket.grantReadWrite(reframeCustomMediaConvertHandler);
     reframeCustomMediaConvertHandler.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
-      actions: ['mediaconvert:CreateJob', 'mediaconvert:GetJob', 'mediaconvert:DescribeEndpoints'],
+      // TagResource: CreateJob with Tags (cost allocation) also authorizes it.
+      actions: ['mediaconvert:CreateJob', 'mediaconvert:GetJob', 'mediaconvert:DescribeEndpoints', 'mediaconvert:TagResource'],
       resources: ['*'],
     }));
     reframeCustomMediaConvertHandler.addToRolePolicy(new iam.PolicyStatement({
@@ -1645,6 +1663,18 @@ export class InfrastructureStack extends cdk.Stack {
       value: alarmTopic.topicArn,
       description: 'SNS topic the state machine failure alarms notify (subscribe to it to be told about failed runs)',
     });
+
+    // Bedrock application inference profiles for the Lambdas that call Bedrock.
+    const bedrockCallers: Array<[lambda.Function, string]> = [
+      [summarizerHandler, 'summarizer-handler-infra'],
+      [chapterizeHandler, 'chapterize-handler'],
+      [storyResearchHandler, 'story-research-handler'],
+      [classifyCategoryHandler, 'classify-category-handler'],
+      [reframeCustomSceneAnalysisHandler, 'reframe-custom-scene-analysis-handler'],
+    ];
+    for (const [fn, key] of bedrockCallers) {
+      for (const [k, v] of Object.entries(inferenceProfiles.envFor(`lambda:${key}`))) fn.addEnvironment(k, v);
+    }
 
     // Register Mimir custom actions and webhooks (idempotent)
     const registerIntegrationsHandler = new lambda.Function(this, 'RegisterMimirIntegrations', {

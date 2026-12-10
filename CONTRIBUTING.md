@@ -64,7 +64,7 @@ DRIFT: 1 CDK/Terraform difference(s) outside the allowlist:
   lambda:stability-analysis-handler:env_keys: cdk=DRIFT_PROOF_FLAG,FFMPEG_PATH,... terraform=FFMPEG_PATH,...
 ```
 
-It compares Lambda runtime, architecture, memory, timeout, environment variable names and layer count; IAM actions per role; SSM parameter names; state machine definitions; S3, S3 Vectors and DynamoDB resources; secrets; API Gateway methods; AgentCore runtimes and the MCP gateway target name. It does not compare environment variable values, IAM resources and conditions, which function or secret a state machine Task names (the mocked plan gives them all one ARN), API integrations and authorizers, alarms, log groups, EventBridge rules, Cognito or ECR. `terraform/README.md` describes a parity run against an applied deployment, which checks those ARNs too.
+It compares Lambda runtime, architecture, memory, timeout, environment variable names and layer count; IAM actions per role; SSM parameter names; state machine definitions; S3, S3 Vectors and DynamoDB resources; secrets; API Gateway methods; AgentCore runtimes and the MCP gateway target name; the workflow cost allocation tag on each of those resources, and the Bedrock application inference profiles (model and workflow tag). It does not compare environment variable values, IAM resources and conditions, which function or secret a state machine Task names (the mocked plan gives them all one ARN), API integrations and authorizers, alarms, log groups, EventBridge rules, Cognito or ECR. `terraform/README.md` describes a parity run against an applied deployment, which checks those ARNs too.
 
 
 ## Finding contributions to work on

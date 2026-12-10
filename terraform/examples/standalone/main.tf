@@ -10,8 +10,9 @@ locals {
 module "artifacts" {
   source = "../../modules/artifacts"
 
-  name_prefix   = var.name_prefix
-  tags          = local.tags
+  name_prefix = var.name_prefix
+  # The artifact build (bucket, ECR, CodeBuild) serves every workflow.
+  tags          = merge(local.tags, var.workflow_tag_key == "" ? {} : { (var.workflow_tag_key) = "shared" })
   force_destroy = var.force_destroy
 
   # Repository and ref the CodeBuild project checks out by default (each build
@@ -48,6 +49,12 @@ module "pipeline" {
   enable_embeddings_webhook   = var.enable_embeddings_webhook
   enable_saga_feeds           = var.enable_saga_feeds
   rough_cut_embed_concurrency = var.rough_cut_embed_concurrency
+
+  # Cost allocation (README "Cost allocation"): var.tags reach every resource
+  # and the MediaConvert/Transcribe jobs; the workflow tag and Bedrock
+  # inference profiles split the cost by workflow.
+  workflow_tag_key                  = var.workflow_tag_key
+  enable_bedrock_inference_profiles = var.enable_bedrock_inference_profiles
 
   # Secret inputs are `sensitive = true, ephemeral = true` (an ephemeral root variable can
   # only be passed to an ephemeral module variable) and feed only

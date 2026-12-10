@@ -27,6 +27,7 @@ const s3Client = new S3Client();
 
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 const BEDROCK_MODEL_ID = process.env.BEDROCK_MODEL_ID || 'us.amazon.nova-pro-v1:0';
+const { bedrockModelId, costWorkflow } = require('./cost-allocation');
 const BEDROCK_REGION = process.env.BEDROCK_REGION || 'us-east-1';
 const TRANSCRIPT_STAGING_BUCKET = process.env.TRANSCRIPT_STAGING_BUCKET;
 
@@ -200,7 +201,9 @@ Do not fabricate facts not present in the provided transcripts.`;
   ].filter(Boolean).join('\n\n');
 
   const response = await bedrockClient.send(new ConverseCommand({
-    modelId: BEDROCK_MODEL_ID,
+    // The story-research workflow's tagged application inference profile when
+    // configured (cost allocation), else BEDROCK_MODEL_ID.
+    modelId: bedrockModelId(BEDROCK_MODEL_ID),
     system: [{ text: systemPrompt }],
     messages: [{ role: 'user', content: [{ text: userMessage }] }],
     inferenceConfig: { maxTokens: 2000, temperature: 0.4 },

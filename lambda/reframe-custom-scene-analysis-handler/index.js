@@ -35,6 +35,7 @@ const bedrockClient = new BedrockRuntimeClient({ region: process.env.AWS_REGION 
 
 const STAGING_BUCKET = process.env.STAGING_BUCKET;
 const NOVA_MODEL_ID = process.env.NOVA_MODEL_ID || 'us.amazon.nova-pro-v1:0';
+const { bedrockModelId, costWorkflow } = require('./cost-allocation');
 const DEFAULT_VARIANCE_THRESHOLD = parseInt(process.env.XY_VARIANCE_THRESHOLD || '5000', 10);
 const FFMPEG_PATH = process.env.FFMPEG_PATH || '/usr/local/bin/ffmpeg';
 
@@ -149,7 +150,8 @@ exports.handler = async (event) => {
     // Send keyframe to Bedrock Nova for scene description
     const keyframeBuffer = fs.readFileSync(keyframePath);
     const novaResponse = await bedrockClient.send(new ConverseCommand({
-      modelId: NOVA_MODEL_ID,
+      // Tagged inference profile when configured (cost allocation), else NOVA_MODEL_ID.
+      modelId: bedrockModelId(NOVA_MODEL_ID, costWorkflow(event)),
       messages: [{
         role: 'user',
         content: [

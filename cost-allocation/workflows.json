@@ -1,0 +1,104 @@
+{
+  "description": "Which workflow owns each resource, for the workflow cost allocation tag (default key MimirSagaWorkflow). Read by the CDK app (lib/cost-allocation.ts) and the Terraform pipeline module (terraform/modules/pipeline/cost_allocation.tf), so both sides tag the same resources the same way. Keys are the resource keys scripts/tf-parity.js compares: the physical name without the deployment prefix (and, for buckets, without the account and region suffix). A resource not listed here is 'shared'. 'stacks' and 'agents' apply to every resource in that CDK stack or AgentCore agent construct; Terraform has no stacks, so its equivalents are listed by key below.",
+  "workflows": [
+    "rough-cut",
+    "reframe-graphics",
+    "vertical-reframe",
+    "reframe-custom",
+    "summarize",
+    "chapterize",
+    "story-research",
+    "embeddings",
+    "saga-feeds",
+    "mcp",
+    "shared"
+  ],
+  "default": "shared",
+  "stacks": {
+    "SagaFeedsStack": "saga-feeds",
+    "McpGatewayStack": "mcp"
+  },
+  "agents": {
+    "rough-cut-agent": "rough-cut",
+    "xml-processor-agent": "saga-feeds",
+    "mimir-mcp-server": "mcp"
+  },
+  "resources": {
+    "lambda": {
+      "summarizer-handler-infra": "summarize",
+      "mimir-update-handler-infra": "summarize",
+      "chapterize-handler": "chapterize",
+      "mimir-logging-handler": "chapterize",
+      "item-change-webhook": "saga-feeds",
+      "item-create-webhook": "saga-feeds",
+      "invoke-rough-cut-agent": "rough-cut",
+      "classify-clip-handler": "rough-cut",
+      "embedding-trigger-handler": "embeddings",
+      "embedding-store-handler": "embeddings",
+      "stability-analysis-handler": "embeddings",
+      "story-research-handler": "story-research",
+      "classify-category-handler": "reframe-graphics",
+      "graphics-overlay-handler": "reframe-graphics",
+      "reframe-custom-cmaf-handler": "reframe-custom",
+      "reframe-custom-ei-handler": "reframe-custom",
+      "reframe-custom-scene-analysis-handler": "reframe-custom",
+      "reframe-custom-mediaconvert-handler": "reframe-custom",
+      "reframe-custom-stitch-handler": "reframe-custom",
+      "reframe-custom-tile-handler": "reframe-custom",
+      "move-file-to-processed": "saga-feeds",
+      "parse-xml-feeddata": "saga-feeds",
+      "get-agentcore-parameters": "saga-feeds",
+      "invoke-xml-processor-agent": "saga-feeds",
+      "mimir-asset-handler": "saga-feeds",
+      "mimir-details-handler": "saga-feeds",
+      "update-mimir-title": "saga-feeds",
+      "saga-feed-handler": "saga-feeds"
+    },
+    "sfn": {
+      "summarize-content": "summarize",
+      "chapterize-content": "chapterize",
+      "rough-cut-timeline": "rough-cut",
+      "story-research": "story-research",
+      "saga-feeds-webhook": "saga-feeds",
+      "saga-feeds-ingestion-state-machine": "saga-feeds",
+      "embed-video-content": "embeddings",
+      "vertical-reframe": "vertical-reframe",
+      "reframe-with-graphics": "reframe-graphics",
+      "reframe-custom": "reframe-custom"
+    },
+    "s3": {
+      "saga-feeds-abc-source": "saga-feeds",
+      "saga-feeds-fox-source": "saga-feeds",
+      "saga-feeds-processed": "saga-feeds"
+    },
+    "s3vectors": {
+      "bucket:video-embeddings": "embeddings",
+      "index:video-embeddings-index": "embeddings"
+    },
+    "dynamodb": {
+      "saga-feed-items": "saga-feeds"
+    },
+    "secret": {
+      "saga-feeds-saga-api-key": "saga-feeds",
+      "saga-feeds-saga-api-url": "saga-feeds"
+    },
+    "agentcore": {
+      "rough-cut-agent": "rough-cut",
+      "xml-processor-agent": "saga-feeds",
+      "mimir-mcp-server": "mcp"
+    }
+  },
+  "bedrockProfiles": {
+    "description": "One application inference profile per workflow and model. 'model' is the model id the caller uses today (a system inference profile id such as us.amazon.nova-pro-v1:0, or a foundation model id); 'agent-model' means the rough-cut agent's configured model (CDK: AGENT_MODEL_ID, Terraform: var.agent_model_id). 'consumers' are the Lambdas (lambda:<key>) and AgentCore runtimes (agentcore:<key>) that receive the profile ARN in BEDROCK_INFERENCE_PROFILES.",
+    "profiles": {
+      "summarize-nova-pro": { "workflow": "summarize", "model": "us.amazon.nova-pro-v1:0", "consumers": ["lambda:summarizer-handler-infra"] },
+      "chapterize-nova-pro": { "workflow": "chapterize", "model": "us.amazon.nova-pro-v1:0", "consumers": ["lambda:chapterize-handler"] },
+      "story-research-nova-pro": { "workflow": "story-research", "model": "us.amazon.nova-pro-v1:0", "consumers": ["lambda:story-research-handler"] },
+      "reframe-graphics-nova-pro": { "workflow": "reframe-graphics", "model": "us.amazon.nova-pro-v1:0", "consumers": ["lambda:classify-category-handler"] },
+      "reframe-custom-nova-pro": { "workflow": "reframe-custom", "model": "us.amazon.nova-pro-v1:0", "consumers": ["lambda:classify-category-handler", "lambda:reframe-custom-scene-analysis-handler"] },
+      "rough-cut-agent-model": { "workflow": "rough-cut", "model": "agent-model", "consumers": ["agentcore:rough-cut-agent"] },
+      "rough-cut-nova-pro": { "workflow": "rough-cut", "model": "us.amazon.nova-pro-v1:0", "consumers": ["agentcore:rough-cut-agent"] },
+      "saga-feeds-nova-pro": { "workflow": "saga-feeds", "model": "amazon.nova-pro-v1:0", "consumers": ["agentcore:xml-processor-agent"] }
+    }
+  }
+}

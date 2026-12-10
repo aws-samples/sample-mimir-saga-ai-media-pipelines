@@ -175,9 +175,11 @@ resource "aws_bedrockagentcore_agent_runtime" "this" {
   environment_variables = merge(
     { AGENTCORE_MEMORY_ARN = aws_bedrockagentcore_memory.shared.arn },
     each.value.env,
+    # Tagged Bedrock inference profiles (cost_allocation.tf).
+    lookup(local.bedrock_profile_env, "agentcore:${each.key}", {}),
   )
 
-  tags = local.tags
+  tags = local.agentcore_tags[each.key]
 
   # The role's policies must exist before the runtime pulls its image.
   depends_on = [

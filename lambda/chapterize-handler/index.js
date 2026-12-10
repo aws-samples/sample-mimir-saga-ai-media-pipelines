@@ -8,6 +8,7 @@ const s3Client = new S3Client();
 
 const STAGING_BUCKET = process.env.VIDEO_STAGING_BUCKET;
 const MODEL_ID = process.env.CHAPTERIZE_MODEL_ID || 'us.amazon.nova-pro-v1:0';
+const { bedrockModelId, costWorkflow } = require('./cost-allocation');
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 
 let cachedMimirApiKey = null;
@@ -227,8 +228,10 @@ Return ONLY valid JSON in this exact format:
     content.push({ text: prompt });
 
     // Call Nova Pro via Converse API
+    // The workflow's tagged application inference profile when configured
+    // (cost allocation), else MODEL_ID; modelUsed still reports MODEL_ID.
     const converseInput = {
-      modelId: MODEL_ID,
+      modelId: bedrockModelId(MODEL_ID, costWorkflow(event)),
       messages: [{ role: 'user', content }],
       inferenceConfig: {
         maxTokens: 2048,
@@ -236,7 +239,7 @@ Return ONLY valid JSON in this exact format:
       }
     };
 
-    console.log(`Calling Bedrock Converse with model: ${MODEL_ID}`);
+    console.log(`Calling Bedrock Converse with model: ${MODEL_ID} via ${converseInput.modelId}`);
     const response = await bedrockClient.send(new ConverseCommand(converseInput));
     const responseText = response.output?.message?.content?.[0]?.text || '';
     console.log('Response text:', responseText.substring(0, 500));

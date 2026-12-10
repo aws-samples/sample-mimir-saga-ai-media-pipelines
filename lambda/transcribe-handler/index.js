@@ -1,5 +1,6 @@
 const { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const { TranscribeClient, StartTranscriptionJobCommand, GetTranscriptionJobCommand } = require('@aws-sdk/client-transcribe');
+const { costWorkflow, jobTags } = require('./cost-allocation');
 const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
 
 const s3Client = new S3Client();
@@ -281,6 +282,9 @@ async function handleStartTranscribe(event) {
   }
 
   const jobName = `transcript-${itemId}-${Date.now()}`;
+  // Cost allocation tags: the deployment tags plus the calling workflow
+  // (costWorkflow in the event). Transcribe takes them as [{Key, Value}].
+  const tags = Object.entries(jobTags(costWorkflow(event))).map(([Key, Value]) => ({ Key, Value }));
 
   await transcribeClient.send(
     new StartTranscriptionJobCommand({
@@ -292,6 +296,7 @@ async function handleStartTranscribe(event) {
       },
       OutputBucketName: bucket,
       OutputKey: `transcripts/${itemId}/raw-output.json`,
+      ...(tags.length ? { Tags: tags } : {}),
     })
   );
 

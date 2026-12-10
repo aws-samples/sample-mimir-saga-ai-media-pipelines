@@ -95,6 +95,7 @@
               "FunctionName": "${VerticalReframeHandlerArn}",
               "Payload": {
                 "action": "start",
+                "costWorkflow": "vertical-reframe",
                 "itemDetails.$": "$",
                 "aspectRatio.$": "$$.Execution.Input.aspectRatio"
               }

@@ -40,7 +40,7 @@ resource "aws_lambda_function" "this" {
     }
   }
 
-  tags = local.tags
+  tags = local.lambda_tags[each.key]
 
   depends_on = [aws_iam_role_policy_attachment.lambda, aws_iam_role_policy_attachment.lambda_insights, aws_iam_role_policy.lambda]
 }
@@ -84,7 +84,7 @@ locals {
   }
 
   lambda_environment = {
-    for k, d in local.lambda_definitions : k => merge(d.environment, lookup(local.lambda_extra_environment, k, {}))
+    for k, d in local.lambda_definitions : k => merge(d.environment, lookup(local.lambda_extra_environment, k, {}), local.cost_allocation_lambda_env[k])
   }
 }
 

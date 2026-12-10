@@ -14,6 +14,31 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Upgrade steps
+
+- Cost allocation tags: to see this sample's cost in Cost Explorer, set
+  `CostAllocationTags` (Terraform `tags`) and activate your keys and
+  `MimirSagaWorkflow` under Billing > Cost allocation tags in the payer
+  account. The deploy now creates eight Bedrock application inference
+  profiles and routes the pipeline's model calls through them; in a Region
+  or account without application inference profiles, set
+  `EnableBedrockInferenceProfiles=false` (Terraform
+  `enable_bedrock_inference_profiles = false`) before you deploy.
+
+### Added
+
+- Cost allocation: `CostAllocationTags` (CDK context `costAllocationTags`,
+  Terraform `tags`) puts your own tags on every taggable resource and on
+  the MediaConvert and Transcribe jobs; a workflow tag
+  (`MimirSagaWorkflow`, set with `WorkflowTagKey`) names the workflow that
+  owns each resource, from `cost-allocation/workflows.json`; and each
+  workflow calls its Bedrock models through its own tagged application
+  inference profile, so Cost Explorer can show the sample's total and its
+  cost per workflow, Bedrock included. Nova Multimodal Embeddings calls are
+  not covered (see README "Cost allocation"). The CDK/Terraform drift
+  check compares the workflow tag and the profiles
+  ([#93](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/93)).
+
 ## [1.2.1] - 2026-12-10
 
 A patch release that makes failed runs fail loudly. Summarize, Chapterize,

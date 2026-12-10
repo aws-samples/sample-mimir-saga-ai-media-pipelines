@@ -8,7 +8,7 @@ resource "aws_s3_bucket" "this" {
 
   bucket        = local.bucket_physical_names[each.key]
   force_destroy = each.value.auto_delete_objects || var.force_destroy
-  tags          = local.tags
+  tags          = local.bucket_tags[each.key]
 }
 
 # Optional S3 server access logging (var.log_bucket_id), one prefix per bucket.
@@ -86,13 +86,13 @@ resource "aws_dynamodb_table" "this" {
     enabled = true
   }
 
-  tags = local.tags
+  tags = local.table_tags[each.key]
 }
 
 resource "aws_s3vectors_vector_bucket" "this" {
   vector_bucket_name = local.vector_bucket_name
   force_destroy      = var.force_destroy
-  tags               = local.tags
+  tags               = local.s3vectors_tags.bucket
 }
 
 # The CDK index sets no metadata configuration, so none is set here either
@@ -107,7 +107,7 @@ resource "aws_s3vectors_index" "this" {
   data_type          = each.value.data_type
   dimension          = each.value.dimension
   distance_metric    = each.value.distance_metric
-  tags               = local.tags
+  tags               = local.s3vectors_tags.index
 }
 
 # ---- Generated from the CDK synth of db5153b (see MAPPING.md) ----

@@ -240,6 +240,7 @@
             "Resource": "${TranscribeHandlerArn}",
             "Parameters": {
               "action": "start-transcribe",
+              "costWorkflow": "summarize",
               "itemId.$": "$.id",
               "s3Uri.$": "$.transcribeVideo.value"
             },

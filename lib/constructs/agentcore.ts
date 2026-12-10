@@ -65,9 +65,12 @@ export class AgentCore extends Construct {
   public readonly runtimeArn: string;
   public readonly ecrRepository: ecr.Repository;
   public readonly memoryId: string;
+  /** The agent's name (agents/<dir>), e.g. rough-cut-agent. lib/cost-allocation.ts reads it. */
+  public readonly agentName: string;
   
   constructor(scope: Construct, id: string, props: AgentCoreProps) {
     super(scope, id);
+    this.agentName = props.agentName;
     
     // Validate source code path exists
     const fs = require('fs');

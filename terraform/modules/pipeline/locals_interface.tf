@@ -2,7 +2,7 @@
 # Every map is keyed by the resource key described in MAPPING.md.
 
 locals {
-  tags       = var.tags
+  tags       = merge(var.tags, local.workflow_tags["shared"])
   account_id = data.aws_caller_identity.current.account_id
   region     = data.aws_region.current.region
   partition  = data.aws_partition.current.partition

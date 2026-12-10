@@ -93,5 +93,20 @@
     "ParameterKey": "AlarmTopicArn",
     "ParameterValue": "",
     "Description": "Optional. Existing SNS topic for the state machine failure alarms (one CloudWatch alarm per state machine, in ALARM when a run fails or times out within 5 minutes, OK again after a quiet period). Blank creates the topic <prefix>-state-machine-alarms with no subscriptions: subscribe to it (email, chat, paging) to be told. An existing topic's policy must let cloudwatch.amazonaws.com publish to it."
+  },
+  {
+    "ParameterKey": "CostAllocationTags",
+    "ParameterValue": "",
+    "Description": "Optional. Your own cost allocation tags for everything this sample creates and the MediaConvert and Transcribe jobs it starts, as 'Key=Value,Key2=Value2' or a JSON object, e.g. 'CostCenter=1234,Application=mimir-saga'. At most 48 tags; keys 1-128 and values up to 256 letters, digits, spaces or _ . : / = + - @; no aws: prefix. Activate the keys in Billing (Cost allocation tags) in the payer account to see them in Cost Explorer. See README 'Cost allocation'."
+  },
+  {
+    "ParameterKey": "WorkflowTagKey",
+    "ParameterValue": "MimirSagaWorkflow",
+    "Description": "Key of the workflow cost allocation tag. Each resource, inference profile and job gets the workflow that owns it as the value (rough-cut, summarize, reframe-graphics, ... or shared), so Cost Explorer can split the cost by workflow. 'none' turns the tag off."
+  },
+  {
+    "ParameterKey": "EnableBedrockInferenceProfiles",
+    "ParameterValue": "true",
+    "Description": "When 'true', the deploy creates one tagged Bedrock application inference profile per workflow and model and the pipeline calls the models through them, so Bedrock spend carries the tags. Set to 'false' in a Region or account without application inference profiles: the pipeline then calls the model ids directly, as before."
   }
 ]

@@ -307,6 +307,7 @@
               "FunctionName": "${TranscribeHandlerArn}",
               "Payload": {
                 "action": "start-transcribe",
+                "costWorkflow": "rough-cut",
                 "itemId": "{% $mimirItemId %}",
                 "s3Uri": "{% $s3Uri %}"
               }
