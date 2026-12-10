@@ -48,7 +48,6 @@ Metadata:
           - EnableEmbeddingsWebhook
           - EmbeddingsFilterField
           - EmbeddingsFilterValues
-          - EmbeddingsFilterFieldKey
           - RoughCutEmbedConcurrency
       - Label:
           default: "AI Voice-over"
@@ -104,8 +103,6 @@ Metadata:
         default: "Embeddings Filter Field (optional)"
       EmbeddingsFilterValues:
         default: "Embeddings Filter Values (optional)"
-      EmbeddingsFilterFieldKey:
-        default: "Embeddings Filter formData Key (usually blank)"
       RoughCutEmbedConcurrency:
         default: "Rough Cut Embed Concurrency (1-30)"
       PollyEngine:
@@ -336,14 +333,6 @@ Parameters:
       STATION1 or STATION1,STATION2. Exact, case-sensitive match on the stored
       field value. One Mimir webhook is registered per value. Seeds SSM on the
       first build only.
-
-  EmbeddingsFilterFieldKey:
-    Type: String
-    Default: ''
-    Description: >
-      Optional, usually blank. Explicit metadata.formData key (e.g. the field
-      UUID) for the pipeline's defensive filter check. Used only when
-      EmbeddingsFilterField is set. Seeds SSM on the first build only.
 
   RoughCutEmbedConcurrency:
     Type: Number
@@ -626,8 +615,6 @@ Resources:
             Value: !Ref EmbeddingsFilterField
           - Name: MSAI_EMBEDDINGS_FILTER_VALUES
             Value: !Ref EmbeddingsFilterValues
-          - Name: MSAI_EMBEDDINGS_FILTER_FIELD_KEY
-            Value: !Ref EmbeddingsFilterFieldKey
           - Name: MSAI_ROUGH_CUT_EMBED_CONCURRENCY
             Value: !Ref RoughCutEmbedConcurrency
           - Name: MSAI_POLLY_ENGINE
@@ -738,7 +725,6 @@ Resources:
                         EnableEmbeddingsWebhook: process.env.MSAI_ENABLE_EMBEDDINGS_WEBHOOK || 'true',
                         EmbeddingsFilterField: process.env.MSAI_EMBEDDINGS_FILTER_FIELD || '',
                         EmbeddingsFilterValues: process.env.MSAI_EMBEDDINGS_FILTER_VALUES || '',
-                        EmbeddingsFilterFieldKey: process.env.MSAI_EMBEDDINGS_FILTER_FIELD_KEY || '',
                         RoughCutEmbedConcurrency: process.env.MSAI_ROUGH_CUT_EMBED_CONCURRENCY || '10',
                         PollyEngine: process.env.MSAI_POLLY_ENGINE || 'generative',
                         PollyVoiceId: process.env.MSAI_POLLY_VOICE_ID || 'Stephen'

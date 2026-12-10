@@ -95,11 +95,6 @@
     "Description": "Optional. Comma-separated values of EmbeddingsFilterField to embed, e.g. 'STATION1' or 'STATION1,STATION2'. Exact, case-sensitive match on the stored field value (not the display label; for a dropdown whose stored value equals its label, such as a 'Station' field, they are the same). One Mimir webhook is registered per value."
   },
   {
-    "ParameterKey": "EmbeddingsFilterFieldKey",
-    "ParameterValue": "",
-    "Description": "Optional, usually blank. Explicit metadata.formData key (e.g. the field UUID) for the pipeline's defensive filter check. Blank = the pipeline tries formData[field], formData['default_' + field], then the field UUID looked up in the Mimir metadata forms, and lets the item through if the field cannot be resolved."
-  },
-  {
     "ParameterKey": "PollyEngine",
     "ParameterValue": "generative",
     "Description": "Amazon Polly engine for AI voice-over narration: 'generative' (default, most natural, $30 per 1M characters), 'neural' ($16), 'long-form' ($100, us-east-1 only) or 'standard'. If the voice has no variant on this engine, narration falls back to neural Matthew."

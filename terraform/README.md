@@ -349,7 +349,7 @@ same state machine on the CDK deployment:
 | Reframe + Graphics (3 ratios, public `graphics-overlay-*` templates) | SUCCEEDED, 313 s | SUCCEEDED, 296 s |
 | Story Research | SUCCEEDED, 19 s | SUCCEEDED, 19 s |
 | Embed video content | SUCCEEDED, 75 s | SUCCEEDED, 48 s |
-| Rough cut: VO, VOSOT, AI VO, Package (`scripts/rough-cut-smoke.js check`) | 4/4 pass (second round; see the cold-index gap below) | 4/4 pass |
+| Rough cut: VO, VOSOT, AI VO, Package (`scripts/rough-cut-smoke.js check`) | 4/4 pass (second round: a story's first cut on a cold index could fail, fixed in v1.1.4, [#82](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/82)) | 4/4 pass |
 | MCP gateway `tools/list` (Cognito client credentials) | HTTP 200, 15 tools, same names after the target prefix | 15 tools |
 
 The smoke ran before the gateway target took the CDK name
@@ -390,12 +390,6 @@ Mimir registration (off for a side-by-side copy).
   CloudWatch Logs (Transaction Search). `enable_agent_trace_delivery` defaults
   to `manage_account_settings`; set it to `false` when another owner keeps the
   destination at `XRay`. The CDK custom resource ignores the same error.
-- **Rough cut on a cold vector index (app issue, CDK too).**
-  `GatherStoryContext` decides whether the story has embeddings before
-  `EnsureEmbeddings` embeds its clips, so the agent skips the vector search for
-  clips embedded during that run. A story's first rough cut on a fresh index
-  can fail with `RoughCutNoVideo` or come out short; the next run is fine. Not
-  a Terraform difference, and not fixed here.
 - **Reframe custom is not smoked** on a Terraform deployment yet.
 - **Mimir registration was off** for the side-by-side copy
   (`register_mimir_integrations = false`), so the registration path has

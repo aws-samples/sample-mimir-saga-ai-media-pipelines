@@ -71,6 +71,11 @@ function contextKeys() {
 
 const toParamKey = (ctx) => CDK_JSON_SETTINGS[ctx] || ctx.charAt(0).toUpperCase() + ctx.slice(1);
 
+// CDK (and Terraform) settings deliberately left off the pipeline stack.
+// embeddingsFilterFieldKey: leave blank; set it in the SSM config (or with
+// MSAI_PARAM_OVERRIDES) only when the pipeline logs ask for it.
+const NOT_ON_STACK = ['embeddingsFilterFieldKey'];
+
 // The buildspec's node -e script whose body contains `marker`.
 function buildspecScript(marker) {
   const at = template.indexOf(marker);
@@ -124,8 +129,13 @@ const RESOLVED = { MSAI_MIMIR_API_KEY: 'resolved-mimir-key-value', MSAI_SAGA_API
 
 describe('deploy-pipeline.yaml parameters', () => {
   it('has a parameter for every setting the CDK app reads', () => {
-    const missing = contextKeys().map(toParamKey).filter((k) => !params[k]);
+    const missing = contextKeys().filter((k) => !NOT_ON_STACK.includes(k)).map(toParamKey).filter((k) => !params[k]);
     assert.deepEqual(missing, []);
+  });
+
+  it('leaves EmbeddingsFilterFieldKey off the stack and out of the build', () => {
+    assert.ok(!params.EmbeddingsFilterFieldKey);
+    assert.doesNotMatch(template, /EmbeddingsFilterFieldKey|EMBEDDINGS_FILTER_FIELD_KEY/);
   });
 
   it('has a parameter for every parameters.example.json key', () => {
