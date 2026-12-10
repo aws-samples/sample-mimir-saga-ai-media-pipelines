@@ -203,7 +203,7 @@ Deploy the updated infrastructure from the repository root:
 ### Reframe Custom Action
 - **Endpoint**: `POST /actions/reframe-custom`
 - **Description**: Per-scene 9:16 reframe: detects scenes with Amazon Rekognition, chooses a CROP or TILE layout per scene, and adds the graphics overlay. Falls back to the Reframe + Graphics workflow when the CMAF conversion or the Elemental Inference step fails; a failed scene encode fails the run with `ReframeCustom.SceneEncodeFailed`
-- **Handler**: `lambda/mimir-handler/index.js` → `ReframeCustom` State Machine (`<prefix>-reframe-custom`, ARN also in SSM `/fonn-custom-actions/reframe-custom/state-machine-arn`), one execution per item
+- **Handler**: `lambda/mimir-handler/index.js` → `ReframeCustom` State Machine (`<prefix>-reframe-custom`, ARN also in SSM `/<PascalCase>/reframe-custom/state-machine-arn`), one execution per item
 - **Supported Items**: Video items only
 - **Mimir action**: **Reframe Custom** (registered automatically)
 

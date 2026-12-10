@@ -19,6 +19,7 @@ import { stateMachineDefinition } from './state-machine-definition';
 import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { addStateMachineFailureAlarm, createAlarmTopic } from './state-machine-alarms';
 import { createInferenceProfiles, jobTagEnvironment } from './cost-allocation';
+import { ssmRoot } from './naming';
 
 export interface InfrastructureStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -656,7 +657,7 @@ export class InfrastructureStack extends cdk.Stack {
 
       // Store table name in SSM Parameter Store
       new ssm.StringParameter(this, 'SagaFeedItemsTableNameParameter', {
-        parameterName: '/saga-feeds/dynamodb/table-name',
+        parameterName: `${ssmRoot(this)}/saga-feeds/dynamodb/table-name`,
         stringValue: sagaFeedItemsTable.tableName,
         description: 'DynamoDB table name for Saga feed items'
       });
@@ -703,7 +704,7 @@ export class InfrastructureStack extends cdk.Stack {
       memorySize: 256,
       environment: {
         // Written by MSAI-AgentCoreStack.
-        ROUGH_CUT_RUNTIME_ARN_PARAMETER: '/fonn-custom-actions/agentcore/rough-cut-agent/runtime-arn',
+        ROUGH_CUT_RUNTIME_ARN_PARAMETER: `${ssmRoot(this)}/agentcore/rough-cut-agent/runtime-arn`,
       },
     });
 
@@ -716,7 +717,7 @@ export class InfrastructureStack extends cdk.Stack {
     invokeRoughCutAgent.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
       actions: ['ssm:GetParameter'],
-      resources: [`arn:aws:ssm:${this.region}:${this.account}:parameter/fonn-custom-actions/agentcore/*`],
+      resources: [`arn:aws:ssm:${this.region}:${this.account}:parameter${ssmRoot(this)}/agentcore/*`],
     }));
     invokeRoughCutAgent.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
@@ -1634,7 +1635,7 @@ export class InfrastructureStack extends cdk.Stack {
 
     // SSM parameter for state machine ARN
     new ssm.StringParameter(this, 'ReframeCustomStateMachineArnParam', {
-      parameterName: '/fonn-custom-actions/reframe-custom/state-machine-arn',
+      parameterName: `${ssmRoot(this)}/reframe-custom/state-machine-arn`,
       stringValue: reframeCustomStateMachine.stateMachineArn,
       description: 'ARN of the ReframeCustom Step Functions state machine',
     });
@@ -1774,56 +1775,56 @@ export class InfrastructureStack extends cdk.Stack {
 
     // Export Mimir API key secret ARN to Parameter Store for cross-stack reference
     new ssm.StringParameter(this, 'MimirApiKeyArnParameter', {
-      parameterName: '/infrastructure/mimir-api-key-arn',
+      parameterName: `${ssmRoot(this)}/infrastructure/mimir-api-key-arn`,
       stringValue: mimirApiKeySecret.secretArn,
       description: 'ARN of the Mimir API key secret (for cross-stack reference)',
     });
 
     // Export Saga API key secret ARN to Parameter Store for cross-stack reference
     new ssm.StringParameter(this, 'SagaApiKeyArnParameter', {
-      parameterName: '/infrastructure/saga-api-key-arn',
+      parameterName: `${ssmRoot(this)}/infrastructure/saga-api-key-arn`,
       stringValue: sagaApiKeySecret.secretArn,
       description: 'ARN of the Saga API key secret (for cross-stack reference)',
     });
 
     // Export Saga API URL secret ARN to Parameter Store for cross-stack reference
     new ssm.StringParameter(this, 'SagaApiUrlArnParameter', {
-      parameterName: '/infrastructure/saga-api-url-arn',
+      parameterName: `${ssmRoot(this)}/infrastructure/saga-api-url-arn`,
       stringValue: sagaApiUrlSecret.secretArn,
       description: 'ARN of the Saga API URL secret (for cross-stack reference)',
     });
 
     // Export Vector Bucket name to Parameter Store for cross-stack reference
     new ssm.StringParameter(this, 'VectorBucketNameParameter', {
-      parameterName: '/infrastructure/vector-bucket-name',
+      parameterName: `${ssmRoot(this)}/infrastructure/vector-bucket-name`,
       stringValue: vectorBucket.vectorBucketName!,
       description: 'S3 Vector Bucket name (for cross-stack reference)',
     });
 
     // Export Video Staging Bucket name to Parameter Store for cross-stack reference
     new ssm.StringParameter(this, 'VideoStagingBucketNameParameter', {
-      parameterName: '/infrastructure/video-staging-bucket-name',
+      parameterName: `${ssmRoot(this)}/infrastructure/video-staging-bucket-name`,
       stringValue: videoStagingBucket.bucketName,
       description: 'Video staging bucket name (for cross-stack reference)',
     });
 
     // Export durable media-analysis bucket name (stability maps, etc.)
     new ssm.StringParameter(this, 'MediaAnalysisBucketNameParameter', {
-      parameterName: '/infrastructure/media-analysis-bucket-name',
+      parameterName: `${ssmRoot(this)}/infrastructure/media-analysis-bucket-name`,
       stringValue: mediaAnalysisBucket.bucketName,
       description: 'Durable media-analysis bucket name (camera-stability maps, etc.)',
     });
 
     // Store webhook API base URL in Parameter Store for scripts
     new ssm.StringParameter(this, 'WebhookApiBaseUrlParameter', {
-      parameterName: '/infrastructure/webhook-api-base-url',
+      parameterName: `${ssmRoot(this)}/infrastructure/webhook-api-base-url`,
       stringValue: webhookApi.url,
       description: 'Base URL of the Mimir Webhooks API Gateway',
     });
 
     // ARN (not value) of the webhook token, for scripts/create-mimir-webhook.sh
     new ssm.StringParameter(this, 'WebhookTokenSecretArnParameter', {
-      parameterName: '/infrastructure/webhook-token-secret-arn',
+      parameterName: `${ssmRoot(this)}/infrastructure/webhook-token-secret-arn`,
       stringValue: webhookTokenSecret.secretArn,
       description: 'ARN of the secret Mimir sends in the x-mimir-webhook-token header',
     });

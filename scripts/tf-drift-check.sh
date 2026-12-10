@@ -106,8 +106,9 @@ fs.writeFileSync(process.argv[2], JSON.stringify(a));
  ' "$root/terraform/tests/parity-allowlist.json" "$allowlist"
 fi
 
-# Prefixes are the ones standalone.tftest.hcl sets (name_prefix, ssm_prefix).
+# TF prefixes are the ones standalone.tftest.hcl sets (name_prefix, ssm_prefix);
+# the CDK SSM root is /<PascalCase of the default productName>.
 echo "== tf-parity"
 node "$root/scripts/tf-parity.js" --cdk-out "$cdk_out" --tf-json "$work/plan.json" \
-  --tf-prefix msaitest --tf-ssm-prefix /msaitest \
+  --tf-prefix msaitest --tf-ssm-prefix /msaitest --cdk-ssm-prefix /MimirSagaAI \
   --allowlist "$allowlist" --mocked-plan --fail-on-unknown

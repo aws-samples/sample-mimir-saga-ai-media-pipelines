@@ -1013,7 +1013,9 @@ Outputs:
     Description: >
       SSM SecureString parameter holding parameters.json. To update config,
       fetch it with --with-decryption, edit, put it back, then start a new build.
-    Value: /MimirSagaAI/DeploymentConfig/parameters
+    # shortcut: removes spaces only; the buildspec also capitalizes each word
+    # and drops non-alphanumerics. Matches for names like "Mimir Saga Reframer".
+    Value: !Join ['', ['/', !Join ['', !Split [' ', !Ref ProductName]], '/DeploymentConfig/parameters']]
 
   MimirApiKeySecretArn:
     Condition: HasMimirApiKey

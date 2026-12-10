@@ -172,7 +172,7 @@ function resourceKey(res: cdk.CfnResource, prefix: string): [string, string] | u
     }
     case 'AWS::BedrockAgentCore::Runtime': {
       const n = str(props.AgentRuntimeName);
-      return n ? ['agentcore', kebab(n)] : undefined;
+      return n ? ['agentcore', stripPrefix(kebab(n), prefix)] : undefined;
     }
     case 'AWS::CloudWatch::Alarm': {
       // State machine failure alarms: <prefix>-<state machine key>-executions-failed.

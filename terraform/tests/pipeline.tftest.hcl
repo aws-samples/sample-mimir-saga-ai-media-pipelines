@@ -124,6 +124,47 @@ run "lambdas_use_the_manifest" {
   }
 }
 
+# Same rule as test/shared-account-names.test.js for CDK: every SSM parameter
+# the module creates or reads is under var.ssm_prefix, so two deployments
+# with different prefixes can share an account.
+run "every_ssm_parameter_is_under_ssm_prefix" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    ssm_prefix                  = "/MimirSagaReframer"
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      [for p in aws_ssm_parameter.this : startswith(p.name, "/MimirSagaReframer/")],
+      [for p in aws_ssm_parameter.agentcore : startswith(p.name, "/MimirSagaReframer/")],
+      [for p in aws_ssm_parameter.mcp_gateway : startswith(p.name, "/MimirSagaReframer/")],
+    ]))
+    error_message = "Every SSM parameter name must start with var.ssm_prefix."
+  }
+
+  assert {
+    condition     = length(aws_ssm_parameter.this) + length(aws_ssm_parameter.agentcore) + length(aws_ssm_parameter.mcp_gateway) >= 30
+    error_message = "Expected at least 30 SSM parameters."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for f in ["get-agentcore-parameters", "invoke-xml-processor-agent", "invoke-rough-cut-agent"] : [
+        for k, v in local.lambda_extra_environment[f] : v == aws_ssm_parameter.agentcore[trimprefix(v, "/MimirSagaReframer/")].name
+      ]
+    ]))
+    error_message = "The SSM readers' *_PARAMETER env vars must name parameters the module creates under var.ssm_prefix."
+  }
+}
+
 run "secrets_hold_no_plaintext" {
   command = plan
 

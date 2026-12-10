@@ -3,8 +3,8 @@ const { SSMClient, GetParameterCommand } = require('@aws-sdk/client-ssm');
 const ssmClient = new SSMClient();
 
 // Parameter names are set by the stack; the defaults are the CDK names.
-const RUNTIME_ARN_PARAMETER = process.env.XML_PROCESSOR_RUNTIME_ARN_PARAMETER || '/agentcore/xml_processor_agent/runtime-arn';
-const MEMORY_ID_PARAMETER = process.env.SHARED_MEMORY_ID_PARAMETER || '/agentcore/shared/memory-id';
+const RUNTIME_ARN_PARAMETER = process.env.XML_PROCESSOR_RUNTIME_ARN_PARAMETER || '/MimirSagaAI/agentcore/xml_processor_agent/runtime-arn';
+const MEMORY_ID_PARAMETER = process.env.SHARED_MEMORY_ID_PARAMETER || '/MimirSagaAI/agentcore/shared/memory-id';
 
 exports.handler = async (event) => {
     console.log('Getting AgentCore parameters:', JSON.stringify(event, null, 2));

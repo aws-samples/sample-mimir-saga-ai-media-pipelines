@@ -286,7 +286,7 @@ resource "aws_cloudwatch_log_delivery" "agent_traces" {
 }
 
 # -----------------------------------------------------------------------------
-# SSM parameters (CDK: /agentcore/... and /fonn-custom-actions/agentcore/...,
+# SSM parameters (CDK: /<PascalCase>/agentcore/..., the same paths
 # here under var.ssm_prefix). Runtime code reads runtime-arn and memory-id.
 # get-agentcore-parameters, invoke-xml-processor-agent and
 # invoke-rough-cut-agent read these paths from env vars that lambda.tf sets
@@ -313,8 +313,8 @@ locals {
   ]...)
 
   agentcore_ssm_fonn = {
-    "fonn-custom-actions/agentcore/rough-cut-agent/runtime-arn"  = { value = aws_bedrockagentcore_agent_runtime.this["rough-cut-agent"].agent_runtime_arn, description = "Rough Cut Agent Runtime ARN" }
-    "fonn-custom-actions/agentcore/mimir-mcp-server/runtime-arn" = { value = aws_bedrockagentcore_agent_runtime.this["mimir-mcp-server"].agent_runtime_arn, description = "Mimir MCP Server Runtime ARN" }
+    "agentcore/rough-cut-agent/runtime-arn"  = { value = aws_bedrockagentcore_agent_runtime.this["rough-cut-agent"].agent_runtime_arn, description = "Rough Cut Agent Runtime ARN" }
+    "agentcore/mimir-mcp-server/runtime-arn" = { value = aws_bedrockagentcore_agent_runtime.this["mimir-mcp-server"].agent_runtime_arn, description = "Mimir MCP Server Runtime ARN" }
   }
 
   agentcore_ssm = merge(local.agentcore_ssm_shared, local.agentcore_ssm_per_agent, local.agentcore_ssm_fonn)

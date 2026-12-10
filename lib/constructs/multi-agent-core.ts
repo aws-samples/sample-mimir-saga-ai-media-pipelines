@@ -3,6 +3,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
 import { AgentCore, AgentCoreProps } from './agentcore';
+import { agentCoreName, ssmRoot } from '../naming';
 
 export interface AgentConfig {
   readonly name: string;
@@ -30,6 +31,8 @@ export interface AgentConfig {
 export interface MultiAgentCoreProps {
   readonly agents: AgentConfig[];
   readonly projectName?: string;
+  /** Lowercase product prefix for physical names (agentCoreNamePrefix), e.g. msai. */
+  readonly namePrefix: string;
   readonly sharedMemoryExecutionRoleArn?: string;
   /**
    * Grant the shared role access to the saga-feeds-* buckets. Defaults to true.
@@ -109,7 +112,7 @@ export class MultiAgentCore extends Construct {
     const sharedMemory = new cdk.CfnResource(this, 'SharedMemory', {
       type: 'AWS::BedrockAgentCore::Memory',
       properties: {
-        Name: `${projectName.replace(/-/g, '_')}_shared_memory`,
+        Name: agentCoreName(props.namePrefix, 'shared_memory'),
         Description: `Shared memory for all ${projectName} agents`,
         EventExpiryDuration: 365,
         MemoryExecutionRoleArn: this.sharedMemoryExecutionRole.roleArn
@@ -120,13 +123,13 @@ export class MultiAgentCore extends Construct {
 
     // Store shared memory parameters
     new ssm.StringParameter(this, 'SharedMemoryIdParameter', {
-      parameterName: `/agentcore/shared/memory-id`,
+      parameterName: `${ssmRoot(this)}/agentcore/shared/memory-id`,
       stringValue: cdk.Fn.select(1, cdk.Fn.split('/', this.sharedMemoryId)),
       description: `Shared AgentCore Memory ID for ${projectName}`
     });
 
     new ssm.StringParameter(this, 'SharedMemoryExecutionRoleParameter', {
-      parameterName: `/agentcore/shared/memory-execution-role-arn`,
+      parameterName: `${ssmRoot(this)}/agentcore/shared/memory-execution-role-arn`,
       stringValue: this.sharedMemoryExecutionRole.roleArn,
       description: `Shared AgentCore Memory Execution Role ARN for ${projectName}`
     });
@@ -136,6 +139,7 @@ export class MultiAgentCore extends Construct {
       if (agentConfig.enabled === false) return;
       const agentCore = new AgentCore(this, `Agent${index}`, {
         agentName: agentConfig.name,
+        namePrefix: props.namePrefix,
         sourceCodePath: agentConfig.sourceCodePath,
         enableLongTermMemory: agentConfig.enableLongTermMemory ?? true,
         eventExpiryDuration: agentConfig.eventExpiryDuration,

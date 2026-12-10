@@ -9,6 +9,7 @@ import { InfrastructureStack } from '../lib/infrastructure-stack';
 import { SagaFeedsStack } from '../lib/saga-feeds-stack';
 import { McpGatewayStack } from '../lib/mcp-gateway-stack';
 import { applyCostAllocationTags } from '../lib/cost-allocation';
+import { createNamingConventions, DEFAULT_PRODUCT_NAME } from '../lib/naming';
 import * as path from 'path';
 import * as fs from 'fs';
 
@@ -58,22 +59,7 @@ for (const [key, value] of Object.entries(parametersContext)) {
 }
 
 // Product naming conventions (derived from productName in cdk.json context)
-const productName = app.node.tryGetContext('productName') || 'Mimir Saga AI';
-
-const createNamingConventions = (name: string) => {
-  const cleaned = name.trim().replace(/\s+/g, ' ');
-  return {
-    displayName: cleaned,
-    pascalCase: cleaned.replace(/\s+/g, '').replace(/[^a-zA-Z0-9]/g, ''),
-    kebabCase: cleaned.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, ''),
-    // Acronym: keep all letters of already-uppercase words (e.g. "AI"), otherwise
-    // take the first letter. "Mimir Saga AI" -> "MSAI", "Media Resource Manager" -> "MRM".
-    acronym: cleaned
-      .split(' ')
-      .map(word => (word === word.toUpperCase() ? word : word.charAt(0).toUpperCase()))
-      .join(''),
-  };
-};
+const productName = app.node.tryGetContext('productName') || DEFAULT_PRODUCT_NAME;
 
 const naming = createNamingConventions(productName);
 

@@ -132,6 +132,9 @@ jobs:
       # test/account-settings.test.js reads this third synth: no account-wide
       # settings (Bedrock invocation logging, Transaction Search, API Gateway role).
       - run: npx cdk synth --quiet -o cdk.out.account-settings-off -c manageAccountSettings=false
+      # test/shared-account-names.test.js reads this fourth synth: a second
+      # ProductName, so every SSM parameter must move to its own root.
+      - run: npx cdk synth --quiet -o cdk.out.reframer -c "productName=Mimir Saga Reframer"
       # test/*.test.js read the templates synth just wrote to cdk.out. The two
       # lambda directories have no package.json and use the root node_modules.
       # scripts/ is listed by glob because a bare `node --test` there would also

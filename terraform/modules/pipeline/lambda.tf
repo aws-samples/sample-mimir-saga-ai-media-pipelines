@@ -72,7 +72,7 @@ locals {
       SHARED_MEMORY_ID_PARAMETER          = local.agentcore_ssm_parameter_names["agentcore/shared/memory-id"]
     }
     rough_cut = {
-      ROUGH_CUT_RUNTIME_ARN_PARAMETER = local.agentcore_ssm_parameter_names["fonn-custom-actions/agentcore/rough-cut-agent/runtime-arn"]
+      ROUGH_CUT_RUNTIME_ARN_PARAMETER = local.agentcore_ssm_parameter_names["agentcore/rough-cut-agent/runtime-arn"]
     }
   }
 

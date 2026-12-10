@@ -448,7 +448,7 @@ locals {
         {
           Action   = "ssm:GetParameter"
           Effect   = "Allow"
-          Resource = "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter${var.ssm_prefix}/fonn-custom-actions/agentcore/*"
+          Resource = "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter${var.ssm_prefix}/agentcore/*"
         },
         {
           Action   = "states:SendTaskFailure"

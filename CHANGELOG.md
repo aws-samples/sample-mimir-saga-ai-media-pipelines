@@ -14,6 +14,17 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Fixed
+
+- A second deployment with its own `ProductName` can now share an account. Every SSM parameter the stacks create or read sits under `/<PascalCase of ProductName>/`, the root of `/<PascalCase>/DeploymentConfig/parameters`: `/infrastructure/*`, `/agentcore/*` and `/saga-feeds/*` move under it, and the legacy `/fonn-custom-actions/` segment is dropped (`/MimirSagaAI/mcp-gateway/url`, `/MimirSagaAI/agentcore/rough-cut-agent/runtime-arn`, `/MimirSagaAI/reframe-custom/state-machine-arn`). The AgentCore runtimes, the shared memory, the agent ECR repositories and CodeBuild projects carry the lowercase acronym (`msai_rough_cut_agent`, `msai_shared_memory`, `msai-bedrock-agentcore-rough_cut_agent`). Before, a deploy failed when another stack already owned `/agentcore/shared/memory-id`. Readers (Lambda env vars and defaults, IAM `ssm:GetParameter` grants, `create-mimir-webhook.sh`) follow; the xml-processor Lambda's `ssm:GetParameter` is scoped to its two parameters instead of `*`. Terraform already rooted its parameters at `ssm_prefix` and prefixed its AgentCore names; it drops `fonn-custom-actions/` the same way. The pipeline stack's `ConfigParameterName` output follows `ProductName`.
+
+### Upgrade steps
+
+- Redeploy (a new build is enough; the pipeline's buildspec is unchanged). The deploy creates the new parameters and removes the old ones in the same stack updates: CoreStack first, then AgentCoreStack, SagaFeedsStack and McpGatewayStack, each reading only names that an earlier stack in that order has already created.
+- The AgentCore runtimes, the shared memory, the ECR repositories and the CodeBuild projects get new names, so AgentCoreStack replaces them: it builds the three images again (allow about 15 more minutes), and the runtime ARNs, runtime log groups and the memory id change. AgentCore memory events stored so far are not carried over. The MCP gateway target picks up the new MCP server runtime in the same deploy.
+- While the deploy runs, Rough Cut runs started between the CoreStack and AgentCoreStack updates can fail (the rough-cut Lambda already reads the new runtime-ARN name); start them again after the deploy.
+- Terraform: `terraform apply` replaces the `fonn-custom-actions/*` parameters with the shorter names.
+
 ## [1.3.1] - 2026-12-10
 
 A patch release for the one-click pipeline. A fresh deploy into an account

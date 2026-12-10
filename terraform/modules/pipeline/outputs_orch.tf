@@ -72,7 +72,7 @@ output "mcp_gateway_cognito_client_id" {
 
 output "mcp_gateway_token_url" {
   description = "Cognito OAuth token URL for the MCP gateway."
-  value       = var.enable_mcp_gateway ? local.mcp_gateway_ssm["fonn-custom-actions/mcp-gateway/token-url"].value : null
+  value       = var.enable_mcp_gateway ? local.mcp_gateway_ssm["mcp-gateway/token-url"].value : null
 }
 
 output "mcp_gateway_scope" {
