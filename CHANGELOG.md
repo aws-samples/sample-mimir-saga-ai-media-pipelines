@@ -38,6 +38,33 @@ upgrade to that version; a version without it needs only a redeploy. The
   not covered (see README "Cost allocation"). The CDK/Terraform drift
   check compares the workflow tag and the profiles
   ([#93](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/93)).
+- The one-click pipeline template (`scripts/deploy-pipeline.yaml`) has a
+  parameter for every deploy setting: `MimirAllowedAudience`,
+  `EnableSagaFeeds`, `AlarmTopicArn`, `EnableEmbeddingsWebhook`,
+  `EmbeddingsFilterField`, `EmbeddingsFilterValues`,
+  `RoughCutEmbedConcurrency`, `PollyEngine` and `PollyVoiceId`, each with the
+  app's own default and validation, seeding `parameters.json` on the first
+  build like the others. `EmbeddingsFilterFieldKey` stays a CDK and
+  Terraform setting only (leave it blank) and is no longer in
+  `parameters.example.json`.
+- The one-click pipeline template also has `CostAllocationTags` (blank),
+  `WorkflowTagKey` (`MimirSagaWorkflow`) and
+  `EnableBedrockInferenceProfiles` (`true`) for cost allocation.
+- Existing secrets for the Mimir API key, Saga API key and Saga API URL:
+  `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn` and
+  `SecretsKmsKeyArns`, in the pipeline template, `parameters.json` and the
+  CDK app, as Terraform's `mimir_api_key_secret_arn` and co. The stacks
+  import the given secrets instead of creating them, every reader is granted
+  exactly those ARNs (plus `kms:Decrypt` through Secrets Manager on the
+  listed keys), and no copy of a value is written anywhere. `SagaApiUrl` is
+  no longer required on the pipeline stack when `SagaApiUrlSecretArn` is set.
+  The drift check compares this case too (`--existing-secrets`).
+- README "Embeddings Filter": `EmbeddingsFilterField` is the Mimir field id,
+  values are the stored value, `EmbeddingsFilterFieldKey` should be left
+  blank, and the trade-off between embedding on upload and on demand by
+  Rough Cut. `terraform/README.md` no longer lists the cold-index rough cut
+  as a known issue (fixed in v1.1.4,
+  [#82](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/82)).
 
 ## [1.2.1] - 2026-12-10
 

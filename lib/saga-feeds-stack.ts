@@ -12,7 +12,7 @@ import * as ssm from 'aws-cdk-lib/aws-ssm';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import { Construct } from 'constructs';
 import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
-import { valueLessSecret } from './constructs/value-less-secret';
+import { apiSecret, existingSecretArn, grantSecretRead, markExistingSecret } from './constructs/api-secrets';
 import { stateMachineDefinition } from './state-machine-definition';
 import { addStateMachineFailureAlarm, importAlarmTopic } from './state-machine-alarms';
 
@@ -38,8 +38,10 @@ export class SagaFeedsStack extends cdk.Stack {
 
     // Saga secrets. Their values are NOT in this template: deploy.sh writes them
     // from parameters.json after deploying this stack (scripts/sync-api-key-secrets.js).
-    const sagaApiKeySecret = valueLessSecret(this, 'SagaApiKey', 'API key for calling Saga API');
-    const sagaApiUrlSecret = valueLessSecret(this, 'SagaApiUrl', 'Base URL for Saga API');
+    // SagaApiKeySecretArn / SagaApiUrlSecretArn replace this pair with the
+    // existing secrets, as they do in the CoreStack.
+    const sagaApiKeySecret = apiSecret(this, 'SagaApiKey', 'API key for calling Saga API', 'sagaApiKeySecretArn');
+    const sagaApiUrlSecret = apiSecret(this, 'SagaApiUrl', 'Base URL for Saga API', 'sagaApiUrlSecretArn');
 
     // Import Mimir API key secret from InfrastructureStack via Parameter Store
     const mimirApiKeySecretArn = ssm.StringParameter.valueForStringParameter(
@@ -52,6 +54,8 @@ export class SagaFeedsStack extends cdk.Stack {
       'MimirApiKey',
       mimirApiKeySecretArn
     );
+    // An existing Mimir key secret (MimirApiKeySecretArn): its readers also need kms:Decrypt.
+    if (existingSecretArn(this, 'mimirApiKeySecretArn')) markExistingSecret(mimirApiKeySecret);
 
     // S3 Buckets - separate buckets for ABC and FOX
     const abcSourceBucket = new s3.Bucket(this, 'AbcFeedsSourceBucket', {
@@ -193,11 +197,11 @@ export class SagaFeedsStack extends cdk.Stack {
     destinationBucket.grantRead(sagaFeedLambda);
     destinationBucket.grantReadWrite(mimirAssetHandlerLambda);
     destinationBucket.grantWrite(moveFileToProcessedLambda);
-    mimirApiKeySecret.grantRead(mimirAssetHandlerLambda);
-    mimirApiKeySecret.grantRead(mimirDetailsHandlerLambda);
-    mimirApiKeySecret.grantRead(updateMimirTitleLambda);
-    sagaApiKeySecret.grantRead(sagaFeedLambda);
-    sagaApiUrlSecret.grantRead(sagaFeedLambda);
+    grantSecretRead(mimirApiKeySecret, mimirAssetHandlerLambda);
+    grantSecretRead(mimirApiKeySecret, mimirDetailsHandlerLambda);
+    grantSecretRead(mimirApiKeySecret, updateMimirTitleLambda);
+    grantSecretRead(sagaApiKeySecret, sagaFeedLambda);
+    grantSecretRead(sagaApiUrlSecret, sagaFeedLambda);
 
     // Grant SSM Parameter Store read access for AgentCore parameters
     getAgentcoreParametersLambda.addToRolePolicy(new iam.PolicyStatement({

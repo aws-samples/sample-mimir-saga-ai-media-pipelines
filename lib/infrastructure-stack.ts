@@ -13,7 +13,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3vectors from 'aws-cdk-lib/aws-s3vectors';
 import { Construct } from 'constructs';
 import * as path from 'path';
-import { valueLessSecret } from './constructs/value-less-secret';
+import { apiSecret, grantSecretRead } from './constructs/api-secrets';
 import { resolveGraphicsTemplatePrefix } from './graphics-template-prefix';
 import { stateMachineDefinition } from './state-machine-definition';
 import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
@@ -132,9 +132,12 @@ export class InfrastructureStack extends cdk.Stack {
     // Mimir and Saga API secrets. Their values are NOT in this template:
     // deploy.sh writes them from parameters.json after deploying this stack
     // (scripts/sync-api-key-secrets.js). See lib/constructs/value-less-secret.ts.
-    const mimirApiKeySecret = valueLessSecret(this, 'MimirApiKey', 'API key for calling Mimir API');
-    const sagaApiKeySecret = valueLessSecret(this, 'SagaApiKey', 'API key for calling Saga API');
-    const sagaApiUrlSecret = valueLessSecret(this, 'SagaApiUrl', 'Base URL for Saga API');
+    // With MimirApiKeySecretArn / SagaApiKeySecretArn / SagaApiUrlSecretArn set,
+    // the existing secret is imported instead and nothing writes to it
+    // (lib/constructs/api-secrets.ts).
+    const mimirApiKeySecret = apiSecret(this, 'MimirApiKey', 'API key for calling Mimir API', 'mimirApiKeySecretArn');
+    const sagaApiKeySecret = apiSecret(this, 'SagaApiKey', 'API key for calling Saga API', 'sagaApiKeySecretArn');
+    const sagaApiUrlSecret = apiSecret(this, 'SagaApiUrl', 'Base URL for Saga API', 'sagaApiUrlSecretArn');
 
     // Auto-generated key that Saga sends as the `x-api-key` header when triggering
     // story actions. After deploy, retrieve this value from Secrets Manager and set
@@ -278,14 +281,14 @@ export class InfrastructureStack extends cdk.Stack {
     chapterizeHandler.grantInvoke(new iam.ServicePrincipal('states.amazonaws.com'));
     mimirLoggingHandler.grantInvoke(new iam.ServicePrincipal('states.amazonaws.com'));
     
-    mimirApiKeySecret.grantRead(mimirDetailsHandler);
-    mimirApiKeySecret.grantRead(mimirAssetHandler);
-    mimirApiKeySecret.grantRead(summarizerHandler);
+    grantSecretRead(mimirApiKeySecret, mimirDetailsHandler);
+    grantSecretRead(mimirApiKeySecret, mimirAssetHandler);
+    grantSecretRead(mimirApiKeySecret, summarizerHandler);
     videoStagingBucket.grantReadWrite(summarizerHandler);
-    mimirApiKeySecret.grantRead(mimirUpdateHandler);
-    mimirApiKeySecret.grantRead(chapterizeHandler);
+    grantSecretRead(mimirApiKeySecret, mimirUpdateHandler);
+    grantSecretRead(mimirApiKeySecret, chapterizeHandler);
     videoStagingBucket.grantReadWrite(chapterizeHandler);
-    mimirApiKeySecret.grantRead(mimirLoggingHandler);
+    grantSecretRead(mimirApiKeySecret, mimirLoggingHandler);
     outputBucket.grantRead(mimirAssetHandler);
 
     // Grant Bedrock permissions to summarizer and chapterize
@@ -337,7 +340,7 @@ export class InfrastructureStack extends cdk.Stack {
     // Transcribe handler IAM permissions
     videoStagingBucket.grantReadWrite(transcribeHandler);
     videoStagingBucket.grantWrite(videoToS3Handler);
-    mimirApiKeySecret.grantRead(videoToS3Handler);
+    grantSecretRead(mimirApiKeySecret, videoToS3Handler);
 
     transcribeHandler.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
@@ -351,7 +354,7 @@ export class InfrastructureStack extends cdk.Stack {
       resources: ['*'],
     }));
 
-    mimirApiKeySecret.grantRead(transcribeHandler);
+    grantSecretRead(mimirApiKeySecret, transcribeHandler);
 
     // Transcribe service role — allows Amazon Transcribe to read/write the staging bucket
     const transcribeServiceRole = new iam.Role(this, 'TranscribeServiceRole', {
@@ -631,8 +634,8 @@ export class InfrastructureStack extends cdk.Stack {
       });
 
       // Grant permissions to read Mimir API key
-      mimirApiKeySecret.grantRead(itemChangeHandler);
-      mimirApiKeySecret.grantRead(itemCreateHandler);
+      grantSecretRead(mimirApiKeySecret, itemChangeHandler);
+      grantSecretRead(mimirApiKeySecret, itemCreateHandler);
     }
 
     let sagaFeedItemsTable: dynamodb.Table | undefined;
@@ -717,9 +720,9 @@ export class InfrastructureStack extends cdk.Stack {
     }));
 
     // Grant story-context-handler permissions to read secrets
-    sagaApiKeySecret.grantRead(storyContextHandler);
-    sagaApiUrlSecret.grantRead(storyContextHandler);
-    mimirApiKeySecret.grantRead(storyContextHandler);
+    grantSecretRead(sagaApiKeySecret, storyContextHandler);
+    grantSecretRead(sagaApiUrlSecret, storyContextHandler);
+    grantSecretRead(mimirApiKeySecret, storyContextHandler);
 
     // Grant story-context-handler permissions to query S3 Vector Index
     storyContextHandler.addToRolePolicy(new iam.PolicyStatement({
@@ -766,7 +769,7 @@ export class InfrastructureStack extends cdk.Stack {
     });
     // Read access only when the handler has to look the field up in Mimir.
     if (embeddingsFilter && !embeddingsFilterFieldKey) {
-      mimirApiKeySecret.grantRead(embeddingTriggerHandler);
+      grantSecretRead(mimirApiKeySecret, embeddingTriggerHandler);
     }
 
     const embeddingStoreHandler = new lambda.Function(this, 'EmbeddingStoreHandler', {
@@ -858,9 +861,9 @@ export class InfrastructureStack extends cdk.Stack {
     });
 
     // Permissions for story-research-handler
-    mimirApiKeySecret.grantRead(storyResearchHandler);
-    sagaApiKeySecret.grantRead(storyResearchHandler);
-    sagaApiUrlSecret.grantRead(storyResearchHandler);
+    grantSecretRead(mimirApiKeySecret, storyResearchHandler);
+    grantSecretRead(sagaApiKeySecret, storyResearchHandler);
+    grantSecretRead(sagaApiUrlSecret, storyResearchHandler);
     videoStagingBucket.grantRead(storyResearchHandler);
     storyResearchHandler.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
@@ -1139,7 +1142,7 @@ export class InfrastructureStack extends cdk.Stack {
     videoStagingBucket.grantRead(embeddingStoreHandler);
 
     videoStagingBucket.grantRead(classifyClipHandler);
-    mimirApiKeySecret.grantRead(classifyClipHandler);
+    grantSecretRead(mimirApiKeySecret, classifyClipHandler);
 
     embeddingTriggerHandler.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
@@ -1232,7 +1235,7 @@ export class InfrastructureStack extends cdk.Stack {
       },
     });
 
-    mimirApiKeySecret.grantRead(verticalReframeHandler);
+    grantSecretRead(mimirApiKeySecret, verticalReframeHandler);
     videoStagingBucket.grantReadWrite(verticalReframeHandler);
     outputBucket.grantReadWrite(verticalReframeHandler);
 
@@ -1309,7 +1312,7 @@ export class InfrastructureStack extends cdk.Stack {
     videoStagingBucket.grantRead(classifyCategoryHandler);
     // Reads the Mimir key itself (to fetch timedTranscriptUrl); it is no longer
     // passed in the Step Functions execution input.
-    mimirApiKeySecret.grantRead(classifyCategoryHandler);
+    grantSecretRead(mimirApiKeySecret, classifyCategoryHandler);
 
     // Graphics Overlay Handler — Docker Lambda (rlottie-python + FFmpeg)
     const graphicsOverlayHandler = new lambda.DockerImageFunction(this, 'GraphicsOverlayHandler', {
@@ -1687,7 +1690,7 @@ export class InfrastructureStack extends cdk.Stack {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
       },
     });
-    mimirApiKeySecret.grantRead(registerIntegrationsHandler);
+    grantSecretRead(mimirApiKeySecret, registerIntegrationsHandler);
     webhookTokenSecret.grantRead(registerIntegrationsHandler);
 
     // Built from the RestApi id rather than webhookApi.url so the custom resource

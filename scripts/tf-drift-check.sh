@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # CDK vs Terraform drift check, offline (no AWS credentials, no account).
 #
-#   scripts/tf-drift-check.sh [--saga-feeds-off] [cdk.out dir]
+#   scripts/tf-drift-check.sh [--saga-feeds-off | --existing-secrets] [cdk.out dir]
 #
 # --saga-feeds-off checks the deployment without the Saga wire feeds: synth with
 # -c enableSagaFeeds=false and the run block "pipeline_without_saga_feeds"
 # (enable_saga_feeds = false). A cdk.out dir given with it must be synthesized
 # with that context.
+#
+# --existing-secrets checks the deployment with the Mimir API key, Saga API key
+# and Saga API URL in existing secrets: synth with the mimirApiKeySecretArn,
+# sagaApiKeySecretArn, sagaApiUrlSecretArn and secretsKmsKeyArns context below
+# and the run block "pipeline_with_existing_secrets", which sets the same ARNs.
 #
 # 1. cdk.out: the directory given, else a credential-free `npx cdk synth` into a
 #    temporary directory (placeholder account, empty FFmpeg placeholders if the
@@ -32,6 +37,16 @@ run="pipeline_from_a_manifest"
 if [ "${1:-}" = "--saga-feeds-off" ]; then
   synth_context=(-c enableSagaFeeds=false)
   run="pipeline_without_saga_feeds"
+  shift
+elif [ "${1:-}" = "--existing-secrets" ]; then
+  # Same values as run "pipeline_with_existing_secrets" in standalone.tftest.hcl.
+  synth_context=(
+    -c mimirApiKeySecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:existing-mimir-api-key-AbCdEf
+    -c sagaApiKeySecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:existing-saga-api-key-GhIjKl
+    -c sagaApiUrlSecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:existing-saga-api-url-MnOpQr
+    -c secretsKmsKeyArns=arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555
+  )
+  run="pipeline_with_existing_secrets"
   shift
 fi
 

@@ -198,7 +198,52 @@ aws codebuild start-build --project-name MSAI-DeployPipeline-build \
 
 Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: override values are stored on the build record. To change a key, update the `MimirApiKey`/`SagaApiKey` stack parameters (which updates the pipeline secrets) and update the same values in the SSM config parameter, which is authoritative after the first build. Then start a new build.
 
-> **Note**: The CodeBuild role uses `AdministratorAccess` because CDK deploys resources across many services. Scope it down for production accounts. The role also has an explicit `secretsmanager:GetSecretValue` grant on just the two API key secrets, so CodeBuild can still resolve them after you scope it down.
+### Pipeline stack parameters
+
+Every deploy setting of `parameters.json` is a parameter of the pipeline stack, with the same default. Parameters seed `parameters.json` (stored in SSM) on the first build only; after that, change a value with `MSAI_PARAM_OVERRIDES` or in the SSM parameter, as above. The existing-secret ARNs are the exception: they apply on every build (see [Using existing secrets](#using-existing-secrets)).
+
+| Parameter | Default | What it sets |
+|---|---|---|
+| `MimirApiKey`, `SagaApiKey` | blank | API keys (NoEcho). Stored in Secrets Manager secrets the stack creates. Required on first deploy unless the matching `*SecretArn` is set |
+| `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn` | blank | Existing secrets to use instead of pasted values |
+| `SecretsKmsKeyArns` | blank | Customer managed KMS keys of those existing secrets (comma-separated, no spaces) |
+| `MimirInstance` | `us` | Mimir API host, `https://<MimirInstance>.mjoll.no` |
+| `SagaApiUrl` | blank | Saga REST API base URL. Required unless `SagaApiUrlSecretArn` is set |
+| `SummaryFieldName` | `description` | Mimir field the summary is written to |
+| `EnableTranscribeFallback` | `true` | Transcribe items with no Mimir transcript |
+| `MimirAllowedIssuer`, `MimirAllowedAudience` | blank (derived) | Mimir token issuer and app client IDs; see [Mimir custom action authentication](#mimir-custom-action-authentication) |
+| `MimirAllowedTenant` | blank | Your Mimir tenant id (recommended) |
+| `ProductName` | `Mimir Saga AI` | Stack and SSM naming |
+| `VisibilityGroupMap` | blank | Mimir visibility group per ingest source (JSON) |
+| `GraphicsTemplatePrefix` | `graphics-overlay` | Reframe + Graphics template name; see [Choosing the template](#choosing-the-template) |
+| `EnableSagaFeeds` | `true` | `false` deploys without the Saga wire feeds (SagaFeedsStack is skipped) |
+| `AlarmTopicArn` | blank | Existing SNS topic for the state machine failure alarms; blank creates one |
+| `EnableEmbeddingsWebhook` | `true` | Register the Mimir Embed Video Content webhook |
+| `EmbeddingsFilterField`, `EmbeddingsFilterValues` | blank | Embed only matching items, set both or neither; see [Embeddings Filter](#embeddings-filter-optional) |
+| `RoughCutEmbedConcurrency` | `10` | Clips the rough cut embeds at once (1-30) |
+| `PollyEngine`, `PollyVoiceId` | `generative`, `Stephen` | AI voice-over voice |
+| `CostAllocationTags` | blank | Your own cost allocation tags, `Key=Value,Key2=Value2` or a JSON object (at most 48); see [Cost allocation](#cost-allocation). Activate the keys in the payer account's Billing console to see them in Cost Explorer |
+| `WorkflowTagKey` | `MimirSagaWorkflow` | Key of the tag naming each resource's workflow; `none` turns it off. See [Cost allocation](#cost-allocation) |
+| `EnableBedrockInferenceProfiles` | `true` | Call the Bedrock models through tagged application inference profiles, so Bedrock cost carries the tags; `false` in a Region or account without them. See [Cost allocation](#cost-allocation) |
+| `RepoUrl`, `GitBranch`, `GitHubTokenSecretName` | this repo, `main`, blank | Deployment source |
+
+### Using existing secrets
+
+If your Mimir API key, Saga API key and Saga API URL already live in Secrets Manager, give their ARNs instead of the values. Nothing is pasted, and no copy of a value is made: the stack creates no secret for it, the build reads it from your secret, `parameters.json` and the SSM config hold only the ARN, and the deployed functions, agents and the Mimir registration read your secret directly. `deploy.sh` never writes to it.
+
+Each secret must hold the bare value as a plain string (the key or the URL), not JSON. Use the complete ARN, with its 6-character suffix. In step 1 above, replace the two key parameters with:
+
+```bash
+    ParameterKey=MimirApiKeySecretArn,ParameterValue='arn:aws:secretsmanager:<region>:<account>:secret:<mimir-key-name>-AbCdEf' \
+    ParameterKey=SagaApiKeySecretArn,ParameterValue='arn:aws:secretsmanager:<region>:<account>:secret:<saga-key-name>-GhIjKl' \
+    ParameterKey=SagaApiUrlSecretArn,ParameterValue='arn:aws:secretsmanager:<region>:<account>:secret:<saga-url-name>-MnOpQr' \
+```
+
+Set a value or its ARN, not both: the stack refuses `MimirApiKey` together with `MimirApiKeySecretArn` (and the same for the Saga key and URL). If a secret is encrypted with a customer managed KMS key, also pass `ParameterKey=SecretsKmsKeyArns,ParameterValue='arn:aws:kms:...:key/...'`: the build role and every role that reads one of the secrets get `kms:Decrypt` on those keys through Secrets Manager only, and the key policy must allow them. Secrets that use `aws/secretsmanager` need nothing more.
+
+Unlike the other parameters, the ARNs apply on every build: an existing pipeline switched to existing secrets also clears the old values from the SSM config. The app stacks then stop managing their own Mimir key and Saga key/URL secrets (CloudFormation retains them; delete them yourself when nothing reads them). The pipeline stack's own `MimirApiKeySecret` and `SagaApiKeySecret` are not retained: blanking `MimirApiKey` or `SagaApiKey` deletes them. They are only build-time seed copies that the CodeBuild project reads; the app stacks keep theirs. The same settings work for a local deploy in `parameters.json` (`MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn`, `SecretsKmsKeyArns`), and Terraform has them as `mimir_api_key_secret_arn` and co. ([terraform/README.md](terraform/README.md#existing-secrets)).
+
+> **Note**: The CodeBuild role uses `AdministratorAccess` because CDK deploys resources across many services. Scope it down for production accounts. The role also has an explicit `secretsmanager:GetSecretValue` grant on the secrets the build reads, so CodeBuild can still resolve them after you scope it down: the key secrets the stack creates from pasted keys and the existing secret ARNs you give (up to three), plus `kms:Decrypt` on `SecretsKmsKeyArns` through Secrets Manager only.
 
 ## Local Deployment (for developers)
 
@@ -215,7 +260,7 @@ Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: overri
      { "ParameterKey": "MimirAllowedTenant", "ParameterValue": "<your-mimir-tenant-id>" }
    ]
    ```
-   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `EmbeddingsFilterFieldKey`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency`, `AlarmTopicArn` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
+   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency`, `AlarmTopicArn`, and `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn`, `SecretsKmsKeyArns` to [use existing secrets](#using-existing-secrets) instead of `MimirApiKey`, `SagaApiKey` and `SagaApiUrl`, and `CostAllocationTags`, `WorkflowTagKey`, `EnableBedrockInferenceProfiles` for [Cost allocation](#cost-allocation) — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
 3. Install dependencies:
    ```bash
    npm install
@@ -285,9 +330,10 @@ By default every new video item in Mimir is embedded. Set `EnableEmbeddingsWebho
 
 | Parameter | Value | Notes |
 |---|---|---|
-| `EmbeddingsFilterField` | Mimir metadata **fieldId**, e.g. `Station` | The field id from the metadata form definition (`node scripts/get-mimir-metadata-fields.js` lists the default form's fields with their UUIDs), not the label shown in the UI. The Mimir webhook condition uses this id. |
-| `EmbeddingsFilterValues` | One value or a comma-separated list, e.g. `STATION1` or `STATION1,STATION2` | Exact, case-sensitive match on the stored value (for choice fields, the option value, not its label). |
-| `EmbeddingsFilterFieldKey` | Optional, usually blank | The explicit key in the item's `metadata.formData` for the pipeline check, e.g. the field UUID. Leave blank to have the pipeline look it up (see below). |
+| `EmbeddingsFilterField` | Mimir metadata **field id**, e.g. `Station` | The field id from the metadata form definition, not the label shown in the UI. `node scripts/get-mimir-metadata-fields.js` lists the default form's field ids with their UUIDs. The Mimir webhook condition uses this id. |
+| `EmbeddingsFilterValues` | One value or a comma-separated list, e.g. `STATION1` or `STATION1,STATION2` | Exact, case-sensitive match on the **stored** value (for choice fields, the option value, not its label). |
+
+Leave `EmbeddingsFilterFieldKey` blank. The pipeline finds the field in the item's `metadata.formData` itself: it tries `formData[<field>]`, then `formData['default_<field>']`, then the field's UUID from the Mimir metadata forms. Set it (to the formData key, e.g. the field UUID) only when the pipeline log says `filter field unresolved ... Set EmbeddingsFilterFieldKey`, or the field is on a metadata form Mimir does not return inline. It is a CDK and Terraform setting only (`parameters.json` / `embeddings_filter_field_key`), not a parameter of the one-click pipeline stack; there, add it to the SSM config or pass it once with `MSAI_PARAM_OVERRIDES`.
 
 Example: embed only items whose `Station` field is `STATION1`. Here `Station` is a dropdown field on the default metadata form whose stored value equals its label:
 
@@ -301,9 +347,10 @@ With the CodeBuild deployment, pass them once with `MSAI_PARAM_OVERRIDES='{"Embe
 How it works:
 
 - **In Mimir (the primary gate).** Instead of the single `Embed Video Content` webhook, the deploy registers one webhook per value, labelled `Embed Video Content [<field>=<value>]`, with the condition *item type equals video AND metadata field `<field>` equals `<value>`*. Mimir webhook conditions match one value per condition and combine conditions with AND only, hence one webhook per value. The previous unfiltered webhook is removed on the same deploy; clearing both parameters restores it.
-- **In the pipeline (defensive second check).** The EmbedVideoContent state machine re-checks the item's current metadata before staging the video (`CheckEmbeddingsFilter`). Items that do not match end as `Succeeded` at `EmbeddingSkippedFilterMismatch`. Mimir does not key `metadata.formData` by fieldId: default-form text and date fields use `default_<fieldId>`, choice fields use the field's UUID (for `Station`, `formData['<uuid>'] = 'STATION1'`). The check therefore tries `formData[<fieldId>]`, then `formData['default_<fieldId>']`, then `formData[<field UUID>]`, looking the UUID up once per Lambda container in the default metadata form, then in the form list (`GET /api/v1/mdfs/default`, `GET /api/v1/mdfs`). Set `EmbeddingsFilterFieldKey` to skip the lookup (needed for a field on a non-default form). Values can be plain, arrays (multiple choice, tree choice: any element matches) or `{value,label}` objects (the value is compared).
+- **In the pipeline (defensive second check).** The EmbedVideoContent state machine re-checks the item's current metadata before staging the video (`CheckEmbeddingsFilter`). Items that do not match end as `Succeeded` at `EmbeddingSkippedFilterMismatch`. Mimir does not key `metadata.formData` by fieldId: default-form text and date fields use `default_<fieldId>`, choice fields use the field's UUID (for `Station`, `formData['<uuid>'] = 'STATION1'`). The check therefore tries `formData[<fieldId>]`, then `formData['default_<fieldId>']`, then `formData[<field UUID>]`, looking the UUID up once per Lambda container in the default metadata form, then in the form list (`GET /api/v1/mdfs/default`, `GET /api/v1/mdfs`). `EmbeddingsFilterFieldKey`, when set, skips the lookup (see above). Values can be plain, arrays (multiple choice, tree choice: any element matches) or `{value,label}` objects (the value is compared).
 - **Fail open.** If the pipeline cannot resolve the field (unknown fieldId or the lookup fails), it logs one line `filter field unresolved, letting item through: field=<field> …` and embeds the item, so a configuration mistake never silently stops all embeddings. The Mimir webhook remains the gate.
 - Setting only one of `EmbeddingsFilterField` / `EmbeddingsFilterValues` fails `cdk synth` with an error.
+- **Embed on upload or on demand.** With the webhook on, every matching video is embedded when it is uploaded: you pay the Nova embedding cost for each of those videos, used in a rough cut or not, and a story's first rough cut finds them ready. Items the webhook skips (webhook off, or filtered out) are embedded by Rough Cut when a story first needs them, so only used clips are embedded, but that first cut waits for them: four cold first cuts took 223-362 s (about 4-6 minutes) in our tests at the default `RoughCutEmbedConcurrency` of 10. Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region (not adjustable), shared by both paths, so keep `RoughCutEmbedConcurrency` well under 30.
 - The webhook fires on item creation, so the filter field must already be set when Mimir creates the item (for example by the upload form or the ingest that creates it). Items whose field is filled in later raise an item-change event instead and are not embedded. Items embedded on demand by the Rough Cut pipeline are not filtered.
 
 ### Webhook Authentication

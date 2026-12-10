@@ -121,6 +121,14 @@ jobs:
           touch layers/ffmpeg/bin/ffmpeg layers/ffmpeg/bin/ffprobe
       # cdk-nag (AwsSolutionsChecks) runs as part of synth; unsuppressed errors fail the job.
       - run: npx cdk synth --quiet
+      # test/existing-secrets.test.js reads this second synth: the Mimir/Saga
+      # secrets given by ARN (placeholder ARNs; nothing is looked up).
+      - run: >-
+          npx cdk synth --quiet -o cdk.out.existing-secrets
+          -c mimirApiKeySecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:existing-mimir-api-key-AbCdEf
+          -c sagaApiKeySecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:existing-saga-api-key-GhIjKl
+          -c sagaApiUrlSecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:existing-saga-api-url-MnOpQr
+          -c secretsKmsKeyArns=arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555
       # test/*.test.js read the templates synth just wrote to cdk.out. The two
       # lambda directories have no package.json and use the root node_modules.
       # scripts/ is listed by glob because a bare `node --test` there would also

@@ -33,7 +33,6 @@
     "ssm:/agentcore/rough_cut_agent/codebuild-project-name": "No per-agent CodeBuild project exists in Terraform (one artifacts project builds all images) and nothing reads this parameter.",
     "ssm:/agentcore/xml_processor_agent/codebuild-project-name": "No per-agent CodeBuild project exists in Terraform (one artifacts project builds all images) and nothing reads this parameter.",
     "aliases:role:saga-feeds-ingestion-state-machine-events-role": "CDK auto-names the EventBridge role of the ingestion rule after its construct (EventsRole); Terraform names it after the state machine it starts.",
-    "existing-secrets": "No entry needed: mimir_api_key_secret_arn, saga_api_key_secret_arn, saga_api_url_secret_arn and kms_key_arns are Terraform-only (the CDK app always creates its secrets), and the drift check runs with them unset.",
     "ecr": "Not compared by the script. ECR repositories are <name_prefix>-<image key> in the artifacts module; the CDK app names them bedrock-agentcore-<snake_case agent name> (and uses the bootstrap repository for the graphics image)."
   }
 }
