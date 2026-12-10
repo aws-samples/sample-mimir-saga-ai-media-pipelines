@@ -464,7 +464,7 @@
             "Output": {
               "status": "failed",
               "reason": "Summarization failed",
-              "itemId": "{% $states.input.id ? $states.input.id : ($states.input.itemId ? $states.input.itemId : 'unknown') %}",
+              "itemId": "{% $states.input.id ? $states.input.id : ($states.input.itemId ? $states.input.itemId : ($states.input.item.id ? $states.input.item.id : 'unknown')) %}",
               "error": "{% $states.input.error.Error ? $states.input.error.Error : 'Summarize.Failed' %}",
               "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : 'no cause' %}"
             },

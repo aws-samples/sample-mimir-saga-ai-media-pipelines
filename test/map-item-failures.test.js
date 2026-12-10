@@ -75,6 +75,9 @@ function assertShape(def, m, label) {
     for (const f of ['reason', m.key, 'error', 'cause']) assert.ok(p.Output[f], `${label}: ${name} output lacks ${f}`);
     assert.match(p.Output.error, /\$states\.input\.error\.Error \?/, `${label}: ${name} reads the caught error behind a guard`);
     assert.match(p.Output.cause, /\$states\.input\.error\.Cause \?/);
+    // Chapterize's iterator input is {item: {...}} until GetMimirDetails
+    // returns, so the item id is looked up there too.
+    if (m.key === 'itemId') assert.match(p.Output.itemId, /\$states\.input\.item\.id \?/, `${label}: ${name} itemId`);
   }
 
   // After the Map: count failed results, Fail naming them, else Succeed.

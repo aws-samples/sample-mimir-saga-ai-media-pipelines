@@ -126,7 +126,7 @@
             "Output": {
               "status": "failed",
               "reason": "Vertical reframe failed",
-              "itemId": "{% $states.input.id ? $states.input.id : ($states.input.itemId ? $states.input.itemId : 'unknown') %}",
+              "itemId": "{% $states.input.id ? $states.input.id : ($states.input.itemId ? $states.input.itemId : ($states.input.item.id ? $states.input.item.id : 'unknown')) %}",
               "error": "{% $states.input.error.Error ? $states.input.error.Error : ($states.input.status ? 'MediaConvert.' & $states.input.status : 'VerticalReframe.NoJob') %}",
               "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : ($states.input.errorMessage ? $states.input.errorMessage : ($states.input.jobId ? 'MediaConvert job ' & $states.input.jobId : 'no MediaConvert job started')) %}"
             },
@@ -246,7 +246,7 @@
             "Output": {
               "status": "failed",
               "reason": "Upload to Mimir failed",
-              "itemId": "{% $states.input.id ? $states.input.id : ($states.input.itemId ? $states.input.itemId : 'unknown') %}",
+              "itemId": "{% $states.input.id ? $states.input.id : ($states.input.itemId ? $states.input.itemId : ($states.input.item.id ? $states.input.item.id : 'unknown')) %}",
               "error": "{% $states.input.error.Error ? $states.input.error.Error : 'VerticalReframe.UploadFailed' %}",
               "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : 'no cause' %}"
             },
