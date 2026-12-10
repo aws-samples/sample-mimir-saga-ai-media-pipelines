@@ -14,16 +14,55 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-10
+
+A minor release. The one-click pipeline template exposes every deploy
+setting as a parameter and can use existing Secrets Manager secrets for the
+Mimir API key, Saga API key and Saga API URL instead of pasted values
+([#92](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/92)).
+Cost allocation tags, a workflow tag and tagged Bedrock application
+inference profiles let Cost Explorer show the sample's cost in total and per
+workflow
+([#93](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/93)).
+
 ### Upgrade steps
 
+- **Pipeline template changed: yes.** `scripts/deploy-pipeline.yaml` has new
+  parameters. Update the pipeline stack with the new template before the
+  next build; see the
+  [long path](docs/UPGRADING.md#pipeline-template-changed-yes). Every new
+  parameter defaults to the app's previous behaviour, so you can keep the
+  defaults.
 - Cost allocation tags: to see this sample's cost in Cost Explorer, set
   `CostAllocationTags` (Terraform `tags`) and activate your keys and
   `MimirSagaWorkflow` under Billing > Cost allocation tags in the payer
-  account. The deploy now creates eight Bedrock application inference
-  profiles and routes the pipeline's model calls through them; in a Region
-  or account without application inference profiles, set
+  account's Billing console. Tags are not shown in Cost Explorer until they
+  are activated there.
+- The deploy now creates eight Bedrock application inference profiles and
+  routes the pipeline's model calls through them. In a Region or account
+  without application inference profiles, set
   `EnableBedrockInferenceProfiles=false` (Terraform
   `enable_bedrock_inference_profiles = false`) before you deploy.
+- MediaConvert and Transcribe jobs are now created with tags, which needs
+  `mediaconvert:TagResource` and `transcribe:TagResource`. The stack's
+  roles already grant both; nothing to do unless you replaced those roles.
+
+### Known issues
+
+- An AI voice-over rough cut fails with `States.DataLimitExceeded` when the
+  story's context is larger than 256 KiB. A fix is planned.
+- On a pipeline stack UPDATE that keeps a pasted `MimirApiKey` or
+  `SagaApiKey` with "Use existing value" and also sets its
+  `MimirApiKeySecretArn` or `SagaApiKeySecretArn`, the template's Rule does
+  not refuse it. The app still uses the ARN, but the pipeline stack keeps its
+  seed copy of the pasted key. A fix is in progress. A fresh deploy with
+  ARNs only is not affected.
+- Saga custom actions still answer `200` when a run could not be started,
+  and that start failure raises no alarm (unchanged from v1.2.1).
+- The alarms do not count aborted runs (`ExecutionsAborted`) (unchanged from
+  v1.2.1).
+- The existing-secrets path was verified by `cdk synth`, the tests and the
+  CDK/Terraform drift check, not yet by a live stack update.
 
 ### Added
 
@@ -928,7 +967,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.4...v1.2.0
 [1.1.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...v1.1.4
