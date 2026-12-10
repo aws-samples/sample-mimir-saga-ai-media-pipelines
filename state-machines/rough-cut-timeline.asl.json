@@ -951,6 +951,58 @@
           }
         }
       ],
+      "Next": "CheckQualityWarnings"
+    },
+    "CheckQualityWarnings": {
+      "Type": "Choice",
+      "Comment": "A cut that misses the spec (summary.warnings from the agent) still succeeds, but leaves one Saga note listing the warnings. A clean cut goes straight to HandleSuccess.",
+      "Choices": [
+        {
+          "Condition": "{% $exists($states.input.summary.warnings) and $count($states.input.summary.warnings) > 0 %}",
+          "Next": "WriteWarningNote"
+        }
+      ],
+      "Default": "HandleSuccess"
+    },
+    "WriteWarningNote": {
+      "Type": "Task",
+      "Comment": "Best effort: the handler never throws and the catch keeps the run output, so the note can never change the outcome.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${StoryContextHandlerArn}",
+        "Payload": {
+          "action": "roughCutWarningNote",
+          "sagaApiKeySecretArn": "${SagaApiKeySecretArn}",
+          "sagaApiUrlSecretArn": "${SagaApiUrlSecretArn}",
+          "storyId": "{% $states.context.Execution.Input.storyId ? $states.context.Execution.Input.storyId : '' %}",
+          "roughCutType": "{% $states.context.Execution.Input.roughCutType ? $states.context.Execution.Input.roughCutType : 'ai-vo' %}",
+          "executionName": "{% $states.context.Execution.Name %}",
+          "warnings": "{% $states.input.summary.warnings %}"
+        }
+      },
+      "TimeoutSeconds": 60,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Output": "{% $states.input %}",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Next": "HandleSuccess",
+          "Output": "{% $states.input %}"
+        }
+      ],
       "Next": "HandleSuccess"
     },
     "HandleSuccess": {

@@ -66,7 +66,7 @@ descriptions and validation):
 | `enable_saga_feeds` | deploy the Saga wire feeds (default `true`, CDK `enableSagaFeeds`; see [Saga feeds](#saga-feeds)) |
 | `manage_account_settings` | account-wide singletons (see below) |
 | `register_mimir_integrations`, `mimir_action_suffix` | Mimir custom actions and webhooks |
-| `enable_mcp_gateway`, `mcp_gateway_target_name`, `alarm_sns_topic_arn`, `force_destroy` | MCP gateway (the target name prefixes every tool name; the default matches CDK), optional failed-execution alarms, teardown |
+| `enable_mcp_gateway`, `mcp_gateway_target_name`, `alarm_sns_topic_arn`, `force_destroy` | MCP gateway (the target name prefixes every tool name; the default matches CDK), the failure alarms' SNS topic (null creates one, as CDK does), teardown |
 | `summary_field_name`, `graphics_template_prefix`, `embeddings_filter_*`, `visibility_group_map` | the same options as the CDK context keys |
 | `rough_cut_embed_concurrency` | how many clips the rough cut embeds at once when a story has clips with no embeddings (CDK `roughCutEmbedConcurrency`; integer 1-30, default 10). Each clip holds one Nova 2 Multimodal Embeddings async job for about 31 s, and Bedrock allows 30 such jobs per account and Region, shared with the `embed-video-content` state machine, so keep it well under 30 |
 | `lambda_insights_layer_arn` | optional CloudWatch Lambda Insights layer for every zip-packaged app Lambda of the layer's architecture, plus `CloudWatchLambdaInsightsExecutionRolePolicy` on its role (the container-image Lambda is skipped) |

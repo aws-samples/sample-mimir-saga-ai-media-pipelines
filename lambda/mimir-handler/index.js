@@ -516,8 +516,12 @@ exports.handler = async (event) => {
     
   } catch (error) {
     console.error('Error processing request:', error);
+    // Mimir posts custom actions from the browser and shows a non-2xx answer
+    // as "Failed triggering <action>: <message>" (the 2xx status/message
+    // toast is skipped), so a failure is a 5xx: 502 when Step Functions
+    // refused the start (an AWS SDK error), 500 for anything else.
     return {
-      statusCode: 200,
+      statusCode: isAwsServiceError(error) ? 502 : 500,
       headers: corsHeaders,
       body: JSON.stringify({
         message: 'Error processing action: ' + error.message,
@@ -526,3 +530,8 @@ exports.handler = async (event) => {
     };
   }
 };
+
+/** True for an error thrown by an AWS SDK v3 client call (it carries $metadata). */
+function isAwsServiceError(error) {
+  return !!(error && typeof error === 'object' && error.$metadata);
+}

@@ -1,7 +1,7 @@
 # Observability. Replaces lib/observability-stack.ts (BedrockLoggingConfig
 # custom resource) and the two AWS::ApiGateway::Account resources CDK emits.
 #
-# Everything here except the optional alarms is account-wide (one per account
+# Everything here except the state machine failure alarms is account-wide (one per account
 # and region) and is gated by var.manage_account_settings. Leave it false when
 # another stack or team already owns these settings; Terraform would otherwise
 # overwrite them, and destroy would remove them.
@@ -244,25 +244,95 @@ resource "aws_xray_indexing_rule" "default" {
 }
 
 # -----------------------------------------------------------------------------
-# Optional alarms (not in the CDK app): one ExecutionsFailed alarm per state
-# machine, created only when alarm_sns_topic_arn is set.
+# State machine failure alarms (lib/state-machine-alarms.ts in the CDK app):
+# one alarm per state machine, <name>-executions-failed, ALARM when
+# ExecutionsFailed + ExecutionsTimedOut > 0 in a 5-minute period, OK again
+# after a period with none. Both notify alarm_sns_topic_arn, or a new topic
+# <name_prefix>-state-machine-alarms with no subscriptions when it is null.
 # -----------------------------------------------------------------------------
 
+resource "aws_sns_topic" "state_machine_alarms" {
+  count = var.alarm_sns_topic_arn == null ? 1 : 0
+
+  name         = "${var.name_prefix}-state-machine-alarms"
+  display_name = "Step Functions run failures"
+  tags         = local.tags
+}
+
+# Same policy as the CDK topic: CloudWatch alarms of this account may publish,
+# and a publish without TLS is refused (enforceSSL).
+resource "aws_sns_topic_policy" "state_machine_alarms" {
+  count = var.alarm_sns_topic_arn == null ? 1 : 0
+
+  arn = aws_sns_topic.state_machine_alarms[0].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AllowCloudWatchAlarms"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = aws_sns_topic.state_machine_alarms[0].arn
+        Condition = {
+          StringEquals = { "aws:SourceAccount" = local.account_id }
+          ArnLike      = { "aws:SourceArn" = "arn:${local.partition}:cloudwatch:${local.region}:${local.account_id}:alarm:*" }
+        }
+      },
+      {
+        Sid       = "AllowPublishThroughSSLOnly"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "sns:Publish"
+        Resource  = aws_sns_topic.state_machine_alarms[0].arn
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+    ]
+  })
+}
+
+locals {
+  alarm_topic_arn = var.alarm_sns_topic_arn != null ? var.alarm_sns_topic_arn : aws_sns_topic.state_machine_alarms[0].arn
+}
+
 resource "aws_cloudwatch_metric_alarm" "sfn_executions_failed" {
-  for_each = var.alarm_sns_topic_arn == null ? toset([]) : toset(local.state_machine_keys)
+  for_each = toset(local.state_machine_keys)
 
   alarm_name          = "${local.state_machine_names[each.key]}-executions-failed"
-  alarm_description   = "Step Functions ${local.state_machine_names[each.key]} had failed executions."
-  namespace           = "AWS/States"
-  metric_name         = "ExecutionsFailed"
-  dimensions          = { StateMachineArn = local.state_machine_arns[each.key] }
-  statistic           = "Sum"
-  period              = 300
+  alarm_description   = "Step Functions ${local.state_machine_names[each.key]} had failed or timed-out executions."
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
   evaluation_periods  = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
+  datapoints_to_alarm = 1
   treat_missing_data  = "notBreaching"
-  alarm_actions       = [var.alarm_sns_topic_arn]
-  ok_actions          = [var.alarm_sns_topic_arn]
+  alarm_actions       = [local.alarm_topic_arn]
+  ok_actions          = [local.alarm_topic_arn]
   tags                = local.tags
+
+  metric_query {
+    id          = "expr_1"
+    expression  = "FILL(failed, 0) + FILL(timedOut, 0)"
+    label       = "Failed or timed-out executions"
+    return_data = true
+  }
+  metric_query {
+    id = "failed"
+    metric {
+      namespace   = "AWS/States"
+      metric_name = "ExecutionsFailed"
+      dimensions  = { StateMachineArn = local.state_machine_arns[each.key] }
+      stat        = "Sum"
+      period      = 300
+    }
+  }
+  metric_query {
+    id = "timedOut"
+    metric {
+      namespace   = "AWS/States"
+      metric_name = "ExecutionsTimedOut"
+      dimensions  = { StateMachineArn = local.state_machine_arns[each.key] }
+      stat        = "Sum"
+      period      = 300
+    }
+  }
 }

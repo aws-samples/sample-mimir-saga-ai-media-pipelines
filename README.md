@@ -214,7 +214,7 @@ Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: overri
      { "ParameterKey": "MimirAllowedTenant", "ParameterValue": "<your-mimir-tenant-id>" }
    ]
    ```
-   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `EmbeddingsFilterFieldKey`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
+   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `EmbeddingsFilterFieldKey`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency`, `AlarmTopicArn` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
 3. Install dependencies:
    ```bash
    npm install
@@ -334,6 +334,12 @@ The four `generate-*` actions all start the RoughCutTimeline state machine; the 
 4. The key value is generated at deploy time — read it from the `SagaActionsApiKey` secret in AWS Secrets Manager (ARN in the `SagaActionsApiKeyArn` output)
 
 This is required because Saga's integration config is only available via its GraphQL API (AppSync), which requires user-level Cognito authentication not available to the CDK deploy process.
+
+### Failure Alarms
+
+Each state machine has a CloudWatch alarm, `<prefix>-<workflow>-executions-failed` (for example `msai-reframe-custom-executions-failed`). It goes to ALARM when a run of that workflow fails or times out within a 5-minute period, and back to OK after a period with none. Both changes notify an SNS topic: `AlarmTopicArn` when it is set, otherwise a topic the deploy creates, `<prefix>-state-machine-alarms` (stack output `StateMachineAlarmTopicArn`), with no subscriptions. Subscribe to it to be told about failed runs. Terraform creates the same alarms and topic (`alarm_sns_topic_arn`).
+
+A failed run is also visible to the producer where the workflow writes back: a rough cut leaves a Saga note when it fails, and when it succeeds but misses the spec (`ROUGH_CUT_FAILURE_NOTE` on the story-context handler turns both off).
 
 ### MCP Gateway
 

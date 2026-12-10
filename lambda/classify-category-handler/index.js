@@ -19,6 +19,9 @@
  *   line2       (string) Headline line 2 (≤ 40 chars, may be empty)
  *   line3       (string) Headline line 3 (≤ 40 chars, may be empty)
  *   location    (string) Location / source credit (≤ 30 chars, may be empty)
+ *   classificationFallback (true, only when set) The model reply could not be
+ *               parsed or named an unknown category, so category is
+ *               FALLBACK_CATEGORY (LOCAL NEWS) instead of the model's choice
  */
 
 const { BedrockRuntimeClient, ConverseCommand } = require('@aws-sdk/client-bedrock-runtime');
@@ -60,6 +63,13 @@ const CATEGORIES = [
   'WEATHER',
   'WORLD NEWS',
 ];
+
+// Used when the model reply cannot be parsed or names a category outside
+// CATEGORIES. LOCAL NEWS is the plainest treatment in the template set (no
+// urgency cue, unlike BREAKING NEWS, which used to be the default and put a
+// red "BREAKING NEWS" label on clips that were not breaking news). The result
+// then carries classificationFallback: true.
+const FALLBACK_CATEGORY = 'LOCAL NEWS';
 
 const SYSTEM_PROMPT = `You are a broadcast news graphics producer. 
 Given a story title, description, and optional transcript, you must:
@@ -246,6 +256,7 @@ function applyOverrides(classification, userMetadata) {
 // Bedrock.
 module.exports.splitTitleIntoLines = splitTitleIntoLines;
 module.exports.applyOverrides = applyOverrides;
+module.exports.FALLBACK_CATEGORY = FALLBACK_CATEGORY;
 
 exports.handler = async (event) => {
   const userMetadata = event.userMetadata || {};
@@ -331,7 +342,8 @@ exports.handler = async (event) => {
   } catch (err) {
     console.error('Failed to parse Bedrock response as JSON:', rawText);
     result = {
-      category: 'BREAKING NEWS',
+      category: FALLBACK_CATEGORY,
+      classificationFallback: true,
       line1: title.toUpperCase().substring(0, 40),
       line2: '',
       line3: '',
@@ -339,9 +351,14 @@ exports.handler = async (event) => {
     };
   }
 
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    console.error('Bedrock response is not a JSON object:', rawText);
+    result = { line1: title.toUpperCase().substring(0, 40) };
+  }
   if (!CATEGORIES.includes(result.category)) {
-    console.warn(`Unknown category ${result.category}, defaulting to BREAKING NEWS`);
-    result.category = 'BREAKING NEWS';
+    console.warn(`Unknown category ${JSON.stringify(result.category)}, defaulting to ${FALLBACK_CATEGORY}`);
+    result.category = FALLBACK_CATEGORY;
+    result.classificationFallback = true;
   }
 
   // Enforce length limits — hard limits based on Lottie text box sizes

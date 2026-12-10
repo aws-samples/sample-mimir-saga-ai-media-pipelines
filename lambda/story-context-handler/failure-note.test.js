@@ -5,7 +5,7 @@
 // ROUGH_CUT_FAILURE_NOTE switch. fetch is a fake; nothing reaches Saga.
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { writeFailureNote, failureNoteText } = require('./failure-note');
+const { writeFailureNote, failureNoteText, writeWarningNote, warningNoteText } = require('./failure-note');
 
 const SECRETS = { 'arn:key': 'FAKE-SAGA-KEY', 'arn:url': 'https://saga.example.com/v1' };
 const getSecret = async (arn) => {
@@ -212,5 +212,64 @@ describe('writeFailureNote', () => {
       delete process.env.SAGA_API_KEY_SECRET_ARN;
       delete process.env.SAGA_API_URL_SECRET_ARN;
     }
+  });
+});
+
+describe('warning note (rough cut succeeded off-spec)', () => {
+  const wevent = (over = {}) => ({
+    action: 'roughCutWarningNote', storyId: 'story-1', roughCutType: 'package', executionName: RUN,
+    warnings: ['audio-past-v1', 'v1-length-off-target'],
+    sagaApiKeySecretArn: 'arn:key', sagaApiUrlSecretArn: 'arn:url', ...over,
+  });
+
+  it('names the run and lists one fixed line per warning, never the raw code for a known one', () => {
+    const { title, description } = warningNoteText(wevent());
+    assert.equal(title, `Rough cut finished with warnings (Generate Package) - run ${RUN} [RoughCutOffSpec]`);
+    const lines = description.split('\n');
+    assert.equal(lines[0], title);
+    assert.ok(lines.includes('- An audio track runs past the end of the video track.'));
+    assert.ok(lines.includes('- The video track (V1) is longer or shorter than the target length.'));
+    assert.equal(lines[lines.length - 1], `Run: ${RUN} [RoughCutOffSpec]`);
+    assert.ok(!description.includes('audio-past-v1'));
+  });
+
+  it('shows an unknown code only when it is a plain token, and drops anything else', () => {
+    const { description, codes } = warningNoteText(wevent({ warnings: ['new-check', 'Bad <b>text</b> https://x', '', null] }));
+    assert.deepEqual(codes, ['new-check']);
+    assert.ok(description.includes('- Check failed: new-check.'));
+    assert.ok(!description.includes('https://'));
+  });
+
+  it('writes one note, then a retry updates the same note', async () => {
+    const saga = fakeSaga();
+    const first = await writeWarningNote(wevent(), { getSecret, fetch: saga.fetch });
+    assert.equal(first.written, true);
+    assert.equal(saga.calls.filter((c) => c.method === 'POST').length, 1);
+    const stored = { id: 'ORG-NTE-new', title: first.title, description: first.title };
+    const again = fakeSaga({ notes: [stored] });
+    const second = await writeWarningNote(wevent(), { getSecret, fetch: again.fetch });
+    assert.equal(second.updated, true);
+    assert.equal(again.calls.filter((c) => c.method === 'POST').length, 0);
+  });
+
+  it('writes nothing for an empty or missing warnings list (a clean cut)', async () => {
+    for (const warnings of [[], undefined, ['']]) {
+      const saga = fakeSaga();
+      const out = await writeWarningNote(wevent({ warnings }), { getSecret, fetch: saga.fetch });
+      assert.equal(out.written, false);
+      assert.equal(saga.calls.length, 0);
+    }
+  });
+
+  it('honours ROUGH_CUT_FAILURE_NOTE=false and swallows a failed write', async () => {
+    process.env.ROUGH_CUT_FAILURE_NOTE = 'false';
+    const off = fakeSaga();
+    assert.equal((await writeWarningNote(wevent(), { getSecret, fetch: off.fetch })).reason, 'disabled');
+    assert.equal(off.calls.length, 0);
+    delete process.env.ROUGH_CUT_FAILURE_NOTE;
+    const failing = fakeSaga({ fail: { POST: 500 } });
+    const out = await writeWarningNote(wevent(), { getSecret, fetch: failing.fetch });
+    assert.equal(out.written, false);
+    assert.ok(warnings.some((w) => w.includes('warning note') && w.includes('HTTP 500')));
   });
 });

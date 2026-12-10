@@ -94,9 +94,14 @@
                 "Variable": "$.aspectRatio",
                 "StringEquals": "1:1",
                 "Next": "SetTemplate11"
+              },
+              {
+                "Variable": "$.aspectRatio",
+                "StringEquals": "4:5",
+                "Next": "SetTemplate45"
               }
             ],
-            "Default": "SetTemplate45"
+            "Default": "UnsupportedAspectRatio"
           },
           "SetTemplate45": {
             "Type": "Pass",
@@ -545,6 +550,20 @@
               "aspectRatio": "{% $states.input.aspectRatio %}",
               "error": "{% $states.input.error.Error ? $states.input.error.Error : 'ReframeGraphics.UploadFailed' %}",
               "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : 'no cause' %}"
+            },
+            "End": true
+          },
+          "UnsupportedAspectRatio": {
+            "Type": "Pass",
+            "QueryLanguage": "JSONata",
+            "Comment": "An aspect ratio with no Lottie template (only 9:16, 1:1 and 4:5 have one) fails this ratio by name instead of rendering it at another size. The post-Map check then fails the run; the other ratios still finish.",
+            "Output": {
+              "status": "failed",
+              "reason": "Unsupported aspect ratio",
+              "itemId": "{% $states.context.Execution.Input.itemId %}",
+              "aspectRatio": "{% $string($states.input.aspectRatio) %}",
+              "error": "ReframeGraphics.UnsupportedAspectRatio",
+              "cause": "{% 'Aspect ratio ' & $string($states.input.aspectRatio) & ' is not supported. Supported: 9:16, 1:1, 4:5' %}"
             },
             "End": true
           }

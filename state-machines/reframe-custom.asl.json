@@ -34,6 +34,10 @@
         }
       ],
       "Type": "Task",
+      "Assign": {
+        "degraded": false,
+        "fallbackReason": ""
+      },
       "ResultPath": "$",
       "ResultSelector": {
         "mimirDetails.$": "$.Payload.mimirDetails",
@@ -295,6 +299,10 @@
     },
     "RCUseSingleScene": {
       "Type": "Pass",
+      "Assign": {
+        "degraded": true,
+        "fallbackReason": "Rekognition scene detection failed: the whole clip was framed as one scene"
+      },
       "Parameters": {
         "scenes": [
           {
@@ -336,6 +344,7 @@
     "RCCmafFailed": {
       "Type": "Pass",
       "Parameters": {
+        "degraded": true,
         "fallbackReason": "CMAF/overlay step failed",
         "error.$": "$.error"
       },
@@ -366,6 +375,7 @@
     "RCEiFailed": {
       "Type": "Pass",
       "Parameters": {
+        "degraded": true,
         "fallbackReason": "EI feed operation failed",
         "error.$": "$.error"
       },
@@ -756,7 +766,7 @@
       "Next": "RCUploadToMimir"
     },
     "RCUploadToMimir": {
-      "End": true,
+      "Next": "RCReportResult",
       "Retry": [
         {
           "ErrorEquals": [
@@ -793,6 +803,13 @@
           "aspectRatio": "9:16"
         }
       }
+    },
+    "RCReportResult": {
+      "Type": "Pass",
+      "QueryLanguage": "JSONata",
+      "Comment": "The upload result, plus degraded: true and fallbackReason when Rekognition failed and the clip was framed as one scene. A clean run is unchanged.",
+      "Output": "{% $degraded ? $merge([$states.input, {'degraded': true, 'fallbackReason': $fallbackReason}]) : $states.input %}",
+      "End": true
     },
     "RCUploadFailed": {
       "Type": "Fail",

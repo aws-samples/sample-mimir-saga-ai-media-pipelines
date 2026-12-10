@@ -15,7 +15,7 @@ variable "enable_agent_trace_delivery" {
 }
 
 variable "alarm_sns_topic_arn" {
-  description = "Optional SNS topic for CloudWatch alarms (Step Functions execution failures). Null creates no alarms."
+  description = "Existing SNS topic for the state machine failure alarms. Null creates a topic <name_prefix>-state-machine-alarms with no subscriptions (CDK: context alarmTopicArn)."
   type        = string
   default     = null
 }

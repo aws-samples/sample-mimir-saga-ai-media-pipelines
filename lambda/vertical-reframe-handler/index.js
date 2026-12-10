@@ -95,6 +95,23 @@ function baseFilename(originalFileName) {
  * Creates a MediaConvert smart-crop job (pass 1 of 2).
  * Output key: {itemId}/smart-crop/{basename}_{aspect}.mp4
  */
+/**
+ * Output size for an aspect ratio. An aspect ratio the map does not list is
+ * refused with UnsupportedAspectRatio instead of silently rendering at 9:16
+ * size; the state machine's catch then fails that item by name.
+ */
+// Every aspect ratio both size maps below list (keys only).
+const SUPPORTED_ASPECT_RATIOS = { '9:16': true, '1:1': true, '4:5': true, '16:9': true };
+
+function dimensionsFor(aspectRatioMap, aspectRatio) {
+  if (!Object.prototype.hasOwnProperty.call(aspectRatioMap, aspectRatio)) {
+    const err = new Error(`Aspect ratio ${JSON.stringify(aspectRatio)} is not supported. Supported: ${Object.keys(aspectRatioMap).join(', ')}`);
+    err.name = 'UnsupportedAspectRatio';
+    throw err;
+  }
+  return aspectRatioMap[aspectRatio];
+}
+
 async function createSmartCropJob(inputBucket, inputKey, outputBucket, itemId, originalFileName, aspectRatio = '9:16', fullCanvas = false) {
   const inputS3Uri = `s3://${inputBucket}/${inputKey}`;
   const aspectSuffix = aspectRatio.replace(':', '-');
@@ -132,7 +149,7 @@ async function createSmartCropJob(inputBucket, inputKey, outputBucket, itemId, o
     '16:9': { width: 1920, height: 1080 },
   };
   const aspectRatioMap = fullCanvas ? fullCanvasMap : nativeMap;
-  const dimensions = aspectRatioMap[aspectRatio] || aspectRatioMap['9:16'];
+  const dimensions = dimensionsFor(aspectRatioMap, aspectRatio);
   console.log(`Smart crop ${aspectRatio} (${fullCanvas ? 'full-canvas' : 'native'}): ${dimensions.width}x${dimensions.height} -> ${outputS3Uri}`);
 
   const jobSettings = {
@@ -259,7 +276,7 @@ async function createCompositedJob(croppedVideoUri, overlayS3Uri, outputBucket, 
     '4:5':  { width: 1080, height: 1350 },
     '16:9': { width: 1920, height: 1080 },
   };
-  const dimensions = aspectRatioMap[aspectRatio] || aspectRatioMap['9:16'];
+  const dimensions = dimensionsFor(aspectRatioMap, aspectRatio);
   console.log(`Compositing ${aspectRatio}: overlay=${overlayS3Uri} → ${outputS3Uri}`);
 
   const jobSettings = {
@@ -393,6 +410,8 @@ exports.handler = async (event) => {
       if (itemDetails.itemType !== 'video') {
         return { id: itemDetails.id, status: 'skipped', reason: 'Not a video item' };
       }
+      // Refuse an unknown aspect ratio before anything is staged.
+      dimensionsFor(SUPPORTED_ASPECT_RATIOS, aspectRatio || '9:16');
 
       const enrichedItemDetails = {
         ...itemDetails,

@@ -10,6 +10,8 @@ const Module = require('node:module');
 const FAKE_KEY = 'FAKE-MIMIR-KEY-123';
 const secretReads = [];
 const fetchCalls = [];
+const VALID_REPLY = '{"category":"WEATHER","line1":"STORM","line2":"","line3":"","headline":"Storm","location":""}';
+let modelReply = VALID_REPLY;
 
 const fakes = {
   '@aws-sdk/client-secrets-manager': {
@@ -19,7 +21,7 @@ const fakes = {
   '@aws-sdk/client-bedrock-runtime': {
     BedrockRuntimeClient: class {
       async send() {
-        return { output: { message: { content: [{ text: '{"category":"WEATHER","line1":"STORM","line2":"","line3":"","headline":"Storm","location":""}' }] } } };
+        return { output: { message: { content: [{ text: modelReply }] } } };
       }
     },
     ConverseCommand: class { constructor(input) { this.input = input; } },
@@ -47,6 +49,7 @@ after(() => { Module._load = originalLoad; global.fetch = originalFetch; });
 beforeEach(() => {
   secretReads.length = 0;
   fetchCalls.length = 0;
+  modelReply = VALID_REPLY;
   global.fetch = async (url, opts) => {
     fetchCalls.push({ url, opts });
     return { ok: true, status: 200, json: async () => ({ fullTranscript: 'a storm is coming' }) };
@@ -70,5 +73,41 @@ describe('classify-category-handler Mimir key', () => {
     await handler({ itemId: '', title: 'Storm', transcript: 'given transcript' });
     assert.equal(secretReads.length, 0);
     assert.equal(fetchCalls.length, 0);
+  });
+});
+
+describe('classify-category-handler fallback category', () => {
+  const quiet = async (fn) => {
+    const { error, warn } = console;
+    console.error = () => {}; console.warn = () => {};
+    try { return await fn(); } finally { console.error = error; console.warn = warn; }
+  };
+
+  it('a valid model reply keeps its category and carries no classificationFallback', async () => {
+    const res = await handler({ itemId: '', title: 'Storm', transcript: 't' });
+    assert.equal(res.category, 'WEATHER');
+    assert.equal('classificationFallback' in res, false);
+  });
+
+  for (const [name, reply] of [
+    ['unparseable JSON', 'Sorry, I cannot help with that.'],
+    ['an unknown category', '{"category":"CELEBRITY GOSSIP","line1":"STAR","headline":"A star"}'],
+    ['a missing category', '{"line1":"STAR","headline":"A star"}'],
+    ['a JSON value that is not an object', '"BREAKING NEWS"'],
+  ]) {
+    it(`${name} -> LOCAL NEWS with classificationFallback: true, never BREAKING NEWS`, async () => {
+      modelReply = reply;
+      const res = await quiet(() => handler({ itemId: '', title: 'Quiet town fair', transcript: 't' }));
+      assert.equal(res.category, 'LOCAL NEWS');
+      assert.notEqual(res.category, 'BREAKING NEWS');
+      assert.equal(res.classificationFallback, true);
+      assert.ok(res.line1.length > 0 && res.line1.length <= 12);
+    });
+  }
+
+  it('a producer gfxTemplate still wins over the fallback category', async () => {
+    modelReply = 'not json';
+    const res = await quiet(() => handler({ itemId: '', title: 'Fair', transcript: 't', userMetadata: { gfxTemplate: 'SPORTS' } }));
+    assert.equal(res.category, 'SPORTS');
   });
 });

@@ -1,5 +1,5 @@
 {
-  "$comment": "Known, intended differences between the CDK app and the Terraform pipeline module, for scripts/tf-parity.js --allowlist. aliases map a Terraform key to the CDK key it replaces; ignore entries are category:key[:field] ids (or category:*) that do not fail the run; notes explain each. Keep every entry explained. Resource types the script does not compare need no entry: for example the optional per-state-machine failed-executions alarms (alarm_sns_topic_arn), log deliveries and Cognito.",
+  "$comment": "Known, intended differences between the CDK app and the Terraform pipeline module, for scripts/tf-parity.js --allowlist. aliases map a Terraform key to the CDK key it replaces; ignore entries are category:key[:field] ids (or category:*) that do not fail the run; notes explain each. Keep every entry explained. Resource types the script does not compare need no entry: for example the per-state-machine failure alarms and their SNS topic (covered by terraform/tests/orchestration.tftest.hcl and test/state-machine-alarms.test.js), log deliveries and Cognito.",
   "aliases": {
     "iam": {
       "role:agentcore-runtime": "role:shared-memory-execution-role",

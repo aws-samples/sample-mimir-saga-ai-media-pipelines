@@ -372,17 +372,28 @@ exports.handler = async (event) => {
           return { id: item.id, label: item.label, content };
         } catch (err) {
           console.error(`Failed to generate ${item.label}: ${err.message}`);
-          return { id: item.id, label: item.label, content: `(Generation failed: ${err.message})` };
+          return { id: item.id, label: item.label, failed: true, error: err.name || 'Error', errorMessage: err.message };
         }
       })
     );
     results.push(...batchResults);
   }
 
-  console.log(`Generated ${results.length} research items`);
+  const { notes, failed } = researchNotes(results);
+  console.log(`Generated ${notes.length} of ${results.length} research items`);
+
+  // Nothing to write: fail the run (StoryResearch's catch -> HandleFailure)
+  // instead of leaving error text in Saga and reporting success.
+  if (notes.length === 0) {
+    const first = failed[0] || {};
+    const err = new Error(`All ${results.length} research items failed. First error: ${first.label || 'none'}: `
+      + `${String(first.errorMessage || first.error || 'unknown').slice(0, 500)}`);
+    err.name = 'StoryResearchAllFailed';
+    throw err;
+  }
 
   // Write to Saga
-  const writeResult = await writeResearchToSaga(storyId, results, sagaApiUrl, sagaApiKey);
+  const writeResult = await writeResearchToSaga(storyId, notes, sagaApiUrl, sagaApiKey);
 
   return {
     status: 'success',
@@ -390,6 +401,24 @@ exports.handler = async (event) => {
     storyTitle,
     researchNoteIds: writeResult.noteIds,
     itemsGenerated: writeResult.itemCount,
-    items: results.map(r => ({ id: r.id, label: r.label, length: r.content?.length || 0 })),
+    items: notes.map(r => ({ id: r.id, label: r.label, length: r.content?.length || 0 })),
+    ...(failed.length ? { itemsFailed: failed.map(r => ({ id: r.id, label: r.label, error: r.error })) } : {}),
   };
 };
+
+/**
+ * Split generated results into the notes to write and the failed items. A
+ * failed item is left out (its error never reaches Saga); when some failed,
+ * the first note gets one closing line saying how many could not be generated.
+ */
+function researchNotes(results) {
+  // An empty reply counts as failed: there is nothing to write for it.
+  const failed = results.filter(r => r.failed || !r.content).map(r => (r.failed ? r : { ...r, error: 'EmptyResponse' }));
+  const notes = results.filter(r => !r.failed && r.content).map(r => ({ id: r.id, label: r.label, content: r.content }));
+  if (failed.length && notes.length) {
+    notes[0] = { ...notes[0], content: `${notes[0].content}\n\n${failed.length} of ${results.length} items could not be generated` };
+  }
+  return { notes, failed };
+}
+
+module.exports.researchNotes = researchNotes;

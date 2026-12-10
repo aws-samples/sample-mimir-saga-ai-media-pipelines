@@ -18,6 +18,14 @@
  *   only, and the state machine still ends in HandleFailure with the original
  *   error.
  * - ROUGH_CUT_FAILURE_NOTE=false (or 0, off, no) on this Lambda turns it off.
+ *
+ * Warning note: a rough cut that succeeds but misses the spec (the agent's
+ * summary.warnings, e.g. audio-past-v1) gets the same kind of note, through
+ * { action: 'roughCutWarningNote', storyId, roughCutType, executionName,
+ *   warnings }. Same text rules (fixed sentence per known warning code), same
+ * one-note-per-run dedupe, same best-effort contract and the same
+ * ROUGH_CUT_FAILURE_NOTE switch. A clean cut never reaches it: the state
+ * machine calls it only when warnings is non-empty.
  */
 
 const LABELS = {
@@ -45,6 +53,20 @@ const TIMEOUT = ['Timeout', 'the run took too long and was stopped.',
   'Run the action again. If it times out again, tell the team that runs this pipeline.'];
 const STORY_READ = ['StoryReadError', 'the story could not be read from Saga.', RETRY];
 const FALLBACK = ['RoughCutAgentError', 'an internal error stopped the run.', RETRY];
+
+// summary.warnings code -> what the producer should know (_quality_summary in
+// agents/rough-cut-agent/rough_cut_agent.py).
+const WARNINGS = {
+  'v1-not-gapless': 'The video track (V1) has gaps.',
+  'v1-length-off-target': 'The video track (V1) is longer or shorter than the target length.',
+  'no-soundbite': 'No soundbite was placed on the video track.',
+  'soundbite-share-high': 'Soundbites fill more than half of the video track.',
+  'no-ai-voice': 'No AI voice-over was placed on A1.',
+  'audio-past-v1': 'An audio track runs past the end of the video track.',
+  'cover-from-talking-clip': 'A cover shot comes from a clip of someone talking.',
+};
+const WARNING_CODE = /^[a-z0-9-]{1,40}$/;
+const MAX_WARNINGS = 10;
 
 const SAFE_NAME = /^[A-Za-z0-9_-]{1,80}$/;
 const REQUEST_TIMEOUT_MS = 8000;
@@ -83,6 +105,29 @@ function failureNoteText({ error, failedState, roughCutType, executionName }) {
   };
 }
 
+/**
+ * { title, description, run } of the warning note: one fixed line per known
+ * warning code. An unknown code is shown as the code itself only when it is a
+ * plain kebab-case token, so no free text from the run output reaches Saga.
+ */
+function warningNoteText({ warnings, roughCutType, executionName }) {
+  const label = LABELS[roughCutType] || LABELS['ai-vo'];
+  const run = SAFE_NAME.test(String(executionName || '')) ? executionName : '';
+  const codes = [...new Set((Array.isArray(warnings) ? warnings : [warnings])
+    .map((w) => String(w || '').trim()).filter((w) => WARNING_CODE.test(w)))].slice(0, MAX_WARNINGS);
+  const tag = 'RoughCutOffSpec';
+  const title = `Rough cut finished with warnings (${label})${run ? ` - run ${run}` : ''} [${tag}]`;
+  const lines = codes.map((c) => `- ${WARNINGS[c] || `Check failed: ${c}.`}`);
+  return {
+    title,
+    description: [title, 'The timeline was created, but it misses the rough-cut spec:', ...lines,
+      'Review the timeline before you use it, or run the action again.',
+      `${run ? `Run: ${run} ` : ''}[${tag}]`].join('\n'),
+    run,
+    codes,
+  };
+}
+
 /** True when `text` names run `run` ("- run <run>" or "Run: <run>"), not a run whose name extends it. */
 function namesRun(text, run) {
   if (!run || !text) return false;
@@ -97,7 +142,7 @@ function namesRun(text, run) {
   return false;
 }
 
-// How many older rough-cut notes to open (contentUrl) when none names the run
+// How many older rough-cut notes (failure or warning) to open (contentUrl) when none names the run
 // in its title, e.g. if Saga ever shortens a long title. shortcut: a fixed cap;
 // raise it if stories collect many failure notes.
 const CONTENT_CHECKS = 3;
@@ -111,7 +156,7 @@ async function findRunNote(fetchImpl, notes, run) {
   const mine = notes.find((n) => n && (namesRun(n.title, run) || namesRun(n.description, run)));
   if (mine) return mine;
   const candidates = notes
-    .filter((n) => n && n.contentUrl && /^Rough cut failed/.test(String(n.title || n.description || '')))
+    .filter((n) => n && n.contentUrl && /^Rough cut (failed|finished with warnings)/.test(String(n.title || n.description || '')))
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
     .slice(0, CONTENT_CHECKS);
   const hits = await Promise.all(candidates.map(async (n) => {
@@ -155,6 +200,16 @@ async function sagaCall(fetchImpl, url, apiKey, method, body) {
  * the global fetch.
  */
 async function writeFailureNote(event, deps) {
+  return writeNote(event, deps, failureNoteText, () => classify(event.error, event.failedState)[0], 'failure');
+}
+
+/** Same as writeFailureNote, for a cut that succeeded with summary.warnings. */
+async function writeWarningNote(event, deps) {
+  if (!warningNoteText(event).codes.length) return { written: false, reason: 'no warnings' };
+  return writeNote(event, deps, warningNoteText, () => 'RoughCutOffSpec', 'warning');
+}
+
+async function writeNote(event, deps, textFn, tagFn, kind) {
   const fetchImpl = (deps && deps.fetch) || fetch;
   try {
     if (!failureNoteEnabled()) return { written: false, reason: 'disabled' };
@@ -166,7 +221,7 @@ async function writeFailureNote(event, deps) {
     const [apiKey, baseUrl] = await Promise.all([deps.getSecret(keyArn), deps.getSecret(urlArn)]);
     const notesUrl = `${baseUrl}/stories/${encodeURIComponent(storyId)}/notes`;
 
-    const { title, description, run } = failureNoteText(event);
+    const { title, description, run } = textFn(event);
     const body = { title, description, content: slate(description) };
 
     // Dedupe: a retried invocation finds the note it already created, by the
@@ -184,13 +239,15 @@ async function writeFailureNote(event, deps) {
     if (noteId) {
       await sagaCall(fetchImpl, `${notesUrl}/${encodeURIComponent(noteId)}`, apiKey, 'PATCH', body);
     }
-    console.log(`Rough-cut failure note ${existing ? 'updated' : 'written'} (${classify(event.error, event.failedState)[0]})`);
+    console.log(`Rough-cut ${kind} note ${existing ? 'updated' : 'written'} (${tagFn()})`);
     return { written: true, updated: !!existing, title };
   } catch (err) {
     // Only the status: the request URL comes from a secret.
-    console.warn(`Could not write the rough-cut failure note: ${err.name}${err.status ? ` (HTTP ${err.status})` : ''}`);
+    console.warn(`Could not write the rough-cut ${kind} note: ${err.name}${err.status ? ` (HTTP ${err.status})` : ''}`);
     return { written: false, reason: err.status ? `HTTP ${err.status}` : err.name };
   }
 }
 
-module.exports = { writeFailureNote, failureNoteText, failureNoteEnabled, classify, namesRun };
+module.exports = {
+  writeFailureNote, writeWarningNote, failureNoteText, warningNoteText, failureNoteEnabled, classify, namesRun,
+};
