@@ -69,6 +69,16 @@ upgrade to that version; a version without it needs only a redeploy. The
   no longer says a stack update can never delete a key. Fixes the second
   v1.3.0 known issue
   ([#95](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/95)).
+- One-click pipeline: the stricter Saga API smoke test asked for
+  `GET <SagaApiUrl>/stories`, a route Saga does not have, so it failed every
+  build with 403 "Missing Authentication Token". It now asks for a dummy
+  story, `GET <SagaApiUrl>/stories/msai-smoke-check`, from the `/stories/{id}`
+  routes the app calls, and passes on 2xx or a JSON "not found" (404, or
+  Saga's 400 "Entity ... not found"). It fails on 401 or 403 "Forbidden" (key
+  rejected), on 403 "Missing Authentication Token" (wrong URL path or stage)
+  and without JSON (wrong service). `post_build` now saves the config to SSM
+  before the smoke test, so a failed check never loses it
+  ([#97](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/97)).
 
 ## [1.3.0] - 2026-12-10
 

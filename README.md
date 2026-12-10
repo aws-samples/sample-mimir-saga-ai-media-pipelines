@@ -499,7 +499,7 @@ Two constraints worth knowing before you design anything:
 | `upload-video-to-mimir.py` | Upload a video from S3 into an existing Mimir item |
 | `create-mimir-webhook.sh` | Interactive webhook creation |
 | `derive-mimir-auth.js` | Called by `deploy.sh`: reads the Mimir token issuer and audience from `https://<MimirInstance>.mjoll.no/api/v1` when `parameters.json` leaves them blank |
-| `saga-smoke-test.sh` | Called by the one-click pipeline after `deploy.sh`: `GET <SagaApiUrl>/stories` with the key must answer 2xx with JSON |
+| `saga-smoke-test.sh` | Called by the one-click pipeline after `deploy.sh` and the config save: `GET <SagaApiUrl>/stories/msai-smoke-check` with the key must answer 2xx or a JSON "not found" (404, or Saga's 400 "Entity ... not found") |
 | `clear-timed-metadata.js` | Clear chapter/marker data from a Mimir item (for testing) |
 | `test-vector-search.js` | Test embedding search queries |
 | `get-mimir-item-details.js` | Fetch item details from Mimir API |
