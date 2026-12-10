@@ -14,16 +14,77 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
-### Fixed
+## [1.3.2] - 2026-12-10
 
-- A second deployment with its own `ProductName` can now share an account. Every SSM parameter the stacks create or read sits under `/<PascalCase of ProductName>/`, the root of `/<PascalCase>/DeploymentConfig/parameters`: `/infrastructure/*`, `/agentcore/*` and `/saga-feeds/*` move under it, and the legacy `/fonn-custom-actions/` segment is dropped (`/MimirSagaAI/mcp-gateway/url`, `/MimirSagaAI/agentcore/rough-cut-agent/runtime-arn`, `/MimirSagaAI/reframe-custom/state-machine-arn`). The AgentCore runtimes, the shared memory, the agent ECR repositories and CodeBuild projects carry the lowercase acronym (`msai_rough_cut_agent`, `msai_shared_memory`, `msai-bedrock-agentcore-rough_cut_agent`). Before, a deploy failed when another stack already owned `/agentcore/shared/memory-id`. Readers (Lambda env vars and defaults, IAM `ssm:GetParameter` grants, `create-mimir-webhook.sh`) follow; the xml-processor Lambda's `ssm:GetParameter` is scoped to its two parameters instead of `*`. Terraform already rooted its parameters at `ssm_prefix` and prefixed its AgentCore names; it drops `fonn-custom-actions/` the same way. The pipeline stack's `ConfigParameterName` output follows `ProductName` ([#99](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/99)).
+A patch release: deployments can share an account. A second deployment
+with its own `ProductName` failed when another stack in the account already
+owned an SSM parameter such as `/agentcore/shared/memory-id`, because every
+SSM parameter and AgentCore name was fixed. Every SSM parameter now sits
+under `/<PascalCase of ProductName>/`, and the AgentCore runtimes, memory,
+ECR repositories and CodeBuild projects carry the product acronym
+([#99](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/99)).
+
+Field check: a customer deploy of main at this change succeeded with
+`ManageAccountSettings=false`, `EnableSagaFeeds=false` and existing API key
+and URL secrets given by ARN. It is the first live run of
+`ManageAccountSettings=false` and of the existing-secrets path, which
+v1.3.1 had verified by synth and tests only.
 
 ### Upgrade steps
 
-- Redeploy (a new build is enough; the pipeline's buildspec is unchanged). The deploy creates the new parameters and removes the old ones in the same stack updates: CoreStack first, then AgentCoreStack, SagaFeedsStack and McpGatewayStack, each reading only names that an earlier stack in that order has already created.
-- The AgentCore runtimes, the shared memory, the ECR repositories and the CodeBuild projects get new names, so AgentCoreStack replaces them: it builds the three images again (allow about 15 more minutes), and the runtime ARNs, runtime log groups and the memory id change. AgentCore memory events stored so far are not carried over. The MCP gateway target picks up the new MCP server runtime in the same deploy.
-- While the deploy runs, Rough Cut runs started between the CoreStack and AgentCoreStack updates can fail (the rough-cut Lambda already reads the new runtime-ARN name); start them again after the deploy.
-- Terraform: `terraform apply` replaces the `fonn-custom-actions/*` parameters with the shorter names.
+- **Pipeline template changed: no** (the buildspec is the same as v1.3.1's;
+  only the `ConfigParameterName` output changed). Start a new build; a
+  pipeline stack update is not needed.
+- The deploy creates the new SSM parameters and removes the old ones in the
+  same stack updates: CoreStack first, then AgentCoreStack, SagaFeedsStack
+  and McpGatewayStack, each reading only names that an earlier stack in that
+  order has already created.
+- The AgentCore runtimes, the shared memory, the ECR repositories and the
+  CodeBuild projects get new names, so AgentCoreStack replaces them in the
+  same deploy: it builds the three images again and deletes the old
+  resources. On the test stack the build took about 30 minutes instead of
+  about 6. The runtime ARNs, the runtime log groups
+  (`/aws/bedrock-agentcore/runtimes/msai_rough_cut_agent-<id>-DEFAULT`) and
+  the memory id change, and AgentCore memory events stored so far are not
+  carried over. The MCP gateway target follows the new MCP server runtime in
+  the same deploy.
+- A Rough Cut run started between the CoreStack and AgentCoreStack updates
+  can fail (the rough-cut Lambda already reads the new runtime-ARN name);
+  start it again after the deploy.
+- Terraform: `terraform apply` replaces the `fonn-custom-actions/*`
+  parameters with the shorter names.
+
+### Known issues
+
+- The MCP gateway name (`MimirSagaMcpGateway`) and its Cognito domain
+  (`mcp-gateway-<account>`) are still fixed, so two deployments with the MCP
+  gateway still cannot share an account. Renaming them would change the
+  gateway and token URLs that MCP clients use.
+- An AI voice-over rough cut fails with `States.DataLimitExceeded` when the
+  story's context is larger than 256 KiB (unchanged from v1.3.0).
+- Saga custom actions still answer `200` when a run could not be started,
+  and that start failure raises no alarm; the alarms do not count aborted
+  runs (`ExecutionsAborted`) (unchanged from v1.3.0).
+
+### Fixed
+
+- Every SSM parameter the stacks create or read sits under
+  `/<PascalCase of ProductName>/`, the root of
+  `/<PascalCase>/DeploymentConfig/parameters`: `/infrastructure/*`,
+  `/agentcore/*` and `/saga-feeds/*` move under it, and the legacy
+  `/fonn-custom-actions/` segment is dropped (`/MimirSagaAI/mcp-gateway/url`,
+  `/MimirSagaAI/agentcore/rough-cut-agent/runtime-arn`,
+  `/MimirSagaAI/reframe-custom/state-machine-arn`). The AgentCore runtimes,
+  the shared memory, the agent ECR repositories and CodeBuild projects carry
+  the lowercase acronym (`msai_rough_cut_agent`, `msai_shared_memory`,
+  `msai-bedrock-agentcore-rough_cut_agent`). Readers (Lambda env vars and
+  defaults, IAM `ssm:GetParameter` grants, `create-mimir-webhook.sh`)
+  follow; the xml-processor Lambda's `ssm:GetParameter` is scoped to its two
+  parameters instead of `*`. Terraform already rooted its parameters at
+  `ssm_prefix` and prefixed its AgentCore names; it drops
+  `fonn-custom-actions/` the same way. The pipeline stack's
+  `ConfigParameterName` output follows `ProductName`
+  ([#99](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/99)).
 
 ## [1.3.1] - 2026-12-10
 
@@ -1076,7 +1137,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.0...v1.2.1
