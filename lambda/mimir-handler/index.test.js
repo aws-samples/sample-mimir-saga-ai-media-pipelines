@@ -18,6 +18,8 @@ const crypto = require('node:crypto');
 
 const FAKE_KEY = 'FAKE-MIMIR-KEY-123';
 const startCalls = [];
+// Set to an error to make the next StartExecution throw it.
+let startError = null;
 let secretReads = 0;
 let tokenChecks = 0;
 // true: aws-jwt-verify is replaced by a fake that accepts any token.
@@ -25,7 +27,7 @@ let fakeVerifier = true;
 
 const fakes = {
   '@aws-sdk/client-sfn': {
-    SFNClient: class { async send(cmd) { startCalls.push(cmd.input); return { executionArn: `arn:fake:execution:${startCalls.length}` }; } },
+    SFNClient: class { async send(cmd) { if (startError) throw startError; startCalls.push(cmd.input); return { executionArn: `arn:fake:execution:${startCalls.length}` }; } },
     StartExecutionCommand: class { constructor(input) { this.input = input; } },
   },
   '@aws-sdk/client-secrets-manager': {
@@ -97,6 +99,7 @@ after(() => {
 
 beforeEach(() => {
   startCalls.length = 0;
+  startError = null;
   secretReads = 0;
   tokenChecks = 0;
   logs = [];
@@ -147,6 +150,37 @@ describe('mimir-handler StartExecution input', () => {
     const res = await handler({ resource: '/actions/summarizer', body: JSON.stringify({ items: [video] }) });
     assert.equal(res.statusCode, 401);
     assert.equal(startCalls.length, 0);
+  });
+});
+
+describe('mimir-handler start failures return a 5xx (Mimir shows it as "Failed triggering")', () => {
+  let handler;
+  before(() => { ({ handler } = load({ issuer: TEST_ISSUER })); });
+
+  for (const action of ['summarizer', 'reframe-9-16', 'reframe-with-graphics', 'reframe-custom']) {
+    it(`${action}: a StartExecution error -> 502 with status error`, async () => {
+      startError = Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException', $metadata: { httpStatusCode: 400 } });
+      const res = await handler(apiEvent(action, { items: [video] }));
+      assert.equal(res.statusCode, 502);
+      assert.equal(res.headers['Access-Control-Allow-Origin'], '*', 'CORS kept so the browser can read the message');
+      const body = JSON.parse(res.body);
+      assert.equal(body.status, 'error');
+      assert.match(body.message, /Rate exceeded/);
+    });
+  }
+
+  it('any other unexpected error -> 500', async () => {
+    startError = new TypeError('boom');
+    const res = await handler(apiEvent('chapterize', { items: [video] }));
+    assert.equal(res.statusCode, 500);
+    assert.equal(JSON.parse(res.body).status, 'error');
+  });
+
+  it('an unknown action is still 400 and nothing qualifying is still 200 success', async () => {
+    assert.equal((await handler(apiEvent('no-such-action', { items: [video] }))).statusCode, 400);
+    const none = await handler(apiEvent('chapterize', { items: [{ id: 'a', itemType: 'audio' }] }));
+    assert.equal(none.statusCode, 200);
+    assert.equal(JSON.parse(none.body).status, 'success');
   });
 });
 

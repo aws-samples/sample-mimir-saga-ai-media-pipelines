@@ -131,3 +131,9 @@ mock_resource "aws_bedrockagentcore_gateway" {
     gateway_url = "https://mock.gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp"
   }
 }
+
+mock_resource "aws_sns_topic" {
+  defaults = {
+    arn = "arn:aws:sns:us-east-1:123456789012:mock-topic"
+  }
+}

@@ -17,6 +17,7 @@ import { valueLessSecret } from './constructs/value-less-secret';
 import { resolveGraphicsTemplatePrefix } from './graphics-template-prefix';
 import { stateMachineDefinition } from './state-machine-definition';
 import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
+import { addStateMachineFailureAlarm, createAlarmTopic } from './state-machine-alarms';
 
 export interface InfrastructureStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -1620,6 +1621,29 @@ export class InfrastructureStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ReframeCustomEndpoint', {
       value: api.url + 'actions/reframe-custom',
       description: 'Mimir Reframe Custom Action Endpoint URL',
+    });
+
+    // One failure alarm per state machine (failed or timed-out executions),
+    // notifying the alarmTopicArn topic or a new topic with no subscriptions.
+    // SagaFeedsStack adds the feeds ingestion machine's alarm on the same topic.
+    const alarmTopic = createAlarmTopic(this, resourcePrefix);
+    const alarmedStateMachines: [string, string, stepfunctions.IStateMachine | undefined][] = [
+      ['SummarizeContent', 'summarize-content', processSummarizerStateMachine],
+      ['ChapterizeContent', 'chapterize-content', processChapterizeStateMachine],
+      ['RoughCutTimeline', 'rough-cut-timeline', roughCutStateMachine],
+      ['StoryResearch', 'story-research', storyResearchStateMachine],
+      ['SagaFeedsWebhook', 'saga-feeds-webhook', sagaFeedsWebhookProcessor],
+      ['EmbedVideoContent', 'embed-video-content', embeddingStateMachine],
+      ['VerticalReframe', 'vertical-reframe', verticalReframeStateMachine],
+      ['ReframeWithGraphics', 'reframe-with-graphics', reframeWithGraphicsStateMachine],
+      ['ReframeCustom', 'reframe-custom', reframeCustomStateMachine],
+    ];
+    for (const [id, key, stateMachine] of alarmedStateMachines) {
+      if (stateMachine) addStateMachineFailureAlarm(this, `${id}FailedAlarm`, resourcePrefix, key, stateMachine, alarmTopic);
+    }
+    new cdk.CfnOutput(this, 'StateMachineAlarmTopicArn', {
+      value: alarmTopic.topicArn,
+      description: 'SNS topic the state machine failure alarms notify (subscribe to it to be told about failed runs)',
     });
 
     // Register Mimir custom actions and webhooks (idempotent)

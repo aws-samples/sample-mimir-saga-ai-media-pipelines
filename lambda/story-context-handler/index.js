@@ -1,6 +1,6 @@
 const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
 const { S3VectorsClient, GetVectorsCommand } = require('@aws-sdk/client-s3vectors');
-const { writeFailureNote } = require('./failure-note');
+const { writeFailureNote, writeWarningNote } = require('./failure-note');
 
 const secretsClient = new SecretsManagerClient();
 const s3VectorsClient = new S3VectorsClient();
@@ -187,6 +187,10 @@ exports.handler = async (event) => {
   // note on the story (#77); see failure-note.js.
   if (event && event.action === 'roughCutFailureNote') {
     return writeFailureNote(event, { getSecret: getSecretValue });
+  }
+  // A rough cut that succeeded off-spec leaves a warning note the same way.
+  if (event && event.action === 'roughCutWarningNote') {
+    return writeWarningNote(event, { getSecret: getSecretValue });
   }
   console.log('Story context handler received:', JSON.stringify(event, null, 2));
 

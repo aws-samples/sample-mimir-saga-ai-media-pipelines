@@ -76,8 +76,9 @@ exports.handler = async (event) => {
     
   } catch (error) {
     console.error('Error processing request:', error);
+    // A non-2xx answer makes Mimir show "Failed triggering <action>: <message>".
     return {
-      statusCode: 200,
+      statusCode: 500,
       headers: corsHeaders,
       body: JSON.stringify({
         message: 'Error processing action: ' + error.message,
@@ -317,7 +318,7 @@ Custom actions return responses in this format:
 - Reframe + Graphics and Reframe Custom start one execution per item and return `executions` (an array of `{ "itemId", "executionArn" }`) instead of `executionArn` and `itemsToProcess`.
 - When no item qualifies (for example no video items), the response is `status: "success"` with `processedItems: []`.
 - Saga actions return `message`, `status` and `executionArn`.
-- Errors return `message` and `status: "error"`, with status code `400` (bad body or unknown action), `401` (authentication failed), `403` (wrong Mimir tenant) or `200` (an error after the request was accepted).
+- Errors return `message` and `status: "error"`, with status code `400` (bad body or unknown action), `401` (authentication failed) or `403` (wrong Mimir tenant). After the request was accepted, a Mimir action returns `502` when Step Functions refused to start the run and `500` for any other error; Mimir shows both as "Failed triggering <action>: <message>". A Saga action still returns `200` with `status: "error"` there, because what Saga shows for a non-2xx answer is not known.
 
 ## Authentication
 

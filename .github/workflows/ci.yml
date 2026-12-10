@@ -70,6 +70,7 @@ jobs:
           - lambda/mimir-logging-handler
           - lambda/saga-action-handler
           - lambda/story-context-handler
+          - lambda/story-research-handler
           - lambda/summarizer-handler
           - lambda/transcribe-handler
           - lambda/vertical-reframe-handler

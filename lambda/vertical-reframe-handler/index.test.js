@@ -135,6 +135,24 @@ describe('vertical-reframe-handler other actions', () => {
     await assert.rejects(handler(ev), { name: 'BadRequestException' });
   });
 
+  for (const [action, extra] of [['start', {}], ['start', { fullCanvas: true }], ['start-overlay-only', {}]]) {
+    it(`${action}${extra.fullCanvas ? ' (full canvas)' : ''}: an unsupported aspect ratio throws UnsupportedAspectRatio and starts no job`, async () => {
+      let jobs = 0;
+      createJob = () => { jobs += 1; return { Job: { Id: 'job-1', Status: 'SUBMITTED' } }; };
+      const ev = {
+        action, aspectRatio: '2:3', ...extra,
+        itemDetails: { id: ITEM_ID, itemType: 'video', mimirDetails: { storage: { s3: { uri: 's3://src/a.mp4' } } } },
+        itemId: ITEM_ID, croppedVideoUri: 's3://out/a.mp4', overlayS3Uri: 's3://out/o.mov',
+      };
+      await assert.rejects(handler(ev), (err) => {
+        assert.equal(err.name, 'UnsupportedAspectRatio');
+        assert.match(err.message, /"2:3" is not supported\. Supported: 9:16, 1:1, 4:5, 16:9/);
+        return true;
+      });
+      assert.equal(jobs, 0);
+    });
+  }
+
   it('throws for an unknown action', async () => {
     await assert.rejects(handler({ action: 'nope' }), /Unknown action: nope/);
   });

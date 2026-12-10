@@ -167,6 +167,11 @@ exports.handler = async (event) => {
       }),
     };
   } catch (error) {
+    // Stays 200 on purpose: Saga calls this endpoint from its own servers, and
+    // what Saga shows a producer for a non-2xx answer is not documented or
+    // observable from here (Mimir, by contrast, shows it as "Failed
+    // triggering ..."; see mimir-handler). The error is logged here, and a run
+    // that starts and then fails trips its state machine's failure alarm.
     console.error('Error:', error);
     return {
       statusCode: 200,

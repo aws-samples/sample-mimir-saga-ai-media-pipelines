@@ -14,7 +14,61 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Upgrade steps
+
+- A deploy now creates one CloudWatch alarm per state machine and, unless
+  the new `AlarmTopicArn` setting names an existing topic, an SNS topic
+  `<prefix>-state-machine-alarms` with no subscriptions. Subscribe to it to
+  be told about failed runs. In Terraform the alarms are no longer optional:
+  with `alarm_sns_topic_arn = null` the module now creates the same topic
+  instead of no alarms. An existing topic must let
+  `cloudwatch.amazonaws.com` publish to it.
+
+### Added
+
+- A failure alarm per state machine, `<prefix>-<workflow>-executions-failed`:
+  ALARM when a run fails or times out within 5 minutes, OK again after a
+  quiet period, both sent to the alarm topic (CDK setting `AlarmTopicArn`,
+  Terraform `alarm_sns_topic_arn`; stack output `StateMachineAlarmTopicArn`).
+  CDK and Terraform create the same alarms
+  ([#90](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/90)).
+- A rough cut that succeeds but misses the spec (the run output's
+  `summary.warnings`, such as `audio-past-v1` or `v1-length-off-target`)
+  leaves one Saga note on the story that lists the warnings in plain words.
+  It uses the failure note's path, dedupe and `ROUGH_CUT_FAILURE_NOTE`
+  switch; a clean cut gets no note and the run still ends SUCCEEDED
+  ([#90](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/90)).
+- Reframe Custom's output carries `degraded: true` and `fallbackReason`
+  when Rekognition failed and the clip was framed as one scene, or when the
+  run fell back to Reframe + Graphics. A clean run's output is unchanged
+  ([#90](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/90)).
+
+### Changed
+
+- A Mimir custom action whose run could not be started now answers `502`
+  (Step Functions refused the start) or `500` (any other error) instead of
+  `200` with `status: "error"`. Mimir shows a non-2xx answer as "Failed
+  triggering <action>: <message>". Saga actions keep `200`, because what
+  Saga shows for a non-2xx answer is not known
+  ([#90](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/90)).
+
 ### Fixed
+
+- Reframe + Graphics no longer puts a BREAKING NEWS graphic on a clip when
+  the category model's reply cannot be parsed or names an unknown category.
+  It uses LOCAL NEWS, the plainest template category, and the
+  classification carries `classificationFallback: true`
+  ([#90](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/90)).
+- Story research no longer writes `(Generation failed: ...)` into a Saga
+  note. A failed research item is left out and the first note gets one line,
+  "N of M items could not be generated"; when every item fails the run ends
+  FAILED (`StoryResearchAllFailed`) instead of SUCCEEDED
+  ([#90](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/90)).
+- Vertical Reframe and Reframe + Graphics refuse an aspect ratio they have no
+  size or template for (`UnsupportedAspectRatio`,
+  `ReframeGraphics.UnsupportedAspectRatio`) instead of rendering it at 9:16.
+  The run ends FAILED naming the ratio; the other ratios still finish
+  ([#90](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/90)).
 
 - Summarize, Chapterize, Vertical Reframe and Reframe + Graphics runs now end
   FAILED when an item (or, for Reframe + Graphics, an aspect ratio) fails.

@@ -160,6 +160,33 @@ run "orchestration_defaults" {
     condition     = aws_bedrockagentcore_gateway_target.mcp_server[0].name == "MimirSagaMcpServer"
     error_message = "gateway target name must match CDK, so MCP tool names are identical"
   }
+  assert {
+    condition     = length(aws_sns_topic.state_machine_alarms) == 0 && length(aws_cloudwatch_metric_alarm.sfn_executions_failed) == 10
+    error_message = "an existing alarm topic: no new topic, one alarm per state machine"
+  }
+  assert {
+    condition = alltrue([for a in aws_cloudwatch_metric_alarm.sfn_executions_failed : (
+      a.alarm_actions == toset(["arn:aws:sns:us-east-1:123456789012:alarms"]) &&
+      a.ok_actions == toset(["arn:aws:sns:us-east-1:123456789012:alarms"])
+    )])
+    error_message = "every alarm notifies alarm_sns_topic_arn on ALARM and OK"
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.sfn_executions_failed["reframe-custom"].alarm_name == "msai-reframe-custom-executions-failed" &&
+      aws_cloudwatch_metric_alarm.sfn_executions_failed["saga-feeds-ingestion-state-machine"].alarm_name == "msai-saga-feeds-ingestion-state-machine-executions-failed"
+    )
+    error_message = "alarm names match the CDK alarms (<prefix>-<key>-executions-failed)"
+  }
+  assert {
+    condition = alltrue([for a in aws_cloudwatch_metric_alarm.sfn_executions_failed : (
+      a.comparison_operator == "GreaterThanThreshold" && a.threshold == 0 && a.evaluation_periods == 1 &&
+      a.treat_missing_data == "notBreaching" &&
+      contains([for q in a.metric_query : q.expression if q.return_data == true], "FILL(failed, 0) + FILL(timedOut, 0)") &&
+      toset(flatten([for q in a.metric_query : [for m in q.metric : "${m.metric_name}/${m.period}/${m.stat}"]])) == toset(["ExecutionsFailed/300/Sum", "ExecutionsTimedOut/300/Sum"])
+    )])
+    error_message = "alarm: failed + timed-out executions > 0 over 5 minutes, like CDK"
+  }
 }
 
 run "orchestration_variants_and_flags_off" {
@@ -181,6 +208,21 @@ run "orchestration_variants_and_flags_off" {
   assert {
     condition     = length(aws_api_gateway_account.this) == 0 && length(aws_bedrockagentcore_gateway.mcp) == 0 && length(aws_lambda_invocation.register_mimir_integrations) == 0
     error_message = "flags"
+  }
+  assert {
+    condition     = length(aws_sns_topic.state_machine_alarms) == 1 && aws_sns_topic.state_machine_alarms[0].name == "msai-state-machine-alarms"
+    error_message = "no alarm_sns_topic_arn: one new topic, named like the CDK topic"
+  }
+  assert {
+    condition = (
+      length(aws_cloudwatch_metric_alarm.sfn_executions_failed) == 10 &&
+      alltrue([for a in aws_cloudwatch_metric_alarm.sfn_executions_failed : a.alarm_actions == toset([aws_sns_topic.state_machine_alarms[0].arn])])
+    )
+    error_message = "no alarm_sns_topic_arn: the alarms still exist and notify the new topic"
+  }
+  assert {
+    condition     = strcontains(aws_sns_topic_policy.state_machine_alarms[0].policy, "cloudwatch.amazonaws.com") && strcontains(aws_sns_topic_policy.state_machine_alarms[0].policy, "aws:SecureTransport")
+    error_message = "topic policy: CloudWatch may publish, and TLS is required (as CDK enforceSSL)"
   }
 }
 

@@ -14,6 +14,7 @@ import { Construct } from 'constructs';
 import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { valueLessSecret } from './constructs/value-less-secret';
 import { stateMachineDefinition } from './state-machine-definition';
+import { addStateMachineFailureAlarm, importAlarmTopic } from './state-machine-alarms';
 
 
 export interface SagaFeedsStackProps extends cdk.StackProps {
@@ -383,5 +384,9 @@ export class SagaFeedsStack extends cdk.Stack {
       value: stateMachine.stateMachineArn,
       description: 'ARN of the feeds processing state machine'
     });
+
+    // Failure alarm on the topic CoreStack creates (or alarmTopicArn).
+    addStateMachineFailureAlarm(this, 'SagaFeedsIngestionFailedAlarm', resourcePrefix,
+      'saga-feeds-ingestion-state-machine', stateMachine, importAlarmTopic(this, resourcePrefix));
   }
 }
