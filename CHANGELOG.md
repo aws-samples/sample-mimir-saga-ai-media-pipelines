@@ -14,15 +14,52 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-10
+
+A patch release that makes failed runs fail loudly. Summarize, Chapterize,
+Vertical Reframe and Reframe + Graphics runs end FAILED when an item fails
+instead of SUCCEEDED with the item missing, and nothing writes error text
+into Mimir or Saga any more
+([#89](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/89)).
+Every state machine gets a failure alarm, an off-spec rough cut leaves a
+Saga note, and Reframe Custom reports when it fell back
+([#90](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/90)).
+
 ### Upgrade steps
 
-- A deploy now creates one CloudWatch alarm per state machine and, unless
-  the new `AlarmTopicArn` setting names an existing topic, an SNS topic
-  `<prefix>-state-machine-alarms` with no subscriptions. Subscribe to it to
-  be told about failed runs. In Terraform the alarms are no longer optional:
-  with `alarm_sns_topic_arn = null` the module now creates the same topic
-  instead of no alarms. An existing topic must let
+- **Pipeline template changed: no.** `scripts/deploy-pipeline.yaml` is the
+  same in v1.2.0 and v1.2.1. Redeploy with the current pipeline stack; see
+  the [short path](docs/UPGRADING.md#pipeline-template-changed-no).
+- A deploy now creates one CloudWatch alarm per state machine (10 with the
+  Saga feeds on) and, unless the new optional `AlarmTopicArn` setting names
+  an existing topic, an SNS topic `<prefix>-state-machine-alarms` with no
+  subscriptions. Subscribe to it to be told about failed runs. The alarms
+  cost about $1 a month per deployment. An existing topic must let
   `cloudwatch.amazonaws.com` publish to it.
+- Terraform: the alarms are no longer optional. With
+  `alarm_sns_topic_arn = null` the module now creates the same SNS topic
+  and 10 alarms, where before it created none.
+- Behaviour changes producers and integrations may notice:
+  - A multi-item Summarize, Chapterize, Vertical Reframe or Reframe +
+    Graphics run now ends FAILED when any item (or aspect ratio) fails,
+    even though the other items finished and were written.
+  - The Mimir custom-action endpoint answers `502` (the run could not be
+    started) or `500` (any other error) instead of `200` with
+    `status: "error"`. Mimir shows it as "Failed triggering <action>".
+    Saga actions still answer `200`.
+  - Vertical Reframe and Reframe + Graphics refuse an aspect ratio they
+    have no size or template for, instead of rendering it at 9:16.
+  - When the category model's reply cannot be used, Reframe + Graphics
+    falls back to the LOCAL NEWS graphic instead of BREAKING NEWS.
+
+### Known issues
+
+- Saga custom actions still answer `200` when a run could not be started,
+  and a start that never happens raises no alarm (it is in the Lambda log
+  only).
+- The alarms do not count aborted runs (`ExecutionsAborted`).
+- Producers see a rough cut's failure or warning note only when the stack's
+  Saga key is org-scoped (unchanged from v1.2.0).
 
 ### Added
 
@@ -69,7 +106,6 @@ upgrade to that version; a version without it needs only a redeploy. The
   `ReframeGraphics.UnsupportedAspectRatio`) instead of rendering it at 9:16.
   The run ends FAILED naming the ratio; the other ratios still finish
   ([#90](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/90)).
-
 - Summarize, Chapterize, Vertical Reframe and Reframe + Graphics runs now end
   FAILED when an item (or, for Reframe + Graphics, an aspect ratio) fails.
   They used to end SUCCEEDED with the item missing. The other items still
@@ -840,7 +876,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.4...v1.2.0
 [1.1.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.2...v1.1.3
