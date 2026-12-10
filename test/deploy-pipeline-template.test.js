@@ -198,6 +198,23 @@ describe('deploy-pipeline.yaml existing secrets', () => {
     assert.equal((template.match(/Type: AWS::SecretsManager::Secret$/gm) || []).length, 2);
   });
 
+  // A NoEcho key kept with UsePreviousValue reads as '' in Rules, so the
+  // not-both Rules let it through on an update; the conditions must let the
+  // ARN win instead (live change set pr92-rules-check, F5).
+  it('lets the ARN win over a kept pasted key', () => {
+    for (const [value, arn] of [['MimirApiKey', 'MimirApiKeySecretArn'], ['SagaApiKey', 'SagaApiKeySecretArn']]) {
+      assert.match(template, new RegExp(`^  Has${value}: !And \\[!Not \\[!Equals \\[!Ref ${value}, ''\\]\\], !Equals \\[!Ref ${arn}, ''\\]\\]$`, 'm'), `Has${value}`);
+      // Seed copy only on Has<value>, build variable: seed copy first, else the ARN.
+      assert.match(template, new RegExp(`- !If\\n\\s+- Has${value}\\n\\s+- Name: (MSAI_\\w+)\\n\\s+Type: SECRETS_MANAGER\\n\\s+Value: !Ref ${value}Secret\\n\\s+- !If\\n\\s+- Has${arn}\\n\\s+- Name: \\1\\n\\s+Type: SECRETS_MANAGER\\n\\s+Value: !Ref ${arn}\\n\\s+- !Ref AWS::NoValue\\n`), `${value} build variable`);
+      assert.match(template, new RegExp(`!If \\[Has${value}, !Ref ${value}Secret, !Ref AWS::NoValue\\]`), `${value} policy`);
+      // Nothing else references the seed copy outside its condition.
+      const refs = template.match(new RegExp(`!Ref ${value}Secret\\b`, 'g')) || [];
+      assert.equal(refs.length, 3, `${value}Secret refs: env var, policy, output`);
+    }
+    assert.match(template, /^  MimirApiKeySecretArn:\n    Condition: HasMimirApiKey\n/m);
+    assert.match(template, /^  SagaApiKeySecretArn:\n    Condition: HasSagaApiKey\n/m);
+  });
+
   it('points the build at each existing secret by its ARN', () => {
     for (const [env, arn] of [['MSAI_MIMIR_API_KEY', 'MimirApiKeySecretArn'], ['MSAI_SAGA_API_KEY', 'SagaApiKeySecretArn'], ['MSAI_SAGA_API_URL', 'SagaApiUrlSecretArn']]) {
       assert.match(template, new RegExp(`- Name: ${env}\\n\\s+Type: SECRETS_MANAGER\\n\\s+Value: !Ref ${arn}\\n`), env);

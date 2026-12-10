@@ -164,7 +164,8 @@ Parameters:
       secret string is the Mimir API key as plain text (not JSON). When set,
       leave MimirApiKey blank: no secret is created for the key, the build
       and the deployed functions read this secret, and the key is never
-      copied into parameters.json, SSM or another secret.
+      copied into parameters.json, SSM or another secret. A MimirApiKey
+      kept from before is ignored and the stack's copy of it is deleted.
 
   SagaApiKeySecretArn:
     Type: String
@@ -173,8 +174,9 @@ Parameters:
     ConstraintDescription: 'Must be blank or a complete Secrets Manager secret ARN (ending in the 6-character suffix)'
     Description: >
       Optional. Complete ARN of an existing secret whose secret string is the
-      Saga API key as plain text (not JSON). When set, leave SagaApiKey blank.
-      The Saga wire feeds read it too.
+      Saga API key as plain text (not JSON). When set, leave SagaApiKey blank:
+      a SagaApiKey kept from before is ignored and the stack's copy of it is
+      deleted. The Saga wire feeds read it too.
 
   SagaApiUrlSecretArn:
     Type: String
@@ -184,7 +186,7 @@ Parameters:
     Description: >
       Optional. Complete ARN of an existing secret whose secret string is the
       Saga API base URL as plain text (not JSON). When set, leave SagaApiUrl
-      blank. The Saga wire feeds read it too.
+      blank: the build ignores it. The Saga wire feeds read it too.
 
   SecretsKmsKeyArns:
     Type: String
@@ -458,7 +460,9 @@ Rules:
         AssertDescription: Set both EmbeddingsFilterField and EmbeddingsFilterValues, or leave both blank to embed every video item.
 
   # Each value comes either from its parameter or from an existing secret,
-  # never both: one of the two would be silently ignored.
+  # never both: one of the two would be silently ignored. These refuse two
+  # explicit values only; a UsePreviousValue NoEcho key reads as '' here, so
+  # the Has*ApiKey conditions below also let the ARN win.
   MimirApiKeyOrSecretArn:
     Assertions:
       - Assert: !Or
@@ -484,8 +488,12 @@ Rules:
 
 Conditions:
   HasGitHubToken: !Not [!Equals [!Ref GitHubTokenSecretName, '']]
-  HasMimirApiKey: !Not [!Equals [!Ref MimirApiKey, '']]
-  HasSagaApiKey: !Not [!Equals [!Ref SagaApiKey, '']]
+  # The ARN wins over a pasted value. On an update, a NoEcho key kept with
+  # UsePreviousValue (the console's "Use existing value") reads as '' in Rules,
+  # so the not-both Rules above cannot refuse it; these conditions then drop
+  # the stack's seed copy and point the build at the existing secret only.
+  HasMimirApiKey: !And [!Not [!Equals [!Ref MimirApiKey, '']], !Equals [!Ref MimirApiKeySecretArn, '']]
+  HasSagaApiKey: !And [!Not [!Equals [!Ref SagaApiKey, '']], !Equals [!Ref SagaApiKeySecretArn, '']]
   HasMimirApiKeySecretArn: !Not [!Equals [!Ref MimirApiKeySecretArn, '']]
   HasSagaApiKeySecretArn: !Not [!Equals [!Ref SagaApiKeySecretArn, '']]
   HasSagaApiUrlSecretArn: !Not [!Equals [!Ref SagaApiUrlSecretArn, '']]

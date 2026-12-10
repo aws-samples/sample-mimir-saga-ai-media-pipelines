@@ -58,6 +58,18 @@ upgrade to that version; a version without it needs only a redeploy. The
   secret that holds JSON, a wrong path or stage). It moved to
   `scripts/saga-smoke-test.sh` and is skipped after a failed build.
 
+- One-click pipeline: an existing secret ARN now wins over a pasted key kept
+  from before. On a stack update, a `MimirApiKey` or `SagaApiKey` kept with
+  "Use existing value" (`UsePreviousValue`) reads as blank in the template
+  Rules, so the "not both" Rule let it through together with its
+  `*SecretArn`, and the stack kept its seed copy and the build role's read on
+  it. Now the key is ignored when its ARN is set and the seed copy is
+  deleted; the Rule still refuses two explicit values. README "Using
+  existing secrets" says so, adds the steps to go back to pasted values, and
+  no longer says a stack update can never delete a key. Fixes the second
+  v1.3.0 known issue
+  ([#95](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/95)).
+
 ## [1.3.0] - 2026-12-10
 
 A minor release. The one-click pipeline template exposes every deploy
