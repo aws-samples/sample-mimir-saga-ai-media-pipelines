@@ -14,7 +14,7 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
-## [1.2.1] - TBD
+## [1.2.1] - 2026-12-10
 
 A patch release that makes failed runs fail loudly. Summarize, Chapterize,
 Vertical Reframe and Reframe + Graphics runs end FAILED when an item fails
