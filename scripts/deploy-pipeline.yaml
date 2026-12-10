@@ -59,6 +59,7 @@ Metadata:
         Parameters:
           - CostAllocationTags
           - WorkflowTagKey
+          - EnableBedrockInferenceProfiles
       - Label:
           default: "Deployment Source"
         Parameters:
@@ -118,6 +119,8 @@ Metadata:
         default: "Cost Allocation Tags (optional, Key=Value,Key2=Value2)"
       WorkflowTagKey:
         default: "Workflow Tag Key ('none' = no workflow tag)"
+      EnableBedrockInferenceProfiles:
+        default: "Enable Tagged Bedrock Inference Profiles"
       RepoUrl:
         default: "Git Repository URL"
       GitBranch:
@@ -397,6 +400,17 @@ Parameters:
       rough-cut, summarize, shared). 'none' turns the tag off. Seeds SSM on
       the first build only; later, change it with MSAI_PARAM_OVERRIDES.
 
+  EnableBedrockInferenceProfiles:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >
+      When 'true', the deploy creates one tagged Bedrock application inference
+      profile per workflow and model, and the pipeline calls the models
+      through them so Bedrock spend carries the tags. Set to 'false' in a
+      Region or account without application inference profiles; the models
+      are then called by model id. Seeds SSM on the first build only.
+
   RepoUrl:
     Type: String
     Default: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines.git
@@ -656,6 +670,8 @@ Resources:
             Value: !Ref CostAllocationTags
           - Name: MSAI_WORKFLOW_TAG_KEY
             Value: !Ref WorkflowTagKey
+          - Name: MSAI_ENABLE_BEDROCK_INFERENCE_PROFILES
+            Value: !Ref EnableBedrockInferenceProfiles
           - Name: MSAI_PARAM_OVERRIDES
             Value: '{}'
       Source:
@@ -764,7 +780,8 @@ Resources:
                         PollyEngine: process.env.MSAI_POLLY_ENGINE || 'generative',
                         PollyVoiceId: process.env.MSAI_POLLY_VOICE_ID || 'Stephen',
                         CostAllocationTags: process.env.MSAI_COST_ALLOCATION_TAGS || '',
-                        WorkflowTagKey: process.env.MSAI_WORKFLOW_TAG_KEY || 'MimirSagaWorkflow'
+                        WorkflowTagKey: process.env.MSAI_WORKFLOW_TAG_KEY || 'MimirSagaWorkflow',
+                        EnableBedrockInferenceProfiles: process.env.MSAI_ENABLE_BEDROCK_INFERENCE_PROFILES || 'true'
                       };
                       for (const [key, value] of Object.entries(values)) {
                         const p = params.find(p => p.ParameterKey === key);

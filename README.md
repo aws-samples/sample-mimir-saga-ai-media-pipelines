@@ -224,6 +224,7 @@ Every deploy setting of `parameters.json` is a parameter of the pipeline stack, 
 | `PollyEngine`, `PollyVoiceId` | `generative`, `Stephen` | AI voice-over voice |
 | `CostAllocationTags` | blank | Your own cost allocation tags, `Key=Value,Key2=Value2` or a JSON object (at most 48); see [Cost allocation](#cost-allocation). Activate the keys in the payer account's Billing console to see them in Cost Explorer |
 | `WorkflowTagKey` | `MimirSagaWorkflow` | Key of the tag naming each resource's workflow; `none` turns it off. See [Cost allocation](#cost-allocation) |
+| `EnableBedrockInferenceProfiles` | `true` | Call the Bedrock models through tagged application inference profiles, so Bedrock cost carries the tags; `false` in a Region or account without them. See [Cost allocation](#cost-allocation) |
 | `RepoUrl`, `GitBranch`, `GitHubTokenSecretName` | this repo, `main`, blank | Deployment source |
 
 ### Using existing secrets
@@ -259,7 +260,7 @@ Unlike the other parameters, the ARNs apply on every build: an existing pipeline
      { "ParameterKey": "MimirAllowedTenant", "ParameterValue": "<your-mimir-tenant-id>" }
    ]
    ```
-   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency`, `AlarmTopicArn`, and `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn`, `SecretsKmsKeyArns` to [use existing secrets](#using-existing-secrets) instead of `MimirApiKey`, `SagaApiKey` and `SagaApiUrl` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
+   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency`, `AlarmTopicArn`, and `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn`, `SecretsKmsKeyArns` to [use existing secrets](#using-existing-secrets) instead of `MimirApiKey`, `SagaApiKey` and `SagaApiUrl`, and `CostAllocationTags`, `WorkflowTagKey`, `EnableBedrockInferenceProfiles` for [Cost allocation](#cost-allocation) — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
 3. Install dependencies:
    ```bash
    npm install

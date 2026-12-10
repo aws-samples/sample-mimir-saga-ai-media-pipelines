@@ -273,10 +273,11 @@ describe('deploy-pipeline.yaml buildspec', () => {
   });
 
   it('seeds the cost allocation settings, and a blank tag list is one the app accepts', () => {
-    // parameters.example.json gets CostAllocationTags and WorkflowTagKey with
-    // the cost allocation change (lib/cost-allocation.ts); add them where it
-    // has not, so the seeding is tested either way.
-    const COST = { CostAllocationTags: '', WorkflowTagKey: 'MimirSagaWorkflow' };
+    // parameters.example.json gets CostAllocationTags, WorkflowTagKey and
+    // EnableBedrockInferenceProfiles with the cost allocation change
+    // (lib/cost-allocation.ts); add them where it has not, so the seeding is
+    // tested either way.
+    const COST = { CostAllocationTags: '', WorkflowTagKey: 'MimirSagaWorkflow', EnableBedrockInferenceProfiles: 'true' };
     const seed = (env, entries) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-cost-'));
       try {
@@ -298,14 +299,20 @@ describe('deploy-pipeline.yaml buildspec', () => {
     assert.equal(params.WorkflowTagKey.AllowedPattern, undefined, 'validation is the app\'s');
     assert.equal(envFromParam.CostAllocationTags, 'MSAI_COST_ALLOCATION_TAGS');
     assert.equal(envFromParam.WorkflowTagKey, 'MSAI_WORKFLOW_TAG_KEY');
+    assert.equal(params.EnableBedrockInferenceProfiles.Type, 'String');
+    assert.equal(params.EnableBedrockInferenceProfiles.Default, 'true');
+    assert.match(params.EnableBedrockInferenceProfiles.block, /^    AllowedValues: \['true', 'false'\]$/m);
+    assert.equal(envFromParam.EnableBedrockInferenceProfiles, 'MSAI_ENABLE_BEDROCK_INFERENCE_PROFILES');
 
     const defaults = seed(buildEnv(keys), withCost);
     assert.equal(defaults.CostAllocationTags, '');
     assert.equal(defaults.WorkflowTagKey, 'MimirSagaWorkflow');
+    assert.equal(defaults.EnableBedrockInferenceProfiles, 'true');
 
-    const set = seed(buildEnv({ ...keys, CostAllocationTags: 'CostCenter=1234,Team=news', WorkflowTagKey: 'none' }), withCost);
+    const set = seed(buildEnv({ ...keys, CostAllocationTags: 'CostCenter=1234,Team=news', WorkflowTagKey: 'none', EnableBedrockInferenceProfiles: 'false' }), withCost);
     assert.equal(set.CostAllocationTags, 'CostCenter=1234,Team=news');
     assert.equal(set.WorkflowTagKey, 'none');
+    assert.equal(set.EnableBedrockInferenceProfiles, 'false');
 
     const json = '{"CostCenter":"1234"}';
     const overridden = seed({ ...buildEnv({ ...keys, CostAllocationTags: 'CostCenter=1' }), MSAI_PARAM_OVERRIDES: JSON.stringify({ CostAllocationTags: json }) }, withCost);
@@ -314,16 +321,19 @@ describe('deploy-pipeline.yaml buildspec', () => {
     // Without the keys in the config (an app without cost allocation), the
     // seeding adds none, so the settings are not passed to it.
     const without = seed(buildEnv({ ...keys, CostAllocationTags: 'CostCenter=1234' }), example.filter((p) => !(p.ParameterKey in COST)));
-    assert.ok(!('CostAllocationTags' in without) && !('WorkflowTagKey' in without));
+    for (const k of Object.keys(COST)) assert.ok(!(k in without), k);
 
     const lib = path.join(root, 'lib', 'cost-allocation.ts');
     if (fs.existsSync(lib)) {
       require('ts-node').register({ transpileOnly: true, compilerOptions: { module: 'commonjs' } });
-      const { parseCostAllocationTags, resolveWorkflowTagKey } = require(lib);
+      const { parseCostAllocationTags, resolveWorkflowTagKey, costAllocationSettings } = require(lib);
       assert.deepEqual(parseCostAllocationTags(defaults.CostAllocationTags), {});
       assert.equal(resolveWorkflowTagKey(defaults.WorkflowTagKey), 'MimirSagaWorkflow');
       assert.deepEqual(parseCostAllocationTags(set.CostAllocationTags), { CostCenter: '1234', Team: 'news' });
       assert.equal(resolveWorkflowTagKey(set.WorkflowTagKey), '');
+      const profiles = (v) => costAllocationSettings({ node: { tryGetContext: (k) => (k === 'enableBedrockInferenceProfiles' ? v : undefined) } }).inferenceProfiles;
+      assert.equal(profiles(defaults.EnableBedrockInferenceProfiles), true);
+      assert.equal(profiles(set.EnableBedrockInferenceProfiles), false);
     }
   });
 
