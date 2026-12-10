@@ -390,6 +390,10 @@ run "cost_allocation_job_tags_and_inference_profiles" {
     error_message = "A system inference profile id copies the inference profile ARN; a foundation model id the foundation-model ARN."
   }
   assert {
+    condition     = alltrue([for p in aws_bedrock_inference_profile.this : can(regex("^([0-9a-zA-Z:.][ _-]?)+$", p.description)) && can(regex("^([0-9a-zA-Z][ _-]?)+$", p.name))])
+    error_message = "Profile name and description must match the Bedrock API patterns."
+  }
+  assert {
     condition = (
       aws_lambda_function.this["transcribe-handler"].environment[0].variables["COST_ALLOCATION_TAGS"] == jsonencode({ Environment = "test" })
       && aws_lambda_function.this["transcribe-handler"].environment[0].variables["WORKFLOW_TAG_KEY"] == "MimirSagaWorkflow"

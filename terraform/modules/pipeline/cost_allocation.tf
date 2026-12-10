@@ -93,8 +93,9 @@ locals {
 resource "aws_bedrock_inference_profile" "this" {
   for_each = local.bedrock_profile_definitions
 
-  name        = "${var.name_prefix}-${each.key}"
-  description = "${each.value.workflow} workflow: ${local.bedrock_profile_models[each.key]} (cost allocation)"
+  name = "${var.name_prefix}-${each.key}"
+  # The API allows only ^([0-9a-zA-Z:.][ _-]?)+$ here (no parentheses or commas).
+  description = "Cost allocation for the ${each.value.workflow} workflow calling ${local.bedrock_profile_models[each.key]}"
 
   model_source {
     copy_from = (

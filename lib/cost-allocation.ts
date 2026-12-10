@@ -325,7 +325,8 @@ export function createInferenceProfiles(
       const modelId = def.model === 'agent-model' ? agentModelId : def.model;
       const profile = new bedrock.CfnApplicationInferenceProfile(scope, `InferenceProfile-${key}`, {
         inferenceProfileName: `${prefix}-${key}`,
-        description: `${def.workflow} workflow: ${modelId} (cost allocation)`,
+        // Description allows only ^([0-9a-zA-Z:.][ _-]?)+$ (no parentheses or commas).
+        description: `Cost allocation for the ${def.workflow} workflow calling ${modelId}`,
         modelSource: { copyFrom: modelSourceArn(stack, modelId) },
       });
       for (const c of consumers) {

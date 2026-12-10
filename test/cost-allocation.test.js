@@ -200,6 +200,11 @@ describe('synthesized app (cdk.out)', () => {
   it('creates one inference profile per profile entry and passes them to their consumers', () => {
     const profiles = resources.filter((r) => r.Type === 'AWS::Bedrock::ApplicationInferenceProfile');
     assert.equal(profiles.length, Object.keys(map.bedrockProfiles.profiles).length);
+    // CloudFormation early validation patterns of AWS::Bedrock::ApplicationInferenceProfile.
+    for (const p of profiles) {
+      assert.match(p.Properties.Description, /^([0-9a-zA-Z:.][ _-]?)+$/, p.Properties.Description);
+      assert.match(p.Properties.InferenceProfileName, /^([0-9a-zA-Z][ _-]?)+$/, p.Properties.InferenceProfileName);
+    }
     for (const key of ['summarizer-handler-infra', 'chapterize-handler', 'story-research-handler', 'classify-category-handler', 'reframe-custom-scene-analysis-handler']) {
       const f = resources.find((r) => r.Type === 'AWS::Lambda::Function' && r.Properties.FunctionName === `msai-${key}`);
       assert.ok(f.Properties.Environment.Variables.BEDROCK_INFERENCE_PROFILES, key);
