@@ -104,6 +104,22 @@ Saga note, and Reframe Custom reports when it fell back
   when Rekognition failed and the clip was framed as one scene, or when the
   run fell back to Reframe + Graphics. A clean run's output is unchanged
   ([#90](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/90)).
+- The one-click pipeline template (`scripts/deploy-pipeline.yaml`) has a
+  parameter for every deploy setting: `MimirAllowedAudience`,
+  `EnableSagaFeeds`, `AlarmTopicArn`, `EnableEmbeddingsWebhook`,
+  `EmbeddingsFilterField`, `EmbeddingsFilterValues`,
+  `EmbeddingsFilterFieldKey`, `RoughCutEmbedConcurrency`, `PollyEngine` and
+  `PollyVoiceId`, each with the app's own default and validation, seeding
+  `parameters.json` on the first build like the others.
+- Existing secrets for the Mimir API key, Saga API key and Saga API URL:
+  `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn` and
+  `SecretsKmsKeyArns`, in the pipeline template, `parameters.json` and the
+  CDK app, as Terraform's `mimir_api_key_secret_arn` and co. The stacks
+  import the given secrets instead of creating them, every reader is granted
+  exactly those ARNs (plus `kms:Decrypt` through Secrets Manager on the
+  listed keys), and no copy of a value is written anywhere. `SagaApiUrl` is
+  no longer required on the pipeline stack when `SagaApiUrlSecretArn` is set.
+  The drift check compares this case too (`--existing-secrets`).
 
 ### Changed
 

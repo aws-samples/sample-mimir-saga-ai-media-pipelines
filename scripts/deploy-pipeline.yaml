@@ -18,6 +18,13 @@ Metadata:
           - MimirApiKey
           - SagaApiKey
       - Label:
+          default: "Existing Secrets (instead of pasting the values)"
+        Parameters:
+          - MimirApiKeySecretArn
+          - SagaApiKeySecretArn
+          - SagaApiUrlSecretArn
+          - SecretsKmsKeyArns
+      - Label:
           default: "Platform Settings"
         Parameters:
           - MimirInstance
@@ -25,6 +32,7 @@ Metadata:
           - SummaryFieldName
           - EnableTranscribeFallback
           - MimirAllowedIssuer
+          - MimirAllowedAudience
           - MimirAllowedTenant
       - Label:
           default: "Application Settings"
@@ -32,6 +40,21 @@ Metadata:
           - ProductName
           - VisibilityGroupMap
           - GraphicsTemplatePrefix
+          - EnableSagaFeeds
+          - AlarmTopicArn
+      - Label:
+          default: "Embeddings"
+        Parameters:
+          - EnableEmbeddingsWebhook
+          - EmbeddingsFilterField
+          - EmbeddingsFilterValues
+          - EmbeddingsFilterFieldKey
+          - RoughCutEmbedConcurrency
+      - Label:
+          default: "AI Voice-over"
+        Parameters:
+          - PollyEngine
+          - PollyVoiceId
       - Label:
           default: "Deployment Source"
         Parameters:
@@ -43,6 +66,14 @@ Metadata:
         default: "Mimir API Key"
       SagaApiKey:
         default: "Saga API Key"
+      MimirApiKeySecretArn:
+        default: "Existing Mimir API Key Secret ARN"
+      SagaApiKeySecretArn:
+        default: "Existing Saga API Key Secret ARN"
+      SagaApiUrlSecretArn:
+        default: "Existing Saga API URL Secret ARN"
+      SecretsKmsKeyArns:
+        default: "KMS Key ARNs of the Existing Secrets (comma-separated)"
       MimirInstance:
         default: "Mimir Instance (e.g., us)"
       SagaApiUrl:
@@ -53,6 +84,8 @@ Metadata:
         default: "Enable Transcribe Fallback"
       MimirAllowedIssuer:
         default: "Allowed Cognito Issuer (blank = derive from Mimir)"
+      MimirAllowedAudience:
+        default: "Allowed Mimir App Client IDs (blank = derive from Mimir)"
       MimirAllowedTenant:
         default: "Mimir Tenant ID (recommended)"
       ProductName:
@@ -61,6 +94,24 @@ Metadata:
         default: "Visibility Group Map (optional JSON)"
       GraphicsTemplatePrefix:
         default: "Graphics Template Prefix"
+      EnableSagaFeeds:
+        default: "Enable Saga Wire Feeds"
+      AlarmTopicArn:
+        default: "Alarm SNS Topic ARN (blank = create one)"
+      EnableEmbeddingsWebhook:
+        default: "Register Embeddings Webhook"
+      EmbeddingsFilterField:
+        default: "Embeddings Filter Field (optional)"
+      EmbeddingsFilterValues:
+        default: "Embeddings Filter Values (optional)"
+      EmbeddingsFilterFieldKey:
+        default: "Embeddings Filter formData Key (usually blank)"
+      RoughCutEmbedConcurrency:
+        default: "Rough Cut Embed Concurrency (1-30)"
+      PollyEngine:
+        default: "Polly Engine"
+      PollyVoiceId:
+        default: "Polly Voice ID"
       RepoUrl:
         default: "Git Repository URL"
       GitBranch:
@@ -75,19 +126,65 @@ Parameters:
     NoEcho: true
     Description: >
       Mimir API key (format: sakm.<identifier>.<secret>). Required on first
-      deploy. Stored in a Secrets Manager secret that the CodeBuild project
-      references; the value is never written to the project definition.
-      Leave blank only if you pre-populate the SSM config parameter (see
-      stack outputs) - a blank value creates no secret.
+      deploy unless MimirApiKeySecretArn is set. Stored in a Secrets Manager
+      secret that the CodeBuild project references; the value is never
+      written to the project definition. Leave blank when you give
+      MimirApiKeySecretArn, or if you pre-populate the SSM config parameter
+      (see stack outputs) - a blank value creates no secret.
 
   SagaApiKey:
     Type: String
     Default: ''
     NoEcho: true
     Description: >
-      Saga API key. Required on first deploy. Stored in a Secrets Manager
-      secret that the CodeBuild project references. Leave blank only if you
+      Saga API key. Required on first deploy unless SagaApiKeySecretArn is
+      set. Stored in a Secrets Manager secret that the CodeBuild project
+      references. Leave blank when you give SagaApiKeySecretArn, or if you
       pre-populate the SSM config parameter - a blank value creates no secret.
+
+  MimirApiKeySecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:\d{12}:secret:.+$'
+    ConstraintDescription: 'Must be blank or a complete Secrets Manager secret ARN (ending in the 6-character suffix)'
+    Description: >
+      Optional. Complete ARN of an existing Secrets Manager secret whose
+      secret string is the Mimir API key as plain text (not JSON). When set,
+      leave MimirApiKey blank: no secret is created for the key, the build
+      and the deployed functions read this secret, and the key is never
+      copied into parameters.json, SSM or another secret.
+
+  SagaApiKeySecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:\d{12}:secret:.+$'
+    ConstraintDescription: 'Must be blank or a complete Secrets Manager secret ARN (ending in the 6-character suffix)'
+    Description: >
+      Optional. Complete ARN of an existing secret whose secret string is the
+      Saga API key as plain text (not JSON). When set, leave SagaApiKey blank.
+      The Saga wire feeds read it too.
+
+  SagaApiUrlSecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:\d{12}:secret:.+$'
+    ConstraintDescription: 'Must be blank or a complete Secrets Manager secret ARN (ending in the 6-character suffix)'
+    Description: >
+      Optional. Complete ARN of an existing secret whose secret string is the
+      Saga API base URL as plain text (not JSON). When set, leave SagaApiUrl
+      blank. The Saga wire feeds read it too.
+
+  SecretsKmsKeyArns:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key/[A-Za-z0-9-]+(,arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key/[A-Za-z0-9-]+)*$'
+    ConstraintDescription: 'Must be blank or comma-separated KMS key ARNs, with no spaces'
+    Description: >
+      Optional. Customer managed KMS keys (comma-separated key ARNs, no
+      spaces) that encrypt the existing secrets above. The build role and
+      every deployed role that reads one of those secrets get kms:Decrypt on
+      these keys, through Secrets Manager only. Not needed for secrets
+      encrypted with the AWS managed key aws/secretsmanager.
 
   MimirInstance:
     Type: String
@@ -98,9 +195,10 @@ Parameters:
 
   SagaApiUrl:
     Type: String
-    AllowedPattern: ^https?://.+
+    Default: ''
+    AllowedPattern: ^$|^https?://.+
     Description: >
-      Base URL for the Saga API. This is the Saga REST API (an API Gateway
+      Base URL for the Saga API. Required unless SagaApiUrlSecretArn is set. This is the Saga REST API (an API Gateway
       invoke URL in the form https://<id>.execute-api.<region>.amazonaws.com/v1),
       NOT the Mimir web URL (https://<instance>.mjoll.no). The two services
       live at different endpoints — using Mimir's URL here will cause every
@@ -132,6 +230,18 @@ Parameters:
       Leave blank to derive it from Mimir's public config
       (https://<MimirInstance>.mjoll.no/api/v1) at deploy time. Set it only to
       override (e.g., https://cognito-idp.us-east-1.amazonaws.com/us-east-1_XXXXXXXXX).
+
+  MimirAllowedAudience:
+    Type: String
+    Default: ''
+    AllowedPattern: '^[A-Za-z0-9_+, ]*$'
+    ConstraintDescription: 'Must be blank or comma-separated Cognito app client IDs'
+    Description: >
+      Leave blank to derive it from the same Mimir public config at deploy
+      time (clientConfig.appClientId). Comma-separated Mimir app client IDs
+      (the ID token's 'aud' claim). The client is shared by all tenants in a
+      Mimir region, so this is not a tenant check. Seeds SSM on the first
+      build only; later, change it with MSAI_PARAM_OVERRIDES.
 
   MimirAllowedTenant:
     Type: String
@@ -170,6 +280,103 @@ Parameters:
       you upload yourself, so the deploy never overwrites it. Seeds SSM on
       the first build only; later, change it with MSAI_PARAM_OVERRIDES.
 
+  # Each setting below seeds parameters.json (and so SSM) on the first build
+  # only, like the ones above. Defaults are the app's own defaults, so a
+  # deploy with them behaves exactly as a deploy without the setting.
+  EnableSagaFeeds:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >
+      When 'true', the deploy includes the Saga wire feeds: SagaFeedsStack, the
+      feed-items table and the Mimir item-create / item-change feed webhooks.
+      Set to 'false' when feeds run elsewhere; deploy.sh then skips
+      SagaFeedsStack. Switching an existing deployment to 'false' does not
+      delete SagaFeedsStack (delete it in CloudFormation) and keeps the
+      feed-items table (RETAIN). Seeds SSM on the first build only; later,
+      change it with MSAI_PARAM_OVERRIDES.
+
+  AlarmTopicArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]{1,256}$'
+    ConstraintDescription: 'Must be blank or an SNS topic ARN'
+    Description: >
+      Optional. Existing SNS topic for the state machine failure alarms (one
+      CloudWatch alarm per state machine). Blank creates the topic
+      <prefix>-state-machine-alarms with no subscriptions: subscribe to it to
+      be told about failed runs. An existing topic's policy must let
+      cloudwatch.amazonaws.com publish to it. Seeds SSM on the first build
+      only; later, change it with MSAI_PARAM_OVERRIDES.
+
+  EnableEmbeddingsWebhook:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >
+      When 'true', the deploy registers the Mimir 'Embed Video Content'
+      webhook so new video items are embedded automatically. 'false'
+      registers none (an existing one is removed on deploy). Seeds SSM on the
+      first build only; later, change it with MSAI_PARAM_OVERRIDES.
+
+  EmbeddingsFilterField:
+    Type: String
+    Default: ''
+    Description: >
+      Optional. Mimir metadata fieldId (from the metadata form definition, not
+      the UI label), e.g. Station, that decides which video items get
+      embeddings. Set together with EmbeddingsFilterValues, or leave both
+      blank to embed every video item. Seeds SSM on the first build only.
+
+  EmbeddingsFilterValues:
+    Type: String
+    Default: ''
+    Description: >
+      Optional. Comma-separated values of EmbeddingsFilterField to embed, e.g.
+      STATION1 or STATION1,STATION2. Exact, case-sensitive match on the stored
+      field value. One Mimir webhook is registered per value. Seeds SSM on the
+      first build only.
+
+  EmbeddingsFilterFieldKey:
+    Type: String
+    Default: ''
+    Description: >
+      Optional, usually blank. Explicit metadata.formData key (e.g. the field
+      UUID) for the pipeline's defensive filter check. Used only when
+      EmbeddingsFilterField is set. Seeds SSM on the first build only.
+
+  RoughCutEmbedConcurrency:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    MaxValue: 30
+    Description: >
+      How many clips the rough cut embeds at once when a story has clips with
+      no embeddings yet. Bedrock allows 30 concurrent Nova 2 Multimodal
+      Embeddings async jobs per account and Region (not adjustable), shared
+      with the Embed Video Content pipeline; the default 10 leaves 20 for it.
+      Seeds SSM on the first build only; later, change it with
+      MSAI_PARAM_OVERRIDES.
+
+  PollyEngine:
+    Type: String
+    Default: generative
+    AllowedValues: [generative, neural, long-form, standard]
+    Description: >
+      Amazon Polly engine for AI voice-over narration: generative (default,
+      most natural), neural (about half the cost), long-form (us-east-1 only)
+      or standard. If the voice has no variant on this engine, narration falls
+      back to neural Matthew. Seeds SSM on the first build only.
+
+  PollyVoiceId:
+    Type: String
+    Default: Stephen
+    Description: >
+      Amazon Polly voice ID for AI voice-over narration (default Stephen). Must
+      support PollyEngine. For about half the cost use Matthew with the neural
+      engine. A cloned (custom) voice ID also works with the generative
+      engine. Seeds SSM on the first build only.
+
   RepoUrl:
     Type: String
     Default: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines.git
@@ -187,11 +394,60 @@ Parameters:
       (Optional) Secrets Manager secret name containing a GitHub personal
       access token. Required only for private forks.
 
+Rules:
+  # Same check as lib/infrastructure-stack.ts: the embeddings filter needs
+  # both a field and its values, or neither.
+  EmbeddingsFilterBothOrNeither:
+    Assertions:
+      - Assert: !Or
+          - !And
+            - !Equals [!Ref EmbeddingsFilterField, '']
+            - !Equals [!Ref EmbeddingsFilterValues, '']
+          - !And
+            - !Not [!Equals [!Ref EmbeddingsFilterField, '']]
+            - !Not [!Equals [!Ref EmbeddingsFilterValues, '']]
+        AssertDescription: Set both EmbeddingsFilterField and EmbeddingsFilterValues, or leave both blank to embed every video item.
+
+  # Each value comes either from its parameter or from an existing secret,
+  # never both: one of the two would be silently ignored.
+  MimirApiKeyOrSecretArn:
+    Assertions:
+      - Assert: !Or
+          - !Equals [!Ref MimirApiKey, '']
+          - !Equals [!Ref MimirApiKeySecretArn, '']
+        AssertDescription: Set MimirApiKey or MimirApiKeySecretArn, not both.
+  SagaApiKeyOrSecretArn:
+    Assertions:
+      - Assert: !Or
+          - !Equals [!Ref SagaApiKey, '']
+          - !Equals [!Ref SagaApiKeySecretArn, '']
+        AssertDescription: Set SagaApiKey or SagaApiKeySecretArn, not both.
+  SagaApiUrlOrSecretArn:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref SagaApiUrl, '']]
+        AssertDescription: Set SagaApiUrl (or SagaApiUrlSecretArn instead).
+    RuleCondition: !Equals [!Ref SagaApiUrlSecretArn, '']
+  SagaApiUrlNotBoth:
+    Assertions:
+      - Assert: !Equals [!Ref SagaApiUrl, '']
+        AssertDescription: Set SagaApiUrl or SagaApiUrlSecretArn, not both.
+    RuleCondition: !Not [!Equals [!Ref SagaApiUrlSecretArn, '']]
+
 Conditions:
   HasGitHubToken: !Not [!Equals [!Ref GitHubTokenSecretName, '']]
   HasMimirApiKey: !Not [!Equals [!Ref MimirApiKey, '']]
   HasSagaApiKey: !Not [!Equals [!Ref SagaApiKey, '']]
-  HasAnyApiKey: !Or [!Condition HasMimirApiKey, !Condition HasSagaApiKey]
+  HasMimirApiKeySecretArn: !Not [!Equals [!Ref MimirApiKeySecretArn, '']]
+  HasSagaApiKeySecretArn: !Not [!Equals [!Ref SagaApiKeySecretArn, '']]
+  HasSagaApiUrlSecretArn: !Not [!Equals [!Ref SagaApiUrlSecretArn, '']]
+  HasExistingSecret: !Or
+    - !Condition HasMimirApiKeySecretArn
+    - !Condition HasSagaApiKeySecretArn
+    - !Condition HasSagaApiUrlSecretArn
+  HasSecretToRead: !Or [!Condition HasMimirApiKey, !Condition HasSagaApiKey, !Condition HasExistingSecret]
+  HasExistingSecretKms: !And
+    - !Condition HasExistingSecret
+    - !Not [!Equals [!Ref SecretsKmsKeyArns, '']]
 
 Resources:
 
@@ -241,8 +497,10 @@ Resources:
       # resolve its SECRETS_MANAGER env vars after AdministratorAccess is
       # scoped down. Secrets use the AWS-managed aws/secretsmanager key, so no
       # kms:Decrypt grant is needed.
+      # Existing secrets (*SecretArn) get the same grant on exactly the given
+      # ARN, and kms:Decrypt on SecretsKmsKeyArns through Secrets Manager only.
       Policies: !If
-        - HasAnyApiKey
+        - HasSecretToRead
         - - PolicyName: ReadApiKeySecrets
             PolicyDocument:
               Version: '2012-10-17'
@@ -252,6 +510,18 @@ Resources:
                   Resource:
                     - !If [HasMimirApiKey, !Ref MimirApiKeySecret, !Ref AWS::NoValue]
                     - !If [HasSagaApiKey, !Ref SagaApiKeySecret, !Ref AWS::NoValue]
+                    - !If [HasMimirApiKeySecretArn, !Ref MimirApiKeySecretArn, !Ref AWS::NoValue]
+                    - !If [HasSagaApiKeySecretArn, !Ref SagaApiKeySecretArn, !Ref AWS::NoValue]
+                    - !If [HasSagaApiUrlSecretArn, !Ref SagaApiUrlSecretArn, !Ref AWS::NoValue]
+                - !If
+                  - HasExistingSecretKms
+                  - Effect: Allow
+                    Action: kms:Decrypt
+                    Resource: !Split [',', !Ref SecretsKmsKeyArns]
+                    Condition:
+                      StringEquals:
+                        kms:ViaService: !Sub secretsmanager.${AWS::Region}.${AWS::URLSuffix}
+                  - !Ref AWS::NoValue
         - !Ref AWS::NoValue
     Metadata:
       cdk_nag:
@@ -288,28 +558,56 @@ Resources:
           # API keys are SECRETS_MANAGER references (secret ARN), resolved by
           # CodeBuild at build start and masked in build logs. Omitted when no
           # key was supplied; the buildspec then requires the SSM config.
+          # With an existing secret (*SecretArn) the variable references that
+          # secret instead; the buildspec then writes the ARN, not the value,
+          # into parameters.json.
           - !If
             - HasMimirApiKey
             - Name: MSAI_MIMIR_API_KEY
               Type: SECRETS_MANAGER
               Value: !Ref MimirApiKeySecret
-            - !Ref AWS::NoValue
+            - !If
+              - HasMimirApiKeySecretArn
+              - Name: MSAI_MIMIR_API_KEY
+                Type: SECRETS_MANAGER
+                Value: !Ref MimirApiKeySecretArn
+              - !Ref AWS::NoValue
           - !If
             - HasSagaApiKey
             - Name: MSAI_SAGA_API_KEY
               Type: SECRETS_MANAGER
               Value: !Ref SagaApiKeySecret
-            - !Ref AWS::NoValue
+            - !If
+              - HasSagaApiKeySecretArn
+              - Name: MSAI_SAGA_API_KEY
+                Type: SECRETS_MANAGER
+                Value: !Ref SagaApiKeySecretArn
+              - !Ref AWS::NoValue
+          - Name: MSAI_MIMIR_API_KEY_SECRET_ARN
+            Value: !Ref MimirApiKeySecretArn
+          - Name: MSAI_SAGA_API_KEY_SECRET_ARN
+            Value: !Ref SagaApiKeySecretArn
+          - Name: MSAI_SAGA_API_URL_SECRET_ARN
+            Value: !Ref SagaApiUrlSecretArn
+          - Name: MSAI_SECRETS_KMS_KEY_ARNS
+            Value: !Ref SecretsKmsKeyArns
           - Name: MSAI_MIMIR_INSTANCE
             Value: !Ref MimirInstance
-          - Name: MSAI_SAGA_API_URL
-            Value: !Ref SagaApiUrl
+          - !If
+            - HasSagaApiUrlSecretArn
+            - Name: MSAI_SAGA_API_URL
+              Type: SECRETS_MANAGER
+              Value: !Ref SagaApiUrlSecretArn
+            - Name: MSAI_SAGA_API_URL
+              Value: !Ref SagaApiUrl
           - Name: MSAI_SUMMARY_FIELD
             Value: !Ref SummaryFieldName
           - Name: MSAI_TRANSCRIBE_FALLBACK
             Value: !Ref EnableTranscribeFallback
           - Name: MSAI_ALLOWED_ISSUER
             Value: !Ref MimirAllowedIssuer
+          - Name: MSAI_ALLOWED_AUDIENCE
+            Value: !Ref MimirAllowedAudience
           - Name: MSAI_ALLOWED_TENANT
             Value: !Ref MimirAllowedTenant
           - Name: MSAI_PRODUCT_NAME
@@ -318,6 +616,24 @@ Resources:
             Value: !Ref VisibilityGroupMap
           - Name: MSAI_GRAPHICS_TEMPLATE_PREFIX
             Value: !Ref GraphicsTemplatePrefix
+          - Name: MSAI_ENABLE_SAGA_FEEDS
+            Value: !Ref EnableSagaFeeds
+          - Name: MSAI_ALARM_TOPIC_ARN
+            Value: !Ref AlarmTopicArn
+          - Name: MSAI_ENABLE_EMBEDDINGS_WEBHOOK
+            Value: !Ref EnableEmbeddingsWebhook
+          - Name: MSAI_EMBEDDINGS_FILTER_FIELD
+            Value: !Ref EmbeddingsFilterField
+          - Name: MSAI_EMBEDDINGS_FILTER_VALUES
+            Value: !Ref EmbeddingsFilterValues
+          - Name: MSAI_EMBEDDINGS_FILTER_FIELD_KEY
+            Value: !Ref EmbeddingsFilterFieldKey
+          - Name: MSAI_ROUGH_CUT_EMBED_CONCURRENCY
+            Value: !Ref RoughCutEmbedConcurrency
+          - Name: MSAI_POLLY_ENGINE
+            Value: !Ref PollyEngine
+          - Name: MSAI_POLLY_VOICE_ID
+            Value: !Ref PollyVoiceId
           - Name: MSAI_PARAM_OVERRIDES
             Value: '{}'
       Source:
@@ -389,8 +705,9 @@ Resources:
                   else
                     echo "No SSM config found, seeding from CloudFormation parameters"
                     if [ -z "$MSAI_MIMIR_API_KEY" ] || [ -z "$MSAI_SAGA_API_KEY" ]; then
-                      echo "ERROR: First deploy requires MimirApiKey and SagaApiKey."
-                      echo "Either update the pipeline stack with both values, or pre-create"
+                      echo "ERROR: First deploy requires MimirApiKey (or MimirApiKeySecretArn)"
+                      echo "and SagaApiKey (or SagaApiKeySecretArn)."
+                      echo "Either update the pipeline stack with both, or pre-create"
                       echo "the SSM parameter $SSM_CONFIG_PARAM (SecureString) containing a"
                       echo "completed parameters.json, then start a new build."
                       exit 1
@@ -400,15 +717,31 @@ Resources:
                       const fs = require('fs');
                       const params = JSON.parse(fs.readFileSync('parameters.json'));
                       const values = {
-                        MimirApiKey: process.env.MSAI_MIMIR_API_KEY,
-                        SagaApiKey: process.env.MSAI_SAGA_API_KEY,
-                        SagaApiUrl: process.env.MSAI_SAGA_API_URL,
+                        // A value kept in an existing secret is not copied: the
+                        // ARN goes into parameters.json instead.
+                        MimirApiKey: process.env.MSAI_MIMIR_API_KEY_SECRET_ARN ? '' : process.env.MSAI_MIMIR_API_KEY,
+                        SagaApiKey: process.env.MSAI_SAGA_API_KEY_SECRET_ARN ? '' : process.env.MSAI_SAGA_API_KEY,
+                        SagaApiUrl: process.env.MSAI_SAGA_API_URL_SECRET_ARN ? '' : process.env.MSAI_SAGA_API_URL,
+                        MimirApiKeySecretArn: process.env.MSAI_MIMIR_API_KEY_SECRET_ARN || '',
+                        SagaApiKeySecretArn: process.env.MSAI_SAGA_API_KEY_SECRET_ARN || '',
+                        SagaApiUrlSecretArn: process.env.MSAI_SAGA_API_URL_SECRET_ARN || '',
+                        SecretsKmsKeyArns: process.env.MSAI_SECRETS_KMS_KEY_ARNS || '',
                         MimirInstance: process.env.MSAI_MIMIR_INSTANCE,
                         SummaryFieldName: process.env.MSAI_SUMMARY_FIELD,
                         MimirAllowedIssuer: process.env.MSAI_ALLOWED_ISSUER || '',
+                        MimirAllowedAudience: process.env.MSAI_ALLOWED_AUDIENCE || '',
                         MimirAllowedTenant: process.env.MSAI_ALLOWED_TENANT || '',
                         EnableTranscribeFallback: process.env.MSAI_TRANSCRIBE_FALLBACK || 'true',
-                        GraphicsTemplatePrefix: process.env.MSAI_GRAPHICS_TEMPLATE_PREFIX || 'graphics-overlay'
+                        GraphicsTemplatePrefix: process.env.MSAI_GRAPHICS_TEMPLATE_PREFIX || 'graphics-overlay',
+                        EnableSagaFeeds: process.env.MSAI_ENABLE_SAGA_FEEDS || 'true',
+                        AlarmTopicArn: process.env.MSAI_ALARM_TOPIC_ARN || '',
+                        EnableEmbeddingsWebhook: process.env.MSAI_ENABLE_EMBEDDINGS_WEBHOOK || 'true',
+                        EmbeddingsFilterField: process.env.MSAI_EMBEDDINGS_FILTER_FIELD || '',
+                        EmbeddingsFilterValues: process.env.MSAI_EMBEDDINGS_FILTER_VALUES || '',
+                        EmbeddingsFilterFieldKey: process.env.MSAI_EMBEDDINGS_FILTER_FIELD_KEY || '',
+                        RoughCutEmbedConcurrency: process.env.MSAI_ROUGH_CUT_EMBED_CONCURRENCY || '10',
+                        PollyEngine: process.env.MSAI_POLLY_ENGINE || 'generative',
+                        PollyVoiceId: process.env.MSAI_POLLY_VOICE_ID || 'Stephen'
                       };
                       for (const [key, value] of Object.entries(values)) {
                         const p = params.find(p => p.ParameterKey === key);
@@ -462,6 +795,26 @@ Resources:
                         changed = true;
                       }
                     };
+                    // Existing secrets named on the pipeline stack apply on every
+                    // build, not only the first: the stack points the build at
+                    // them, and parameters.json (so SSM) must keep no copy of a
+                    // value they hold. MSAI_PARAM_OVERRIDES below still wins.
+                    const pins = [
+                      ['MimirApiKeySecretArn', 'MSAI_MIMIR_API_KEY_SECRET_ARN', 'MimirApiKey'],
+                      ['SagaApiKeySecretArn', 'MSAI_SAGA_API_KEY_SECRET_ARN', 'SagaApiKey'],
+                      ['SagaApiUrlSecretArn', 'MSAI_SAGA_API_URL_SECRET_ARN', 'SagaApiUrl'],
+                    ];
+                    for (const [arnKey, envName, valueKey] of pins) {
+                      if (!process.env[envName]) continue;
+                      apply(arnKey, process.env[envName], 'stack');
+                      const v = params.find(p => p.ParameterKey === valueKey);
+                      if (v && v.ParameterValue) {
+                        console.log('Clearing ' + valueKey + ' (read from ' + arnKey + ')');
+                        v.ParameterValue = '';
+                        changed = true;
+                      }
+                    }
+                    if (pins.some(([, envName]) => process.env[envName])) apply('SecretsKmsKeyArns', process.env.MSAI_SECRETS_KMS_KEY_ARNS, 'stack');
                     const overrides = JSON.parse(process.env.MSAI_PARAM_OVERRIDES || '{}');
                     for (const [k, v] of Object.entries(overrides)) apply(k, v, 'JSON');
                     if (changed) {
@@ -488,17 +841,23 @@ Resources:
                   cd "$PROJECT_DIR"
                   SAGA_URL=$(node -p "(JSON.parse(require('fs').readFileSync('parameters.json')).find(p=>p.ParameterKey==='SagaApiUrl')||{}).ParameterValue||''" 2>/dev/null)
                   SAGA_KEY=$(node -p "(JSON.parse(require('fs').readFileSync('parameters.json')).find(p=>p.ParameterKey==='SagaApiKey')||{}).ParameterValue||''" 2>/dev/null)
+                  # Values kept in existing secrets: use the ones CodeBuild
+                  # resolved for this build (masked in the log), and never
+                  # print the URL.
+                  SAGA_URL_SHOWN="$SAGA_URL"
+                  if [ -z "$SAGA_URL" ] && [ -n "$MSAI_SAGA_API_URL_SECRET_ARN" ]; then SAGA_URL="$MSAI_SAGA_API_URL"; SAGA_URL_SHOWN="(from $MSAI_SAGA_API_URL_SECRET_ARN)"; fi
+                  if [ -z "$SAGA_KEY" ] && [ -n "$MSAI_SAGA_API_KEY_SECRET_ARN" ]; then SAGA_KEY="$MSAI_SAGA_API_KEY"; fi
                   if [ -z "$SAGA_URL" ] || [ -z "$SAGA_KEY" ]; then
                     echo "⚠️  Skipping Saga API smoke test — SagaApiUrl or SagaApiKey not set in parameters.json"
                   else
-                    echo "🔍 Smoke-testing Saga API at $SAGA_URL ..."
+                    echo "🔍 Smoke-testing Saga API at $SAGA_URL_SHOWN ..."
                     HTTP_CODE=$(curl -sS -o /tmp/saga_body -D /tmp/saga_headers -w "%{http_code}" --max-time 15 \
                       -H "x-api-key: $SAGA_KEY" "$SAGA_URL/stories" 2>/dev/null || echo "000")
                     if grep -qiE "^content-type:[[:space:]]*application/json" /tmp/saga_headers; then
                       echo "✅ Saga API smoke test passed (HTTP $HTTP_CODE, JSON response)"
                     else
                       echo "❌ Saga API smoke test FAILED. SagaApiUrl likely points at the wrong service."
-                      echo "   URL:         $SAGA_URL"
+                      echo "   URL:         $SAGA_URL_SHOWN"
                       echo "   HTTP status: $HTTP_CODE"
                       echo "   Response headers (first 5):"
                       head -5 /tmp/saga_headers 2>/dev/null | sed 's/^/     /'

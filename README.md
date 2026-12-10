@@ -198,6 +198,49 @@ aws codebuild start-build --project-name MSAI-DeployPipeline-build \
 
 Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: override values are stored on the build record. To change a key, update the `MimirApiKey`/`SagaApiKey` stack parameters (which updates the pipeline secrets) and update the same values in the SSM config parameter, which is authoritative after the first build. Then start a new build.
 
+### Pipeline stack parameters
+
+Every deploy setting of `parameters.json` is a parameter of the pipeline stack, with the same default. Parameters seed `parameters.json` (stored in SSM) on the first build only; after that, change a value with `MSAI_PARAM_OVERRIDES` or in the SSM parameter, as above. The existing-secret ARNs are the exception: they apply on every build (see [Using existing secrets](#using-existing-secrets)).
+
+| Parameter | Default | What it sets |
+|---|---|---|
+| `MimirApiKey`, `SagaApiKey` | blank | API keys (NoEcho). Stored in Secrets Manager secrets the stack creates. Required on first deploy unless the matching `*SecretArn` is set |
+| `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn` | blank | Existing secrets to use instead of pasted values |
+| `SecretsKmsKeyArns` | blank | Customer managed KMS keys of those existing secrets (comma-separated, no spaces) |
+| `MimirInstance` | `us` | Mimir API host, `https://<MimirInstance>.mjoll.no` |
+| `SagaApiUrl` | blank | Saga REST API base URL. Required unless `SagaApiUrlSecretArn` is set |
+| `SummaryFieldName` | `description` | Mimir field the summary is written to |
+| `EnableTranscribeFallback` | `true` | Transcribe items with no Mimir transcript |
+| `MimirAllowedIssuer`, `MimirAllowedAudience` | blank (derived) | Mimir token issuer and app client IDs; see [Mimir custom action authentication](#mimir-custom-action-authentication) |
+| `MimirAllowedTenant` | blank | Your Mimir tenant id (recommended) |
+| `ProductName` | `Mimir Saga AI` | Stack and SSM naming |
+| `VisibilityGroupMap` | blank | Mimir visibility group per ingest source (JSON) |
+| `GraphicsTemplatePrefix` | `graphics-overlay` | Reframe + Graphics template name; see [Choosing the template](#choosing-the-template) |
+| `EnableSagaFeeds` | `true` | `false` deploys without the Saga wire feeds (SagaFeedsStack is skipped) |
+| `AlarmTopicArn` | blank | Existing SNS topic for the state machine failure alarms; blank creates one |
+| `EnableEmbeddingsWebhook` | `true` | Register the Mimir Embed Video Content webhook |
+| `EmbeddingsFilterField`, `EmbeddingsFilterValues` | blank | Embed only matching items, set both or neither; see [Embeddings Filter](#embeddings-filter-optional) |
+| `EmbeddingsFilterFieldKey` | blank | formData key for the defensive filter check (usually blank) |
+| `RoughCutEmbedConcurrency` | `10` | Clips the rough cut embeds at once (1-30) |
+| `PollyEngine`, `PollyVoiceId` | `generative`, `Stephen` | AI voice-over voice |
+| `RepoUrl`, `GitBranch`, `GitHubTokenSecretName` | this repo, `main`, blank | Deployment source |
+
+### Using existing secrets
+
+If your Mimir API key, Saga API key and Saga API URL already live in Secrets Manager, give their ARNs instead of the values. Nothing is pasted, and no copy of a value is made: the stack creates no secret for it, the build reads it from your secret, `parameters.json` and the SSM config hold only the ARN, and the deployed functions, agents and the Mimir registration read your secret directly. `deploy.sh` never writes to it.
+
+Each secret must hold the bare value as a plain string (the key or the URL), not JSON. Use the complete ARN, with its 6-character suffix. In step 1 above, replace the two key parameters with:
+
+```bash
+    ParameterKey=MimirApiKeySecretArn,ParameterValue='arn:aws:secretsmanager:<region>:<account>:secret:<mimir-key-name>-AbCdEf' \
+    ParameterKey=SagaApiKeySecretArn,ParameterValue='arn:aws:secretsmanager:<region>:<account>:secret:<saga-key-name>-GhIjKl' \
+    ParameterKey=SagaApiUrlSecretArn,ParameterValue='arn:aws:secretsmanager:<region>:<account>:secret:<saga-url-name>-MnOpQr' \
+```
+
+Set a value or its ARN, not both: the stack refuses `MimirApiKey` together with `MimirApiKeySecretArn` (and the same for the Saga key and URL). If a secret is encrypted with a customer managed KMS key, also pass `ParameterKey=SecretsKmsKeyArns,ParameterValue='arn:aws:kms:...:key/...'`: the build role and every role that reads one of the secrets get `kms:Decrypt` on those keys through Secrets Manager only, and the key policy must allow them. Secrets that use `aws/secretsmanager` need nothing more.
+
+Unlike the other parameters, the ARNs apply on every build: an existing pipeline switched to existing secrets also clears the old values from the SSM config. The stacks then stop managing their own Mimir key and Saga key/URL secrets (CloudFormation retains them; delete them yourself when nothing reads them). The same settings work for a local deploy in `parameters.json` (`MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn`, `SecretsKmsKeyArns`), and Terraform has them as `mimir_api_key_secret_arn` and co. ([terraform/README.md](terraform/README.md#existing-secrets)).
+
 > **Note**: The CodeBuild role uses `AdministratorAccess` because CDK deploys resources across many services. Scope it down for production accounts. The role also has an explicit `secretsmanager:GetSecretValue` grant on just the two API key secrets, so CodeBuild can still resolve them after you scope it down.
 
 ## Local Deployment (for developers)
@@ -215,7 +258,7 @@ Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: overri
      { "ParameterKey": "MimirAllowedTenant", "ParameterValue": "<your-mimir-tenant-id>" }
    ]
    ```
-   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `EmbeddingsFilterFieldKey`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency`, `AlarmTopicArn` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
+   Set `MimirAllowedTenant` (see [Mimir custom action authentication](#mimir-custom-action-authentication)); `MimirAllowedIssuer` and `MimirAllowedAudience` are derived at deploy time. Optional parameters: `SummaryFieldName`, `EnableTranscribeFallback`, `EnableEmbeddingsWebhook`, `EnableSagaFeeds`, `EmbeddingsFilterField`, `EmbeddingsFilterValues`, `EmbeddingsFilterFieldKey`, `PollyEngine`, `PollyVoiceId`, `GraphicsTemplatePrefix`, `RoughCutEmbedConcurrency`, `AlarmTopicArn`, and `MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn`, `SecretsKmsKeyArns` to [use existing secrets](#using-existing-secrets) instead of `MimirApiKey`, `SagaApiKey` and `SagaApiUrl` — see `parameters.example.json` for descriptions, [Embeddings Filter](#embeddings-filter-optional) and [Choosing the template](#choosing-the-template).
 3. Install dependencies:
    ```bash
    npm install

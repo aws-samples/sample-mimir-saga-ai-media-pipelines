@@ -5,6 +5,7 @@ import { Construct } from 'constructs';
 import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { MultiAgentCore } from './constructs/multi-agent-core';
 import { createInferenceProfiles } from './cost-allocation';
+import { anyExistingSecret, existingSecretKmsStatement } from './constructs/api-secrets';
 
 export interface AgentCoreStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -116,6 +117,9 @@ export class AgentCoreStack extends cdk.Stack {
       actions: ['secretsmanager:GetSecretValue'],
       resources: [mimirApiKeySecretArn, sagaApiKeySecretArn, sagaApiUrlSecretArn],
     }));
+    // Existing secrets given by ARN may use a customer managed key (lib/constructs/api-secrets.ts).
+    const existingSecretKms = anyExistingSecret(this) ? existingSecretKmsStatement(this) : undefined;
+    if (existingSecretKms) sharedRole.addToPolicy(existingSecretKms);
 
     // Grant S3 Vectors permissions for querying and putting vectors
     sharedRole.addToPolicy(new iam.PolicyStatement({

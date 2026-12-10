@@ -184,7 +184,10 @@ If a secret is encrypted with a customer managed KMS key, list the key ARNs in
 account) to use the key. Secrets encrypted with `aws/secretsmanager` need no
 `kms_key_arns`.
 
-This is Terraform only: the CDK app always creates its secrets.
+The CDK app and the one-click pipeline have the same option:
+`MimirApiKeySecretArn`, `SagaApiKeySecretArn`, `SagaApiUrlSecretArn` and
+`SecretsKmsKeyArns` (see [Using existing secrets](../README.md#using-existing-secrets)).
+The drift check compares both with these set (`--existing-secrets`).
 
 What does reach state: the Cognito app client secret of the MCP gateway (a
 computed attribute, marked sensitive) and the registration Lambda's input and
@@ -310,7 +313,9 @@ Billing and what is and is not attributed: README
   provider) from `terraform test -json -verbose`, then `tf-parity.js
   --mocked-plan --fail-on-unknown`. With `--saga-feeds-off` it synthesizes with
   `-c enableSagaFeeds=false` and compares the `pipeline_without_saga_feeds`
-  plan (`enable_saga_feeds = false`); CI runs both. What it covers and leaves
+  plan (`enable_saga_feeds = false`). With `--existing-secrets` it gives both
+  sides the same existing secret and KMS key ARNs and compares the
+  `pipeline_with_existing_secrets` plan; CI runs all three. What it covers and leaves
   out is in [CONTRIBUTING.md](../CONTRIBUTING.md#cdk-and-terraform).
 
 ## Tested

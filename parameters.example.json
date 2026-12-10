@@ -15,6 +15,26 @@
     "Description": "REQUIRED. Base URL for the Saga REST API (an API Gateway invoke URL in the form https://<id>.execute-api.<region>.amazonaws.com/v1). This is NOT the Mimir web URL (https://<instance>.mjoll.no) — Saga and Mimir are separate services at separate endpoints."
   },
   {
+    "ParameterKey": "MimirApiKeySecretArn",
+    "ParameterValue": "",
+    "Description": "Optional. Complete ARN of an existing Secrets Manager secret whose secret string is the Mimir API key as plain text (not JSON). When set, leave MimirApiKey blank: the stacks create no Mimir key secret, every function, agent and the Mimir registration read this one, and ./deploy.sh writes nothing to it."
+  },
+  {
+    "ParameterKey": "SagaApiKeySecretArn",
+    "ParameterValue": "",
+    "Description": "Optional. Complete ARN of an existing secret holding the Saga API key as plain text (not JSON). When set, leave SagaApiKey blank. It also replaces SagaFeedsStack's own Saga key secret."
+  },
+  {
+    "ParameterKey": "SagaApiUrlSecretArn",
+    "ParameterValue": "",
+    "Description": "Optional. Complete ARN of an existing secret holding the Saga API base URL as plain text (not JSON). When set, leave SagaApiUrl blank. It also replaces SagaFeedsStack's own Saga URL secret."
+  },
+  {
+    "ParameterKey": "SecretsKmsKeyArns",
+    "ParameterValue": "",
+    "Description": "Optional. Comma-separated ARNs of the customer managed KMS keys that encrypt the existing secrets above. Every role that reads one of those secrets gets kms:Decrypt on these keys, through Secrets Manager only (kms:ViaService). Not needed for secrets encrypted with the AWS managed key aws/secretsmanager."
+  },
+  {
     "ParameterKey": "MimirInstance",
     "ParameterValue": "us",
     "Description": "Mimir instance region identifier (lowercase letters, digits and hyphens; blank means us). Every function that calls Mimir uses the API base URL https://<instance>.mjoll.no."

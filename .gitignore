@@ -9,6 +9,7 @@ bin/**/*.js
 # Dependencies and build outputs
 node_modules
 cdk.out
+cdk.out.existing-secrets
 .cdk.staging
 
 # Exclude sensitive configuration files
