@@ -14,13 +14,48 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-10
+
+A patch release for the one-click pipeline. A fresh deploy into an account
+that already has account-wide settings (Bedrock model invocation logging,
+X-Ray Transaction Search) now works with the new `ManageAccountSettings`
+parameter, and the build saves its config to SSM in a compact form that fits
+the 4096-character limit, failing loudly when the save fails
+([#96](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/96)).
+The Saga API smoke test is stricter: it asks for a dummy story and fails on
+a rejected key, a wrong URL path or stage, or a service that is not Saga,
+and the build saves its config before it
+([#96](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/96),
+[#97](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/97)).
+An existing secret ARN now wins over a pasted key kept from before
+([#95](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/95)).
+
 ### Upgrade steps
 
 - **Pipeline template changed: yes.** `scripts/deploy-pipeline.yaml` has the
-  new `ManageAccountSettings` parameter and saves the SSM config compactly.
-  Update the pipeline stack with the new template before the next build; see
+  new `ManageAccountSettings` parameter, saves the SSM config compactly and
+  runs the stricter Saga smoke test. Update the pipeline stack with the
+  v1.3.1 template and set `GitBranch` to `v1.3.1` before the next build; see
   the [long path](docs/UPGRADING.md#pipeline-template-changed-yes). The
   default (`true`) keeps the previous behaviour.
+- If the account already has Bedrock model invocation logging or X-Ray
+  Transaction Search, set `ManageAccountSettings=false`. If a first deploy
+  failed for that reason, also delete the empty
+  `<prefix>-ObservabilityStack` (for example `MSAI-ObservabilityStack`; the
+  prefix comes from `ProductName`) before the next build.
+
+### Known issues
+
+- An AI voice-over rough cut fails with `States.DataLimitExceeded` when the
+  story's context is larger than 256 KiB (unchanged from v1.3.0).
+- Saga custom actions still answer `200` when a run could not be started,
+  and that start failure raises no alarm; the alarms do not count aborted
+  runs (`ExecutionsAborted`) (unchanged from v1.3.0).
+- `ManageAccountSettings=false` and the existing-secrets path were verified
+  by `cdk synth`, the tests and the CDK/Terraform drift check, not yet by a
+  live deploy or stack update.
+- Secrets that hold JSON (key-value pairs) are not supported: the Mimir API
+  key, Saga API key and Saga API URL secrets must hold the plain value.
 
 ### Added
 
@@ -53,11 +88,18 @@ upgrade to that version; a version without it needs only a redeploy. The
   A config saved before, with Descriptions, still restores.
 - One-click pipeline: the Saga API smoke test passed on any JSON answer,
   including the HTTP 403 API Gateway returns for a wrong key and for a wrong
-  path or stage ("Missing Authentication Token"). It now passes only on 2xx
-  with JSON, and on 401/403 fails naming the likely causes (a wrong key or a
-  secret that holds JSON, a wrong path or stage). It moved to
-  `scripts/saga-smoke-test.sh` and is skipped after a failed build.
-
+  path or stage ("Missing Authentication Token"). It moved to
+  `scripts/saga-smoke-test.sh`, is skipped after a failed build, and now
+  asks for a dummy story, `GET <SagaApiUrl>/stories/msai-smoke-check`, from
+  the `/stories/{id}` routes the app calls (Saga has no `GET /stories`). It
+  passes on 2xx or a JSON "not found" (404, or Saga's 400 "Entity ... not
+  found"), and fails with its own message on 401 or 403 "Forbidden" (key
+  rejected, for example a secret that holds JSON), on 403 "Missing
+  Authentication Token" (wrong URL path or stage) and without JSON (wrong
+  service). `post_build` saves the config to SSM before the smoke test, so a
+  failed check never loses it
+  ([#96](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/96),
+  [#97](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/97)).
 - One-click pipeline: an existing secret ARN now wins over a pasted key kept
   from before. On a stack update, a `MimirApiKey` or `SagaApiKey` kept with
   "Use existing value" (`UsePreviousValue`) reads as blank in the template
@@ -69,16 +111,6 @@ upgrade to that version; a version without it needs only a redeploy. The
   no longer says a stack update can never delete a key. Fixes the second
   v1.3.0 known issue
   ([#95](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/95)).
-- One-click pipeline: the stricter Saga API smoke test asked for
-  `GET <SagaApiUrl>/stories`, a route Saga does not have, so it failed every
-  build with 403 "Missing Authentication Token". It now asks for a dummy
-  story, `GET <SagaApiUrl>/stories/msai-smoke-check`, from the `/stories/{id}`
-  routes the app calls, and passes on 2xx or a JSON "not found" (404, or
-  Saga's 400 "Entity ... not found"). It fails on 401 or 403 "Forbidden" (key
-  rejected), on 403 "Missing Authentication Token" (wrong URL path or stage)
-  and without JSON (wrong service). `post_build` now saves the config to SSM
-  before the smoke test, so a failed check never loses it
-  ([#97](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/97)).
 
 ## [1.3.0] - 2026-12-10
 
@@ -1033,7 +1065,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.1.4...v1.2.0
