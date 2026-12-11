@@ -381,14 +381,16 @@ Parameters:
       - 'us.anthropic.claude-sonnet-5-5'
       - 'us.anthropic.claude-haiku-5-5'
       - 'us.amazon.ergo-1.0'
+      - 'us.anthropic.claude-opus-5-5'
     Description: >
       Bedrock model the Rough Cut agent plans the cut with (script analysis,
       source material, timeline assembly). us.anthropic.claude-sonnet-4-6 is
       Claude Sonnet 4.6 (default); us.anthropic.claude-sonnet-5-5 is Claude
       Sonnet 5.5; us.anthropic.claude-haiku-5-5 is Claude Haiku 5.5 (lowest
       cost); us.amazon.ergo-1.0 is Amazon Ergo 1.0 (open weights; the account
-      must have Amazon Bedrock access to Ergo). All are US cross-Region
-      inference profiles.
+      must have Amazon Bedrock access to Ergo);
+      us.anthropic.claude-opus-5-5 is Claude Opus 5.5 (highest cost). All are
+      US cross-Region inference profiles.
 
   # Defaults below are the app's own defaults, so a deploy with them behaves
   # exactly as a deploy without the setting.

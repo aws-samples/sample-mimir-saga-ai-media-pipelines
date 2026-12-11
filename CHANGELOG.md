@@ -14,6 +14,18 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Added
+
+- **Claude Opus 5.5 for the Rough Cut agent.** `AgentModelId` (Terraform
+  `agent_model_id`, CDK context `agentModelId`) offers a fifth value,
+  `us.anthropic.claude-opus-5-5` ($4.40 / $22.00 per 1M input / output
+  tokens on the US profile, against $3.30 / $16.50 for the default Sonnet
+  4.6, which stays the default). The agent sends it 16,000 max tokens and no
+  temperature. Opus 5.5 always uses adaptive thinking, and the thinking
+  tokens count against those 16,000. It refuses a forced tool choice; the
+  agent never forces one. Update the pipeline stack to see the new value in
+  the `AgentModelId` list.
+
 ## [1.4.1] - 2026-12-11
 
 Reframe upload location rules now use the original's real S3 key, so an

@@ -931,6 +931,29 @@ run "agent_model_sonnet_5_5_profile_name" {
   }
 }
 
+run "agent_model_opus_5_5" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    agent_model_id              = "us.anthropic.claude-opus-5-5"
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_agent_runtime.this["rough-cut-agent"].environment_variables["AGENT_MODEL_ID"] == "us.anthropic.claude-opus-5-5"
+      && aws_bedrock_inference_profile.this["rough-cut-agent-model"].name == "msaitest-rough-cut-agent-model-opus-5-5"
+    )
+    error_message = "agent_model_id Claude Opus 5.5 sets the agent's model and an agent-model profile named after it (lib/agent-model.ts)."
+  }
+}
+
 run "agent_model_other_value_is_refused" {
   command = plan
 

@@ -571,14 +571,14 @@ describe('deploy-pipeline.yaml ManageAccountSettings', () => {
     withBuild(buildEnv(), (dir, values) => assert.equal(values.VideoModelId, PRO));
   });
 
-  it('AgentModelId is a dropdown of the four agent models (Sonnet 4.6 default), labelled, grouped, passed to the build and seeded', () => {
+  it('AgentModelId is a dropdown of the five agent models (Sonnet 4.6 default), labelled, grouped, passed to the build and seeded', () => {
     const SONNET46 = 'us.anthropic.claude-sonnet-4-6';
     const ERGO = 'us.amazon.ergo-1.0';
     assert.equal(params.AgentModelId.Type, 'String');
     assert.equal(params.AgentModelId.Default, SONNET46);
     assert.equal(exampleValues.AgentModelId, SONNET46);
     assert.deepEqual([...params.AgentModelId.block.matchAll(/^      - '([^']+)'$/gm)].map((m) => m[1]),
-      [SONNET46, 'us.anthropic.claude-sonnet-5-5', 'us.anthropic.claude-haiku-5-5', ERGO]);
+      [SONNET46, 'us.anthropic.claude-sonnet-5-5', 'us.anthropic.claude-haiku-5-5', ERGO, 'us.anthropic.claude-opus-5-5']);
     assert.match(section('Metadata'), /^          - VideoModelId\n          - AgentModelId$/m);
     assert.match(section('Metadata'), /^      AgentModelId:\n        default: "Rough Cut Agent Model"$/m);
     assert.equal(envFromParam.AgentModelId, 'MSAI_AGENT_MODEL_ID');

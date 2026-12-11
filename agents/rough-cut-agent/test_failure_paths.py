@@ -82,6 +82,21 @@ class TestModelSettings:
         assert rca._model_settings("us.anthropic.claude-sonnet-5-5") == {"max_tokens": 16000}
         assert rca._model_settings("us.anthropic.claude-haiku-5-5") == {"max_tokens": 16000}
 
+    def test_opus_5_5_has_no_temperature(self):
+        assert rca._model_settings("us.anthropic.claude-opus-5-5") == {"max_tokens": 16000}
+
+    def test_agent_never_forces_a_tool(self):
+        # Claude Opus 5.5 refuses toolChoice any/tool, so no agent code may send
+        # one. Strands' structured_output forces a tool, so it is out too.
+        import pathlib
+        here = pathlib.Path(rca.__file__).parent
+        for src in here.glob("*.py"):
+            if src.name.startswith("test_"):
+                continue
+            text = src.read_text()
+            for needle in ("toolChoice", "tool_choice", "structured_output"):
+                assert needle not in text, f"{src.name} sets {needle}"
+
     def test_ergo_has_room_for_reasoning_and_no_temperature(self):
         assert rca._model_settings("us.amazon.ergo-1.0") == {"max_tokens": 32000}
 

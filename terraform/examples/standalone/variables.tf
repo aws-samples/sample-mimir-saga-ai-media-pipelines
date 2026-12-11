@@ -231,7 +231,7 @@ variable "video_model_id" {
 }
 
 variable "agent_model_id" {
-  description = "Bedrock model the Rough Cut agent plans with: us.anthropic.claude-sonnet-4-6 (default), us.anthropic.claude-sonnet-5-5, us.anthropic.claude-haiku-5-5 or us.amazon.ergo-1.0 (needs Bedrock access to Ergo)."
+  description = "Bedrock model the Rough Cut agent plans with: us.anthropic.claude-sonnet-4-6 (default), us.anthropic.claude-sonnet-5-5, us.anthropic.claude-haiku-5-5, us.amazon.ergo-1.0 (needs Bedrock access to Ergo) or us.anthropic.claude-opus-5-5."
   type        = string
   default     = "us.anthropic.claude-sonnet-4-6"
 }

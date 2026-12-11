@@ -449,7 +449,8 @@ _ERGO_MAX_TOKENS = 32000
 _TEMPERATURE = 0.3
 # Models that get no temperature: Claude 5.x refuses one ("`temperature` is
 # deprecated for this model") and Ergo always reasons (its card recommends the
-# default 1.0). Every other model keeps 0.3.
+# default 1.0). Every other model keeps 0.3. Claude Opus 5.5 also always
+# thinks, and its thinking counts against _CLAUDE_MAX_TOKENS.
 _NO_TEMPERATURE_MODELS = re.compile(r"claude-(sonnet|haiku|opus)-5|amazon\.ergo", re.IGNORECASE)
 
 
