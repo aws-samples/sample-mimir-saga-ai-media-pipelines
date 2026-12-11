@@ -14,6 +14,44 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-11
+
+A patch release: Summarize and Chapterize wait for Mimir's own
+transcription and proxy instead of racing them, and never overwrite a
+transcript Mimir makes
+([#101](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/101)).
+A customer item with Mimir transcription still running failed with a 403
+when the pipeline tried to publish its own Amazon Transcribe transcript
+over it.
+
+### Upgrade steps
+
+- **Pipeline template changed: no** (the buildspec is the same as
+  v1.3.1's). Start a new build; a pipeline stack update is not needed.
+- The Summarize and Chapterize state machine timeout goes from 15 minutes
+  to 1 hour. A run for an item Mimir is still processing can now take up
+  to about 20 minutes longer before it summarizes or fails.
+- The Mimir API key's user needs permission to edit metadata (the summary
+  write); edit transcripts is needed only for items with Mimir
+  transcription off. See
+  [Mimir API key permissions](README.md#mimir-api-key-permissions).
+
+### Known issues
+
+- Mimir's full list of `transcriptionState` values is not documented. Only
+  `progressing` and `complete` have been seen; any other value counts as in
+  progress until the 20-minute cap, then the run falls back to Amazon
+  Transcribe.
+- Deployments with `EnableTranscribeFallback=false` do not wait for Mimir's
+  transcription; they use whatever transcript the item has when the run
+  starts, as before.
+- The MCP gateway name (`MimirSagaMcpGateway`) and its Cognito domain are
+  still fixed, so two deployments with the MCP gateway cannot share an
+  account (unchanged from v1.3.2).
+- An AI voice-over rough cut fails with `States.DataLimitExceeded` when the
+  story's context is larger than 256 KiB, and Saga custom actions still
+  answer `200` when a run could not be started (unchanged from v1.3.0).
+
 ### Fixed
 
 - Summarize and Chapterize failed an item whose Mimir transcription was still
@@ -1177,7 +1215,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.2.1...v1.3.0
