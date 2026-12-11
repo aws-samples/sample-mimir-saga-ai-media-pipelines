@@ -32,7 +32,7 @@ describe('StagedMediaRetentionDays validation', () => {
   }
 
   it('covers the staged copies only, never the derived data Rough Cut reuses', () => {
-    assert.deepEqual(STAGED_MEDIA_PREFIXES, ['videos/', 'summarizer/', 'chapterize/', 'vertical-reframe/', 'reframe-custom/']);
+    assert.deepEqual(STAGED_MEDIA_PREFIXES, ['videos/', 'summarizer/', 'chapterize/', 'vertical-reframe/', 'reframe-custom/', 'live-flat/']);
     for (const kept of ['transcripts/', 'embeddings/', 'stability/']) {
       assert.ok(!STAGED_MEDIA_PREFIXES.some((p) => kept.startsWith(p) || p.startsWith(kept)), kept);
     }

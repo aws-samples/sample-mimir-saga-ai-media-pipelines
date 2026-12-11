@@ -37,8 +37,9 @@ upgrade to that version; a version without it needs only a redeploy. The
   context `stagedMediaRetentionDays`; default 3, 1 or more): reframe
   outputs in the reframed-videos bucket (current and noncurrent versions)
   and staged video copies in the staging bucket (`videos/`, `summarizer/`,
-  `chapterize/`, `vertical-reframe/`, `reframe-custom/`) expire after this
-  many days. Transcripts, embeddings and other derived data keep 7 days.
+  `chapterize/`, `vertical-reframe/`, `reframe-custom/`, and the live
+  recording windows in `live-flat/`) expire after this many days.
+  Transcripts, embeddings and other derived data keep 7 days.
 - `AgentModelId` (Terraform `agent_model_id`, CDK context `agentModelId`):
   the Bedrock model the Rough Cut agent plans with, offered as a dropdown in
   the deploy pipeline. `us.anthropic.claude-sonnet-4-6` (Claude Sonnet 4.6,
@@ -110,8 +111,8 @@ upgrade to that version; a version without it needs only a redeploy. The
   straight to the model step. Other items are handled as before.
 - Reframe outputs are no longer kept indefinitely in the reframed-videos
   bucket: they expire after `StagedMediaRetentionDays` (default 3), as do
-  staged video copies (before: 7 days). A run after expiry downloads the
-  video again.
+  staged video copies and live recording windows (before: 7 days). A run
+  after expiry downloads the video or flattens the windows again.
 - Reframe logs which video it rendered (`source: direct-s3`,
   `staged-from-highres` or `staged-from-proxy`); a staged high-res copy was
   labelled `staged-from-proxy` before. An item with no high-res or proxy URL
@@ -239,8 +240,8 @@ upgrade to that version; a version without it needs only a redeploy. The
   without it those items use the transcript alone (`LiveBucketNotListed`).
 - **Retention deletes older copies.** Reframe outputs older than
   `StagedMediaRetentionDays` (default 3) are deleted from the
-  reframed-videos bucket after the update, and staged video copies from
-  the staging bucket. Mimir keeps the uploaded copies. Set a
+  reframed-videos bucket after the update, and staged video copies and live
+  windows from the staging bucket. Mimir keeps the uploaded copies. Set a
   larger value first if you rely on the S3 copies.
 
 ## [1.3.4] - 2026-12-11

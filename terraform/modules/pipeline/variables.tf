@@ -139,7 +139,7 @@ variable "rough_cut_embed_concurrency" {
 }
 
 variable "staged_media_retention_days" {
-  description = "Days a staged media copy is kept (CDK stagedMediaRetentionDays): reframe outputs in the reframed-videos bucket (current and noncurrent versions; Mimir holds its own copy after the upload) and the staged video copies under videos/, summarizer/, chapterize/, vertical-reframe/ and reframe-custom/ in the staging bucket. Transcripts, embeddings and other derived data keep 7 days. A run after expiry downloads or renders the video again."
+  description = "Days a staged media copy is kept (CDK stagedMediaRetentionDays): reframe outputs in the reframed-videos bucket (current and noncurrent versions; Mimir holds its own copy after the upload) and the staged video copies under videos/, summarizer/, chapterize/, vertical-reframe/, reframe-custom/ and live-flat/ in the staging bucket. Transcripts, embeddings and other derived data keep 7 days. A run after expiry downloads or renders the video again."
   type        = number
   default     = 3
 

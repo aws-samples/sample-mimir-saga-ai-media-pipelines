@@ -34,7 +34,7 @@ resource "aws_s3_bucket_versioning" "this" {
 # transcripts/, embeddings/ and other derived data keep the 7-day rule (S3
 # honours the shorter of two overlapping expirations).
 locals {
-  staged_media_prefixes = ["videos/", "summarizer/", "chapterize/", "vertical-reframe/", "reframe-custom/"]
+  staged_media_prefixes = ["videos/", "summarizer/", "chapterize/", "vertical-reframe/", "reframe-custom/", "live-flat/"]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "this" {

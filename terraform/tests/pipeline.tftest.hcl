@@ -976,8 +976,8 @@ run "staged_media_retention_defaults_to_3_days" {
   assert {
     condition = (
       length([for r in aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule : r if r.id == "expire-objects" && one(r.expiration).days == 7]) == 1
-      && toset([for r in aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule : one(r.filter).prefix if r.id != "expire-objects" && one(r.expiration).days == 3]) == toset(["videos/", "summarizer/", "chapterize/", "vertical-reframe/", "reframe-custom/"])
-      && length(aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule) == 6
+      && toset([for r in aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule : one(r.filter).prefix if r.id != "expire-objects" && one(r.expiration).days == 3]) == toset(["videos/", "summarizer/", "chapterize/", "vertical-reframe/", "reframe-custom/", "live-flat/"])
+      && length(aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule) == 7
     )
     error_message = "The staging bucket keeps its 7-day rule and expires only the staged video copy prefixes after 3 days (not transcripts/, embeddings/ or stability/)."
   }

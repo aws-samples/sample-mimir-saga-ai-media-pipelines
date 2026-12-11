@@ -33,8 +33,9 @@ export interface InfrastructureStackProps extends cdk.StackProps {
 // Staging bucket prefixes that hold staged video copies (the media itself, not
 // derived data): Embed and Rough Cut (videos/), the Summarize and Chapterize
 // Bedrock copies, the Reframe input, and Reframe Custom's source copy, CMAF
-// segments and keyframes. transcripts/, embeddings/ and the rest keep 7 days.
-export const STAGED_MEDIA_PREFIXES = ['videos/', 'summarizer/', 'chapterize/', 'vertical-reframe/', 'reframe-custom/'];
+// segments and keyframes, and the MP4 windows flattened from live recordings
+// (live-flat/). transcripts/, embeddings/ and the rest keep 7 days.
+export const STAGED_MEDIA_PREFIXES = ['videos/', 'summarizer/', 'chapterize/', 'vertical-reframe/', 'reframe-custom/', 'live-flat/'];
 
 export class InfrastructureStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: InfrastructureStackProps) {
