@@ -47,7 +47,8 @@ describe('resolveAgentModelId', () => {
     const tf = fs.readFileSync(path.join(root, 'terraform', 'modules', 'pipeline', 'variables_orch.tf'), 'utf-8');
     const v = tf.match(/^variable "agent_model_id" \{\n([\s\S]*?)\n\}/m)[1];
     assert.match(v, new RegExp(`default\\s+= "${SONNET46}"`));
-    assert.match(v, new RegExp(`contains\\(\\[${ALL.map((m) => `"${m.replace(/\./g, '\\.')}"`).join(', ')}\\], var\\.agent_model_id\\)`));
+    const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(v, new RegExp(`contains\\(\\[${ALL.map((m) => `"${escapeRe(m)}"`).join(', ')}\\], var\\.agent_model_id\\)`));
   });
 });
 

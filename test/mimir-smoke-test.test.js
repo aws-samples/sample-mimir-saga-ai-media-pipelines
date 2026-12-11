@@ -63,10 +63,12 @@ function smoke({ code = 200, ct = 'application/json', body = '{"fields":[]}', rc
   try {
     fs.mkdirSync(path.join(dir, 'scripts'));
     fs.copyFileSync(path.join(scripts, 'derive-mimir-auth.js'), path.join(dir, 'scripts', 'derive-mimir-auth.js'));
+    // Run a copy by relative path, as the buildspec does (bash scripts/mimir-smoke-test.sh).
+    fs.copyFileSync(path.join(scripts, 'mimir-smoke-test.sh'), path.join(dir, 'scripts', 'mimir-smoke-test.sh'));
     fs.writeFileSync(path.join(dir, 'fetch-stub.js'), FETCH_STUB);
     const all = { ...BASE_PARAMS, ...params };
     fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(Object.entries(all).map(([k, v]) => ({ ParameterKey: k, ParameterValue: v }))));
-    const r = spawnSync('bash', ['-c', `${CURL}\nbash "$1"`, 'smoke', path.join(scripts, 'mimir-smoke-test.sh')], {
+    const r = spawnSync('bash', ['-c', `${CURL}\nbash scripts/mimir-smoke-test.sh`], {
       cwd: dir,
       env: {
         PATH: process.env.PATH,
@@ -91,7 +93,7 @@ describe('mimir-smoke-test.sh', () => {
     const r = smoke({ code: 200 });
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /Mimir API key check passed \(HTTP 200, JSON response\)/);
-    assert.match(r.out, new RegExp(`Mimir token issuer set: ${ISSUER}`));
+    assert.ok(r.out.includes(`Mimir token issuer set: ${ISSUER}`), r.out);
     assert.match(r.out, /Mimir smoke test passed/);
     assert.equal(r.url, 'https://us.mjoll.no/api/v1/mdfs/default');
     assert.match(r.headers, new RegExp(`^x-mimir-cognito-id-token: Bearer ${KEY}$`, 'm'));
@@ -189,7 +191,7 @@ describe('mimir-smoke-test.sh', () => {
   it('takes an explicit MimirAllowedIssuer without a lookup', () => {
     const r = smoke({ params: { MimirAllowedIssuer: ISSUER, MimirAllowedAudience: 'abc123' }, discovery: 'fail' });
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, new RegExp(`Mimir token issuer set: ${ISSUER}`));
+    assert.ok(r.out.includes(`Mimir token issuer set: ${ISSUER}`), r.out);
     assert.equal(r.fetched, '');
   });
 

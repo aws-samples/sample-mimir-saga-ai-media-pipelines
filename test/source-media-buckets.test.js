@@ -98,8 +98,9 @@ describe('synthesized CoreStack', () => {
     'msai-reframe-custom-cmaf-handler': 'ReframeCustomCmafHandlerRoleArn',
   };
   const mediaConvertRole = (t) => {
+    const trustsMediaConvert = (doc) => (doc?.Statement || []).some((s) => [].concat(s.Principal?.Service || []).includes('mediaconvert.amazonaws.com'));
     const ids = Object.keys(t.Resources).filter((id) => t.Resources[id].Type === 'AWS::IAM::Role'
-      && JSON.stringify(t.Resources[id].Properties.AssumeRolePolicyDocument).includes('mediaconvert.amazonaws.com'));
+      && trustsMediaConvert(t.Resources[id].Properties.AssumeRolePolicyDocument));
     assert.equal(ids.length, 1, 'one MediaConvert role');
     return ids[0];
   };
