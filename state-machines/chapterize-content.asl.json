@@ -85,7 +85,7 @@
               {
                 "Variable": "$.mimirDetails.timedTranscriptUrl",
                 "IsPresent": true,
-                "Next": "ChapterizeContent"
+                "Next": "LiveRecordingChoiceChapterize"
               }
             ],
             "Default": "MimirTranscriptionStatusChapters"
@@ -103,7 +103,7 @@
               {
                 "Variable": "$.mimirTranscription.outcome",
                 "StringEquals": "transcript-ready",
-                "Next": "ChapterizeContent"
+                "Next": "LiveRecordingChoiceChapterize"
               },
               {
                 "Variable": "$.mimirTranscription.outcome",
@@ -210,7 +210,7 @@
           },
           "VideoStagedForChapters": {
             "Type": "Choice",
-            "Comment": "A live recording without a flat file (liveRecording, no proxy, no highRes, media.segmentCount > 0) gets no proxy to wait for and has no video Transcribe can read: the model step chapterizes it from Mimir's timed transcript, or fails it with NoVideoFile",
+            "Comment": "A live recording without a flat file (liveRecording, no proxy, no highRes, media.segmentCount > 0) gets no proxy to wait for and has no video Transcribe can read: its segments are flattened to MP4 windows (PlanLiveWindowsChapterize), and the model step chapterizes it from those, from Mimir's timed transcript, or fails it with NoVideoFile",
             "Choices": [
               {
                 "Variable": "$.videoCheck.exists",
@@ -270,7 +270,7 @@
                     "NumericGreaterThan": 0
                   }
                 ],
-                "Next": "ChapterizeContent"
+                "Next": "PlanLiveWindowsChapterize"
               }
             ],
             "Default": "MimirProxyStatusForChapters"
@@ -630,6 +630,221 @@
                 "Next": "ChapterizeFailed"
               }
             ]
+          },
+          "LiveRecordingChoiceChapterize": {
+            "Type": "Choice",
+            "Comment": "A live recording without a flat file (same rule as VideoStagedForChapters) goes through the flatten step first, with or without a Mimir transcript; every other item goes to the model step unchanged",
+            "Choices": [
+              {
+                "And": [
+                  {
+                    "Variable": "$.mimirDetails.liveRecording",
+                    "IsPresent": true
+                  },
+                  {
+                    "Not": {
+                      "Variable": "$.mimirDetails.liveRecording",
+                      "IsNull": true
+                    }
+                  },
+                  {
+                    "Or": [
+                      {
+                        "Not": {
+                          "Variable": "$.mimirDetails.proxy",
+                          "IsPresent": true
+                        }
+                      },
+                      {
+                        "Variable": "$.mimirDetails.proxy",
+                        "IsNull": true
+                      }
+                    ]
+                  },
+                  {
+                    "Or": [
+                      {
+                        "Not": {
+                          "Variable": "$.mimirDetails.highRes",
+                          "IsPresent": true
+                        }
+                      },
+                      {
+                        "Variable": "$.mimirDetails.highRes",
+                        "IsNull": true
+                      }
+                    ]
+                  },
+                  {
+                    "Variable": "$.mimirDetails.media.segmentCount",
+                    "IsPresent": true
+                  },
+                  {
+                    "Variable": "$.mimirDetails.media.segmentCount",
+                    "IsNumeric": true
+                  },
+                  {
+                    "Variable": "$.mimirDetails.media.segmentCount",
+                    "NumericGreaterThan": 0
+                  }
+                ],
+                "Next": "PlanLiveWindowsChapterize"
+              }
+            ],
+            "Default": "ChapterizeContent"
+          },
+          "PlanLiveWindowsChapterize": {
+            "Type": "Task",
+            "Comment": "Finds the live recording's segments and cuts it into 15-minute windows (live-flatten-handler plan). status 'transcript-only' (too long, segments missing, bucket not listed...) or a failure: the model step uses the transcript and records why",
+            "Resource": "${LiveFlattenHandlerArn}",
+            "Parameters": {
+              "action": "plan",
+              "itemDetails.$": "$"
+            },
+            "ResultPath": "$.livePlan",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.livePlanError",
+                "Next": "ChapterizeContent"
+              }
+            ],
+            "Next": "LivePlanChoiceChapterize"
+          },
+          "LivePlanChoiceChapterize": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.livePlan.status",
+                "StringEquals": "windows",
+                "Next": "FlattenLiveWindowsChapterize"
+              }
+            ],
+            "Default": "ChapterizeContent"
+          },
+          "FlattenLiveWindowsChapterize": {
+            "Type": "Map",
+            "Comment": "Per window: join its segments into one MP4 in staging (live-flatten-handler flatten, cached), then, for more than one window, that window's chapters from its MP4 and transcript slice. Any failure: the model step uses the transcript (liveWindowsError)",
+            "ItemsPath": "$.livePlan.windows",
+            "MaxConcurrency": 4,
+            "ItemSelector": {
+              "window.$": "$$.Map.Item.Value",
+              "itemDetails.$": "$"
+            },
+            "ItemProcessor": {
+              "ProcessorConfig": {
+                "Mode": "INLINE"
+              },
+              "StartAt": "FlattenLiveWindowChapterize",
+              "States": {
+                "FlattenLiveWindowChapterize": {
+                  "Type": "Task",
+                  "Resource": "${LiveFlattenHandlerArn}",
+                  "Parameters": {
+                    "action": "flatten",
+                    "itemId.$": "$.itemDetails.id",
+                    "bucket.$": "$.itemDetails.livePlan.bucket",
+                    "prefix.$": "$.itemDetails.livePlan.prefix",
+                    "segmentBase.$": "$.itemDetails.livePlan.segmentBase",
+                    "window.$": "$.window"
+                  },
+                  "ResultPath": "$.flat",
+                  "Retry": [
+                    {
+                      "ErrorEquals": [
+                        "Lambda.ClientExecutionTimeoutException",
+                        "Lambda.ServiceException",
+                        "Lambda.AWSLambdaException",
+                        "Lambda.SdkClientException"
+                      ],
+                      "IntervalSeconds": 2,
+                      "MaxAttempts": 6,
+                      "BackoffRate": 2
+                    }
+                  ],
+                  "Next": "LiveWindowCountChapterize"
+                },
+                "LiveWindowCountChapterize": {
+                  "Type": "Choice",
+                  "Choices": [
+                    {
+                      "Variable": "$.itemDetails.livePlan.windowCount",
+                      "NumericGreaterThan": 1,
+                      "Next": "ChapterizeLiveWindow"
+                    }
+                  ],
+                  "Default": "LiveWindowFlattenedChapterize"
+                },
+                "LiveWindowFlattenedChapterize": {
+                  "Type": "Pass",
+                  "OutputPath": "$.flat",
+                  "End": true
+                },
+                "ChapterizeLiveWindow": {
+                  "Type": "Task",
+                  "Resource": "arn:${Partition}:states:::lambda:invoke",
+                  "Parameters": {
+                    "FunctionName": "${ChapterizeHandlerArn}",
+                    "Payload": {
+                      "itemDetails.$": "$.itemDetails",
+                      "liveWindow.$": "$.flat",
+                      "windowCount.$": "$.itemDetails.livePlan.windowCount"
+                    }
+                  },
+                  "OutputPath": "$.Payload",
+                  "Retry": [
+                    {
+                      "ErrorEquals": [
+                        "Lambda.ClientExecutionTimeoutException",
+                        "Lambda.ServiceException",
+                        "Lambda.AWSLambdaException",
+                        "Lambda.SdkClientException"
+                      ],
+                      "IntervalSeconds": 2,
+                      "MaxAttempts": 6,
+                      "BackoffRate": 2
+                    },
+                    {
+                      "ErrorEquals": [
+                        "ThrottlingException",
+                        "ServiceUnavailableException",
+                        "ModelNotReadyException"
+                      ],
+                      "IntervalSeconds": 15,
+                      "MaxAttempts": 4,
+                      "BackoffRate": 2
+                    }
+                  ],
+                  "End": true
+                }
+              }
+            },
+            "ResultPath": "$.liveWindows",
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.liveWindowsError",
+                "Next": "ChapterizeContent"
+              }
+            ],
+            "Next": "ChapterizeContent"
           },
           "ChapterizeContent": {
             "Next": "UpdateMimirWithChapters",

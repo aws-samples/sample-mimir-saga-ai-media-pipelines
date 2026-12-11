@@ -58,16 +58,30 @@ This means the pipeline works out-of-the-box with Mimir's hosted storage, but al
 
 The chapterizer uses Amazon Nova Pro to analyze video content and generate chapter markers at logical scene transitions. Chapters are written as timed metadata in Mimir. The number of chapters scales with video duration (~1 per 20 seconds). Consecutive chapters with identical titles are automatically merged.
 
+### Live recordings: Summarize and Chapterize from MP4 windows
+
+A Mimir **live recording without a flat file** is a finished live recording (NDI, SRT...) that Mimir keeps only as MPEG-TS segments: `liveRecording` set, no `proxy`, no `highRes`, `media.segmentCount` above 0. The segments are `webproxy.NNNNNN.ts` and `highres.NNNNNN.ts` (six digits, about 2 s each) in `s3://<generatedContentLocation.generatedMediaLocationId><itemId>/`, with no playlist. Nova does not read joined MPEG-TS, so Summarize and Chapterize first turn the recording into MP4 windows:
+
+- The `<prefix>-live-flatten-handler` Lambda (FFmpeg layer) cuts the recording into **15-minute windows** from `media.segmentCount` and `media.segmentDuration`. It reads each window's `webproxy` segments with GetObject (the names come from the count, so no ListBucket), joins them, and remuxes them to MP4 with `ffmpeg -c copy -bsf:a aac_adtstoasc -movflags +faststart`. Nothing is re-encoded. If a `webproxy` segment is missing, the window uses the `highres` segments. A 15-minute `webproxy` window is about 160 MB, well under Nova's 1 GB limit, and at 15 minutes Nova still samples one frame per second.
+- Windows go to the staging bucket under `live-flat/<itemId>/<startSeg>-<endSeg>.mp4`. A later run of either action reuses an existing window file. Staging expires after 7 days.
+- **Up to one window** (15 minutes): the MP4 goes to the normal video path, with the transcript excerpt, as for any item.
+- **Longer**: the state machine runs one model call per window, 4 at a time, with the window's MP4 and that window's slice of the transcript. Chapterize offsets each window's chapters by the window start and merges them into one ordered, gapless list from 0 to the duration; a chapter that runs over a window boundary under the same title stays one chapter. Summarize writes notes per window and then one summary from the notes. Results record `mode: 'video-windows'`, `videoSource: 'live-flat'` and `liveWindows`.
+- **Cap**: 24 windows (6 hours). A longer recording uses the transcript alone (`LiveTooLong`).
+- **Access**: the segment bucket must be listed in `SourceMediaBucketArns` (for example `arn:aws:s3:::mimir-kelda-*`), which grants the live-flatten role `s3:GetObject` on `<arn>/*`. Its other S3 permission is GetObject and PutObject on `live-flat/*` in staging. A media bucket policy that names roles must name `<prefix>-live-flatten-handler` (CDK output `LiveFlattenHandlerRoleArn`, Terraform `live_flatten_handler_role_arn`).
+- **Cost**: at the Nova Pro video rate measured earlier (about $0.014 per minute of video), about $0.84 per recorded hour for each action, so a 4 h 17 min meeting costs about $3.60 to summarize and the same to chapterize. Lambda and S3 requests add a few cents.
+
+When the window step cannot give a video, the action uses the transcript alone and records why in `modeReason`: `LiveTooLong`, `LiveBucketNotListed`, `LiveSegmentsMissing`, `LiveNoSegmentInfo`, `LiveNoSegmentLocation`, `LiveFlattenFailed` (an FFmpeg or S3 error, with `modeDetail`) or `LiveVideoRejected` (Nova refused a one-window MP4).
+
 ### Transcript-only Summarize and Chapterize
 
-Some items have no video file Nova can read. The main case is a Mimir **live recording without a flat file**: a finished live recording (NDI, SRT...) that Mimir keeps only as MPEG-TS segments (`liveRecording` set, no `proxy`, no `highRes`, `media.segmentCount` above 0). Another is a Mimir proxy larger than Nova's 1 GB S3 video limit, which is not downloaded. For these items Summarize and Chapterize work from the transcript alone, either Mimir's transcript (`timedTranscriptUrl`) or the Amazon Transcribe output of the same run:
+Some items have no video file Nova can read. One case is a live recording without a flat file whose windows could not be made (see above). Another is a Mimir proxy larger than Nova's 1 GB S3 video limit, which is not downloaded. For these items Summarize and Chapterize work from the transcript alone, either Mimir's transcript (`timedTranscriptUrl`) or the Amazon Transcribe output of the same run:
 
 - **Summarize** writes the summary from the transcript. A transcript up to 400,000 characters goes in one model call; a 4-hour meeting is about 200,000. A longer transcript is summarized part by part, and those notes are then summarized into one text.
 - **Chapterize** sends the timed transcript as numbered segments (one sentence, or at most 60 words, each with its start time) and asks the model where each chapter starts. Each chapter starts at the start time of its segment, so the chapters are ordered and gapless. The first starts at 0 and the last ends at the item's duration (Mimir's `technical_media_duration`, else `mediaDuration`, else the end of the transcript). The target is about one chapter per 6 minutes, from 3 to 40 chapters. A transcript with no timestamps cannot be chaptered.
 
-The result and the log record `mode: 'transcript-only'` and the reason (`NoVideoFile` or `VideoTooLarge`). Results from items read with their video record `mode: 'video'`. When the item has no transcript either, the item fails with an error that names the case, the same text from both actions, for example `Mimir item <id> is a segmented live recording, no flat file (7703 segments, no proxy or highRes) and has no transcript; generate a proxy or transcript in Mimir and retry`.
+The result and the log record `mode: 'transcript-only'` and the reason (`NoVideoFile`, `VideoTooLarge`, or one of the live reasons above). Results from items read with their video record `mode: 'video'`. When the item has no transcript either, the item fails with an error that names the case, the same text from both actions, for example `Mimir item <id> is a segmented live recording, no flat file (7703 segments, no proxy or highRes) and has no transcript; generate a proxy or transcript in Mimir and retry`.
 
-When there is no `timedTranscriptUrl`, the [wait for Mimir's own transcription](#mimir-integrations-auto-registered) runs first, as for any item. After that wait, a live recording without a flat file goes straight to the Summarize or Chapterize step: it does not wait 20 minutes for a proxy that never comes, and Amazon Transcribe is not run on video it cannot read. Every other item is handled as before.
+When there is no `timedTranscriptUrl`, the [wait for Mimir's own transcription](#mimir-integrations-auto-registered) runs first, as for any item. After that wait, a live recording without a flat file goes straight to the window step and then the Summarize or Chapterize step: it does not wait 20 minutes for a proxy that never comes, and Amazon Transcribe is not run on video it cannot read. With a `timedTranscriptUrl` it goes to the window step too. Every other item is handled as before.
 
 ### Smart Reframe Pipeline
 
@@ -387,6 +401,7 @@ These steps can read the proxy or the original in place:
 | Embed Video Content | `StageVideoToS3`, then `TriggerEmbedding` | video-to-s3-handler (`HeadObject`), then the embedding-trigger-handler role (Bedrock reads the input as the caller) |
 | Rough Cut (Generate VO, VOSOT, AI VO, Package) | `TranscribeAssets`: `DownloadVideo`, then `StartTranscribeJob` | video-to-s3-handler (`HeadObject`), then the transcribe-handler role |
 | Rough Cut | `EnsureEmbeddings`: `CheckSourceAccess`, then `StartEmbedding` | the embedding-trigger-handler role |
+| Summarize, Chapterize (live recording without a flat file) | `PlanLiveWindows*`, `FlattenLiveWindows*` (MPEG-TS segments, GetObject only) | the live-flatten-handler role |
 
 The camera-stability analysis in Embed Video Content and the rough-cut agent do not get this grant. The stability Lambda already had `s3:GetObject` on every bucket (an older grant this setting does not change), so it reads the video Embed read in place (proxy or original) when the bucket policy lets it and otherwise uses the Mimir proxy URL; the agent reads only transcripts and stability maps from the staging bucket.
 
@@ -399,7 +414,7 @@ arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*,arn:aws:s3:::media-archiv
 
 Prefer wildcards to one ARN per bucket: the deploy keeps its whole configuration in one SSM parameter of at most 4096 characters. Blank (the default) grants nothing. Embed and the Rough Cut `TranscribeAssets` step then always stage the proxy with no `HeadObject`; Summarize, Chapterize and the Rough Cut `EnsureEmbeddings` step keep their earlier behaviour (a plain `HeadObject`, which only succeeds when the original is readable another way, for example in the same account).
 
-**Permissions.** The deploy grants five Lambda roles `s3:GetObject` on `<arn>/*` for each entry, and nothing else: no `s3:ListBucket`, no writes, no tagging, no deletes. Other roles get no access to these buckets. The roles have fixed names (`msai-…` with the default product name):
+**Permissions.** The deploy grants six Lambda roles `s3:GetObject` on `<arn>/*` for each entry, and nothing else: no `s3:ListBucket`, no writes, no tagging, no deletes. Other roles get no access to these buckets. The roles have fixed names (`msai-…` with the default product name):
 
 | Role name | CDK output (CoreStack) | Terraform output |
 |---|---|---|
@@ -408,8 +423,9 @@ Prefer wildcards to one ARN per bucket: the deploy keeps its whole configuration
 | `<prefix>-video-to-s3-handler` | `VideoToS3HandlerRoleArn` | `video_to_s3_handler_role_arn` |
 | `<prefix>-transcribe-handler` | `TranscribeHandlerRoleArn` | `transcribe_handler_role_arn` |
 | `<prefix>-embedding-trigger-handler` | `EmbeddingTriggerHandlerRoleArn` | `embedding_trigger_handler_role_arn` |
+| `<prefix>-live-flatten-handler` | `LiveFlattenHandlerRoleArn` | `live_flatten_handler_role_arn` |
 
-**Bucket policies (buckets in other accounts).** A bucket in another account, proxy or original, must also allow the read in its own bucket policy. A policy that already grants the deploy account (`arn:aws:iam::<deploy account>:root`) `s3:GetObject` needs no change. A policy that grants specific roles must add the five role ARNs, for example:
+**Bucket policies (buckets in other accounts).** A bucket in another account, proxy or original, must also allow the read in its own bucket policy. A policy that already grants the deploy account (`arn:aws:iam::<deploy account>:root`) `s3:GetObject` needs no change. A policy that grants specific roles must add the six role ARNs, for example:
 
 ```json
 {
@@ -420,7 +436,8 @@ Prefer wildcards to one ARN per bucket: the deploy keeps its whole configuration
     "arn:aws:iam::<deploy account>:role/msai-chapterize-handler",
     "arn:aws:iam::<deploy account>:role/msai-video-to-s3-handler",
     "arn:aws:iam::<deploy account>:role/msai-transcribe-handler",
-    "arn:aws:iam::<deploy account>:role/msai-embedding-trigger-handler"
+    "arn:aws:iam::<deploy account>:role/msai-embedding-trigger-handler",
+    "arn:aws:iam::<deploy account>:role/msai-live-flatten-handler"
   ] },
   "Action": "s3:GetObject",
   "Resource": "arn:aws:s3:::<bucket>/*"

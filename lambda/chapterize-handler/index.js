@@ -11,6 +11,7 @@ const MODEL_ID = process.env.CHAPTERIZE_MODEL_ID || 'us.amazon.nova-pro-v1:0';
 const { bedrockModelId, costWorkflow } = require('./cost-allocation');
 const { NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, bucketAllowed, checkProxyInPlace, converseWithProxyFallback, stripUrlQueries } = require('./source-media');
 const { TRANSCRIPT_ONLY_ERRORS, TRANSCRIPT_ONLY_MAX_CHARS, namedError, isLiveRecordingWithoutFlatFile, noVideoNoTranscriptError, noVideoLogText, parseTranscript, hms, segmentParts, recordingDuration, chaptersFromPicks } = require('./transcript-only');
+const lw = require('./live-windows');
 const SOURCE_MEDIA_BUCKETS = sourceMediaBucketPatterns();
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 
@@ -183,10 +184,21 @@ exports.handler = async (event) => {
   try {
     const { itemDetails, mimirApiKey } = event;
 
-    // Get video duration from Mimir metadata
+    // One window of a segmented live recording (the state machine's
+    // FlattenLiveWindows Map): chapters for that window, in recording time.
+    if (event.liveWindow) return await chapterizeLiveWindow(event);
+
+    // A segmented live recording comes with the state machine's live branch
+    // result (live-windows.js liveFlatState): one flattened MP4, several
+    // windows, or transcript-only with the reason.
+    const live = lw.liveFlatState(itemDetails);
+
+    // Get video duration from Mimir metadata (a live recording: from its
+    // segments when Mimir has none)
     const videoDurationMs =
       itemDetails.mimirDetails?.technicalMetadata?.formData?.technical_media_duration ||
       itemDetails.mimirDetails?.mediaDuration ||
+      (live && live.durationMs) ||
       0;
     console.log(`Video duration: ${videoDurationMs}ms (${(videoDurationMs / 1000).toFixed(1)}s)`);
 
@@ -195,13 +207,27 @@ exports.handler = async (event) => {
     // (transcript-only mode).
     let firstLocation = null;
     let noVideo = null;
-    try {
-      firstLocation = await resolveVideoLocation(itemDetails);
+    let noVideoReason = null;
+    let noVideoDetail = null;
+    if (live && live.mode === 'single') {
+      firstLocation = live.location;
       console.log(`Using video at: s3://${firstLocation.bucket}/${firstLocation.key} (source: ${firstLocation.source})`);
-    } catch (err) {
-      if (!TRANSCRIPT_ONLY_ERRORS.has(err.name)) throw err;
-      noVideo = err;
-      console.log(`No video Nova can read: ${noVideoLogText(itemDetails, err)}`);
+    } else if (live && live.mode === 'fallback') {
+      noVideo = namedError('NoVideoFile', `no flattened video (${live.reason})`);
+      noVideoReason = live.reason;
+      noVideoDetail = live.detail;
+      console.log(`No flattened live video: ${live.reason}: ${live.detail}`);
+    } else if (live && live.mode === 'windows') {
+      return chaptersFromWindows({ itemDetails, windows: live.windows, durationMs: videoDurationMs });
+    } else {
+      try {
+        firstLocation = await resolveVideoLocation(itemDetails);
+        console.log(`Using video at: s3://${firstLocation.bucket}/${firstLocation.key} (source: ${firstLocation.source})`);
+      } catch (err) {
+        if (!TRANSCRIPT_ONLY_ERRORS.has(err.name)) throw err;
+        noVideo = err;
+        console.log(`No video Nova can read: ${noVideoLogText(itemDetails, err)}`);
+      }
     }
 
     // Fetch the spoken-word transcript (if any) so chapter boundaries can follow
@@ -218,7 +244,7 @@ exports.handler = async (event) => {
     if (noVideo) {
       if (!timed) throw noVideoNoTranscriptError(itemDetails, noVideo);
       if (!timed.segments.length) throw noVideoNoTranscriptError(itemDetails, noVideo, 'a transcript with no timestamps');
-      return await chapterizeTranscriptOnly({ itemDetails, segments: timed.segments, modelId, reason: noVideo.name });
+      return await chapterizeTranscriptOnly({ itemDetails, segments: timed.segments, modelId, reason: noVideoReason || noVideo.name, detail: noVideoDetail });
     }
 
     const transcriptExcerpt = transcript ? transcript.slice(0, 12000) : null;
@@ -286,12 +312,23 @@ Return ONLY valid JSON in this exact format:
     };
 
     console.log(`Calling Bedrock Converse with model: ${MODEL_ID} via ${modelId}`);
-    const { response, location: videoLocation } = await converseWithProxyFallback({
-      send: (input) => bedrockClient.send(new ConverseCommand(input)),
-      inputFor,
-      location: firstLocation,
-      stageProxy: () => stageProxy(itemDetails),
-    });
+    let converse;
+    try {
+      converse = await converseWithProxyFallback({
+        send: (input) => bedrockClient.send(new ConverseCommand(input)),
+        inputFor,
+        location: firstLocation,
+        stageProxy: () => stageProxy(itemDetails),
+      });
+    } catch (err) {
+      // A flattened live window Nova will not read: the timed transcript instead.
+      if (live && live.mode === 'single' && timed && timed.segments.length && err.name === 'ValidationException') {
+        console.warn(`Bedrock rejected the flattened live video (${err.name}): using the transcript alone`);
+        return await chapterizeTranscriptOnly({ itemDetails, segments: timed.segments, modelId, reason: 'LiveVideoRejected', detail: `${err.name}: ${String(err.message).slice(0, 300)}` });
+      }
+      throw err;
+    }
+    const { response, location: videoLocation } = converse;
     const responseText = response.output?.message?.content?.[0]?.text || '';
     console.log('Response text:', responseText.substring(0, 500));
 
@@ -358,6 +395,7 @@ Return ONLY valid JSON in this exact format:
       modelUsed: MODEL_ID,
       mode: 'video',
       videoSource: videoLocation.source,
+      ...(live ? { liveWindows: 1 } : {}),
       timestamp: new Date().toISOString()
     };
 
@@ -377,12 +415,12 @@ Return ONLY valid JSON in this exact format:
  * chapters from 0 to the recording's duration. A transcript over
  * TRANSCRIPT_ONLY_MAX_CHARS is sent in parts, each chaptered on its own.
  */
-async function chapterizeTranscriptOnly({ itemDetails, segments, modelId, reason, maxChars = TRANSCRIPT_ONLY_MAX_CHARS }) {
+async function chapterizeTranscriptOnly({ itemDetails, segments, modelId, reason, detail, maxChars = TRANSCRIPT_ONLY_MAX_CHARS }) {
   const { durationMs, source: durationSource } = recordingDuration(itemDetails, segments);
   const parts = segmentParts(segments, maxChars);
   // About one chapter per 6 minutes of a long recording, 3 to 40.
   const expected = Math.max(3, Math.min(40, Math.round(durationMs / 60000 / 6)));
-  console.log(JSON.stringify({ action: 'transcript-only', mode: 'transcript-only', reason, itemId: itemDetails.id,
+  console.log(JSON.stringify({ action: 'transcript-only', mode: 'transcript-only', reason, ...(detail ? { detail } : {}), itemId: itemDetails.id,
     liveRecordingWithoutFlatFile: isLiveRecordingWithoutFlatFile(itemDetails), durationMs, durationSource,
     segments: segments.length, parts: parts.length }));
   console.log(`Mode: transcript-only (${reason}) — chapterizing ${segments.length} transcript segments (${hms(durationMs)}, duration from ${durationSource}) in ${parts.length} part(s) with ${MODEL_ID} via ${modelId}`);
@@ -449,6 +487,7 @@ Return ONLY valid JSON in this exact format:
     modelUsed: MODEL_ID,
     mode: 'transcript-only',
     modeReason: reason,
+    ...(detail ? { modeDetail: detail } : {}),
     videoSource: 'none',
     durationMs,
     durationSource,
@@ -458,3 +497,82 @@ Return ONLY valid JSON in this exact format:
 }
 
 exports.chapterizeTranscriptOnly = chapterizeTranscriptOnly;
+
+/**
+ * One window of a segmented live recording: chapters from the window's
+ * flattened MP4 and its slice of the transcript. The model gives times from
+ * the start of the window; the result carries them in recording time
+ * (live-windows.js offsetWindowChapters).
+ */
+async function chapterizeLiveWindow(event) {
+  const { itemDetails, liveWindow: w, mimirApiKey } = event;
+  const modelId = bedrockModelId(MODEL_ID, costWorkflow(event));
+  const timed = await getTranscript(itemDetails, mimirApiKey || await getMimirApiKey());
+  const slice = timed ? lw.transcriptSlice(timed.segments, w) : '';
+  const lengthMs = w.endMs - w.startMs;
+  const total = Number(event.windowCount) || 0;
+  // About one chapter per 6 minutes, as in transcript-only mode.
+  const expected = Math.max(1, Math.min(6, Math.round(lengthMs / 60000 / 6)));
+  const content = [
+    { video: { format: 'mp4', source: { s3Location: { uri: `s3://${w.bucket}/${w.key}` } } } },
+  ];
+  if (slice) content.push({ text: `Transcript of the spoken audio in this window (times from the start of the window):\n"""\n${slice}\n"""` });
+  content.push({ text: `This video is window ${w.index + 1}${total ? ` of ${total}` : ''} of one long recording (a meeting, program or event). It is ${(lengthMs / 1000).toFixed(1)} seconds long. All timestamps must be within 0 to ${lengthMs} milliseconds from the start of this video.
+
+Identify the main changes of topic (agenda items, a new subject, a new story or segment) and give a chapter for each. Aim for roughly ${expected} chapter${expected === 1 ? '' : 's'}; a chapter should cover at least a minute.${slice ? ' Use the transcript to place the boundaries and name the topics.' : ''}
+Titles are descriptive (5-10 words) and name the CONTENT/TOPIC. Do not invent topics not supported by the video or transcript.
+
+Return ONLY valid JSON in this exact format:
+{
+  "chapters": [
+    {"startMs": 0, "title": "Call to Order and Roll Call"},
+    {"startMs": 240000, "title": "Public Comment on the Budget"}
+  ]
+}` });
+  console.log(JSON.stringify({ action: 'live-window', step: 'chapterize', itemId: itemDetails.id, window: w.index, startMs: w.startMs, endMs: w.endMs,
+    key: w.key, transcriptChars: slice.length }));
+  const response = await bedrockClient.send(new ConverseCommand({
+    modelId,
+    messages: [{ role: 'user', content }],
+    inferenceConfig: { maxTokens: 2048, temperature: 0.2 },
+  }));
+  const responseText = response.output?.message?.content?.[0]?.text || '';
+  let found = [];
+  try {
+    const jsonMatch = responseText.match(/\{[\s\S]*"chapters"[\s\S]*\}/);
+    found = jsonMatch ? JSON.parse(jsonMatch[0]).chapters || [] : [];
+  } catch (parseError) {
+    console.error(`Failed to parse chapters (window ${w.index}):`, parseError.message);
+  }
+  const chapters = lw.offsetWindowChapters(found, w);
+  console.log(`Window ${w.index}: ${chapters.length} chapters from ${found.length} raw`);
+  return { index: w.index, startMs: w.startMs, endMs: w.endMs, bucket: w.bucket, key: w.key, rendition: w.rendition, cacheHit: w.cacheHit, chapters };
+}
+
+/**
+ * The chapters of a segmented live recording from its windows' chapters:
+ * ordered and gapless from 0 to the recording's duration
+ * (live-windows.js mergeWindowChapters). No model call.
+ */
+function chaptersFromWindows({ itemDetails, windows, durationMs }) {
+  const chapters = lw.mergeWindowChapters(windows.map((w) => w.chapters || []), durationMs);
+  const raw = windows.reduce((n, w) => n + (w.chapters || []).length, 0);
+  console.log(JSON.stringify({ action: 'live-window', step: 'chapterize-merge', itemId: itemDetails.id, windows: windows.length, raw, chapters: chapters.length, durationMs }));
+  if (!chapters.length) {
+    throw namedError('ChapterizeNoChapters',
+      `No chapters could be extracted from the ${MODEL_ID} responses for the ${windows.length} live windows of item ${itemDetails.id}`);
+  }
+  return {
+    id: itemDetails.id,
+    title: itemDetails.title,
+    chapters,
+    modelUsed: MODEL_ID,
+    mode: 'video-windows',
+    videoSource: 'live-flat',
+    durationMs,
+    liveWindows: windows.length,
+    timestamp: new Date().toISOString()
+  };
+}
+
+exports.chaptersFromWindows = chaptersFromWindows;

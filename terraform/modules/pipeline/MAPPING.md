@@ -188,6 +188,9 @@ The generated maps are named `<name>_all` in the module and filtered by `enable_
 | Core | `SagaApiUrlArnParameter3655C5CB` | AWS::SSM::Parameter | `aws_ssm_parameter.this["infrastructure/saga-api-url-arn"]` |
 | Core | `SagaFeedItemsTable3B558E70` | AWS::DynamoDB::Table | `aws_dynamodb_table.this["saga-feed-items"]` |
 | Core | `SagaFeedItemsTableNameParameter64608B89` | AWS::SSM::Parameter | `aws_ssm_parameter.this["saga-feeds/dynamodb/table-name"]` |
+| Core | `LiveFlattenHandler9A4D3EA5` | AWS::Lambda::Function | `aws_lambda_function.this["live-flatten-handler"]` |
+| Core | `LiveFlattenHandlerServiceRole48C22322` | AWS::IAM::Role | `aws_iam_role.lambda["live-flatten-handler"]` |
+| Core | `LiveFlattenHandlerServiceRoleDefaultPolicy6919C0F6` | AWS::IAM::Policy | `aws_iam_role_policy.lambda["live-flatten-handler"]` |
 | Core | `StabilityAnalysisHandler8B27D4AA` | AWS::Lambda::Function | `aws_lambda_function.this["stability-analysis-handler"]` |
 | Core | `StabilityAnalysisHandlerServiceRole87F1D215` | AWS::IAM::Role | `aws_iam_role.lambda["stability-analysis-handler"]` |
 | Core | `StabilityAnalysisHandlerServiceRoleDefaultPolicyF1F88350` | AWS::IAM::Policy | `aws_iam_role_policy.lambda["stability-analysis-handler"]` |

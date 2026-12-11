@@ -447,6 +447,111 @@ describe('summarizer-handler transcript-only (live recording without a flat file
   });
 });
 
+// The state machine's live branch (test/live-flatten.test.js) leaves livePlan
+// and liveWindows (or livePlanError / liveWindowsError) on the item.
+describe('summarizer-handler live windows (segmented live recording flattened to MP4)', () => {
+  let lines;
+  let transcriptDoc;
+  const WIN = 15 * 60 * 1000;
+  const flatKey = (i) => `live-flat/${LIVE_ID}/${String(i * 449).padStart(6, '0')}-${String((i + 1) * 449).padStart(6, '0')}.mp4`;
+  const win = (i, extra = {}) => ({ index: i, startMs: i * WIN, endMs: (i + 1) * WIN, bucket: 'staging-bucket', key: flatKey(i), format: 'mp4', bytes: 160e6, rendition: 'webproxy', cacheHit: false, ...extra });
+  const plan = (n) => ({ status: 'windows', itemId: LIVE_ID, bucket: 'example-media-bucket', prefix: `feeds/${LIVE_ID}/`, segmentBase: 0,
+    segmentCount: n * 449, segmentDurationMs: 2002, durationMs: n * WIN, windowCount: n, windows: Array.from({ length: n }, (_, i) => win(i)) });
+  const withLive = (extra) => ({ ...liveItem(), ...extra });
+  beforeEach(() => {
+    transcriptDoc = timedTranscript(900, 3 * WIN);
+    global.fetch = async (url, init = {}) => {
+      requests.push({ url: String(url), method: init.method || 'GET' });
+      if (String(url) === TRANSCRIPT_URL) return { ok: true, status: 200, json: async () => transcriptDoc };
+      return { ok: false, status: 404, statusText: 'Not Found', json: async () => ({}) };
+    };
+    lines = [];
+    for (const k of ['log', 'warn', 'error']) console[k] = (...a) => { lines.push(a.map(String).join(' ')); };
+  });
+  afterEach(() => {
+    for (const k of ['log', 'warn', 'error']) console[k] = () => {};
+    assert.ok(lines.every((l) => !l.includes('fake-signature')), 'no pre-signed URL query logged');
+  });
+
+  it('one window: its MP4 is the video on the normal path (mode video, source live-flat), no HeadObject or staging', async () => {
+    converse = reply('One short meeting.');
+    const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: plan(1), liveWindows: [win(0)] }) });
+    assert.equal(out.mode, 'video');
+    assert.equal(out.videoSource, 'live-flat');
+    assert.equal(out.liveWindows, 1);
+    assert.equal(sentCommands.length, 1);
+    const content = sentCommands[0].input.messages[0].content;
+    assert.deepEqual(content[0].video, { format: 'mp4', source: { s3Location: { uri: `s3://staging-bucket/${flatKey(0)}` } } });
+    assert.match(content[1].text, /Transcript of the spoken audio/);
+    assert.equal(s3Commands.length, 0, 'no HeadObject, no PutObject');
+  });
+
+  it('one window Nova rejects: transcript-only, modeReason LiveVideoRejected', async () => {
+    let n = 0;
+    converse = () => {
+      if (n++ === 0) throw Object.assign(new Error('detected file MIME type does not match'), { name: 'ValidationException' });
+      return { output: { message: { content: [{ text: 'From the transcript.' }] } } };
+    };
+    const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: plan(1), liveWindows: [win(0)] }) });
+    assert.equal(out.mode, 'transcript-only');
+    assert.equal(out.modeReason, 'LiveVideoRejected');
+    assert.match(out.modeDetail, /ValidationException/);
+  });
+
+  it('a window step: notes from that window\'s MP4 and its transcript slice, times from the window start', async () => {
+    converse = reply('  Window two notes.  ');
+    const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: plan(3) }), liveWindow: win(1), windowCount: 3 });
+    assert.deepEqual(out, { index: 1, startMs: WIN, endMs: 2 * WIN, bucket: 'staging-bucket', key: flatKey(1), rendition: 'webproxy', cacheHit: false, notes: 'Window two notes.' });
+    assert.equal(sentCommands.length, 1);
+    const content = sentCommands[0].input.messages[0].content;
+    assert.equal(content[0].video.source.s3Location.uri, `s3://staging-bucket/${flatKey(1)}`);
+    // 900 words over 45 min: window 2 holds words 300..599, the first at 00:00:00 of the window.
+    assert.match(content[1].text, /^Transcript[^\n]*\n"""\n\[00:00:00\] w300 /);
+    assert.ok(!content[1].text.includes(' w299') && !content[1].text.includes(' w600'), 'only this window\'s words');
+    assert.match(content[2].text, /window 2 of 3 .* from 00:15:00 to 00:30:00/);
+  });
+
+  it('several windows: one text call from the window notes (mode video-windows)', async () => {
+    converse = reply('The council met for 45 minutes.');
+    const windows = [0, 1, 2].map((i) => ({ ...win(i), notes: `notes ${i}` }));
+    const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: plan(3), liveWindows: [windows[2], windows[0], windows[1]] }) });
+    assert.equal(out.summary, 'The council met for 45 minutes.');
+    assert.equal(out.mode, 'video-windows');
+    assert.equal(out.videoSource, 'live-flat');
+    assert.equal(out.liveWindows, 3);
+    assert.equal(sentCommands.length, 1);
+    const content = sentCommands[0].input.messages[0].content;
+    assert.ok(content.every((c) => !c.video));
+    assert.match(content[0].text, /Window 1 \(00:00:00 to 00:15:00\): notes 0\n\nWindow 2 \(00:15:00 to 00:30:00\): notes 1\n\nWindow 3/);
+  });
+
+  for (const [name, extra, reason, detail] of [
+    ['the plan says the recording is too long', { livePlan: { status: 'transcript-only', reason: 'LiveTooLong', detail: '25 windows of 900 s, over the cap of 24' } }, 'LiveTooLong', /over the cap of 24/],
+    ['the plan step failed', { livePlanError: { Error: 'Lambda.Unknown', Cause: 'boom' } }, 'LiveFlattenFailed', /plan failed: Lambda.Unknown: boom/],
+    ['a window step failed (ffmpeg)', { livePlan: plan(3), liveWindowsError: { Error: 'LiveFlattenFailed', Cause: '{"errorMessage":"window 1: ffmpeg exit 1"}' } }, 'LiveFlattenFailed', /window step failed: LiveFlattenFailed: .*ffmpeg exit 1/],
+    ['fewer windows came back than planned', { livePlan: plan(3), liveWindows: [win(0)] }, 'LiveFlattenFailed', /1 of 3 windows flattened/],
+  ]) {
+    it(`${name}: transcript-only with modeReason ${reason} and the detail`, async () => {
+      converse = reply('From the transcript.');
+      const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive(extra) });
+      assert.equal(out.mode, 'transcript-only');
+      assert.equal(out.modeReason, reason);
+      assert.match(out.modeDetail, detail);
+      assert.ok(sentCommands[0].input.messages[0].content.every((c) => !c.video));
+      assert.equal(s3Commands.length, 0);
+      assert.ok(lines.some((l) => l.includes(`"reason":"${reason}"`)));
+    });
+  }
+
+  it('no flattened video and no transcript: NoVideoFile naming the live case, as before', async () => {
+    converse = () => { throw new Error('Bedrock must not be called'); };
+    await assert.rejects(handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: { ...liveItem({ transcript: false }), livePlan: { status: 'transcript-only', reason: 'LiveSegmentsMissing', detail: 'x' } } }), {
+      name: 'NoVideoFile',
+      message: `Mimir item ${LIVE_ID} is a segmented live recording, no flat file (7703 segments, no proxy or highRes) and has no transcript; generate a proxy or transcript in Mimir and retry`,
+    });
+  });
+});
+
 describe('summarizer-handler cost allocation', () => {
   const PROFILE = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123';
   const MODEL = 'us.amazon.nova-pro-v1:0';

@@ -60,8 +60,9 @@ locals {
   # customer media buckets in var.source_media_bucket_arns: s3:GetObject on
   # objects only (CDK sourceMediaBucketArns, grantSourceMediaRead), for the
   # Summarize and Chapterize Lambdas, video-to-s3-handler (HeadObject),
-  # transcribe-handler (Amazon Transcribe reads as the caller) and
-  # embedding-trigger-handler (Bedrock reads as the caller). The Lambdas get
+  # transcribe-handler (Amazon Transcribe reads as the caller),
+  # embedding-trigger-handler (Bedrock reads as the caller) and
+  # live-flatten-handler (live recording segments). The Lambdas get
   # the bucket name patterns in SOURCE_MEDIA_BUCKETS and skip the HeadObject
   # for any other bucket.
   source_media_buckets = jsonencode([for a in var.source_media_bucket_arns : split(":::", a)[1]])
@@ -76,7 +77,7 @@ locals {
       Statement = concat(local.lambda_policy_documents["embedding-trigger-handler"].Statement, local.embedding_trigger_mimir_read, local.source_media_read)
     })
     }, {
-    for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler"] : k => merge(local.lambda_policy_documents[k], {
+    for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "live-flatten-handler"] : k => merge(local.lambda_policy_documents[k], {
       Statement = concat(local.lambda_policy_documents[k].Statement, local.source_media_read)
     })
   })
@@ -149,6 +150,7 @@ locals {
     embedding-trigger-handler             = ["arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
     embedding-store-handler               = ["arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
     story-research-handler                = ["arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+    live-flatten-handler                  = ["arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
     stability-analysis-handler            = ["arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
     vertical-reframe-handler              = ["arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
     classify-category-handler             = ["arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
@@ -571,6 +573,18 @@ locals {
           Action   = ["bedrock:InvokeModel", "bedrock:Converse"]
           Effect   = "Allow"
           Resource = "*"
+        },
+      ]
+    }
+    # HeadObject (cache check) and PutObject on its own staging prefix only;
+    # the media bucket read is added from source_media_read.
+    live-flatten-handler = {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Action   = ["s3:GetObject", "s3:PutObject"]
+          Effect   = "Allow"
+          Resource = "${aws_s3_bucket.this["video-embedding-staging"].arn}/live-flat/*"
         },
       ]
     }

@@ -4,13 +4,14 @@
 // a live recording without a flat file (Mimir liveRecording, no proxy, no
 // highRes, media.segmentCount > 0; for example a finished NDI recording kept
 // as 7703 MPEG-TS segments) has no video Nova or Amazon Transcribe can read.
-//  - With timedTranscriptUrl the item goes straight to the model step, as
-//    every item does, and the handler works from the transcript alone.
+//  - With timedTranscriptUrl the item goes to LiveRecordingChoice*, which
+//    sends it to the live flatten step (PlanLiveWindows*, MP4 windows) and
+//    then the model step; every other item goes straight to the model step.
 //  - Without it, after the Mimir transcription wait, the Transcribe fallback
-//    sends such an item to the model step at VideoStagedFor*, before the
-//    20-minute proxy wait and before any download or Transcribe job; the
-//    handler then uses whatever transcript Mimir has or fails the item with
-//    NoVideoFile naming the case.
+//    sends such an item to the live flatten step at VideoStagedFor*, before
+//    the 20-minute proxy wait and before any download or Transcribe job; the
+//    handler then uses the windows, whatever transcript Mimir has, or fails
+//    the item with NoVideoFile naming the case.
 //  - Every other item takes the fallback exactly as before.
 // Checks the state-machines/*.asl.json files and the synthesized template,
 // with a small Choice-rule evaluator (missing paths throw, as in Step
@@ -28,9 +29,11 @@ const TEMPLATE = path.join(CDK_OUT, 'MSAI-CoreStack.template.json');
 
 const MACHINES = [
   { file: 'summarize-content', map: 'ProcessItemsSummarizer', choice: 'HasMimirTranscript', details: 'GetMimirDetailsSummarizer',
-    staged: 'VideoStagedForTranscript', proxyStatus: 'MimirProxyStatusForTranscript', useStaged: 'UseStagedVideoUri', content: 'SummarizeContent' },
+    staged: 'VideoStagedForTranscript', proxyStatus: 'MimirProxyStatusForTranscript', useStaged: 'UseStagedVideoUri', content: 'SummarizeContent',
+    live: 'LiveRecordingChoiceSummarizer', plan: 'PlanLiveWindowsSummarizer' },
   { file: 'chapterize-content', map: 'ProcessItemsChapterize', choice: 'HasMimirTranscriptChapterize', details: 'GetMimirDetailsChapterize',
-    staged: 'VideoStagedForChapters', proxyStatus: 'MimirProxyStatusForChapters', useStaged: 'UseStagedVideoUriChapters', content: 'ChapterizeContent' },
+    staged: 'VideoStagedForChapters', proxyStatus: 'MimirProxyStatusForChapters', useStaged: 'UseStagedVideoUriChapters', content: 'ChapterizeContent',
+    live: 'LiveRecordingChoiceChapterize', plan: 'PlanLiveWindowsChapterize' },
 ];
 
 // --- Choice rule evaluator (the operators these machines use) -------------
@@ -72,9 +75,10 @@ const state = (mimirDetails, extra = {}) => ({
   id: mimirDetails.id || 'item', itemType: 'video', proxyUrl: mimirDetails.proxy ?? null, ingestSourceS3Bucket: '',
   ingestSourceFullPath: '', mimirDetails, videoCheck: { exists: false }, mimirTranscription: { outcome: 'completed-without-transcript-url', waitedSeconds: 0 }, ...extra,
 });
+// 'plan': the live flatten step (test/live-flatten.test.js), then the model step.
 const CASES = [
-  ['live recording without a flat file', state(LIVE_MIMIR), 'content'],
-  ['live recording, proxy key absent (not null)', state({ ...LIVE_MIMIR, proxy: undefined }), 'content'],
+  ['live recording without a flat file', state(LIVE_MIMIR), 'plan'],
+  ['live recording, proxy key absent (not null)', state({ ...LIVE_MIMIR, proxy: undefined }), 'plan'],
   ['live recording with a proxy', state({ ...LIVE_MIMIR, proxy: 'https://proxy.example/p.mp4' }), 'proxyStatus'],
   ['live recording with a highRes', state({ ...LIVE_MIMIR, highRes: 'https://media.example/h.mp4' }), 'proxyStatus'],
   ['live recording with no segments', state({ ...LIVE_MIMIR, media: { segmentCount: 0 } }), 'proxyStatus'],
@@ -95,13 +99,20 @@ function assertShape(def, m, label) {
   assert.equal(staged.Type, 'Choice');
   assert.deepEqual(staged.Choices[0], { Variable: '$.videoCheck.exists', BooleanEquals: true, Next: m.useStaged }, `${label}: staged copy first`);
   assert.equal(staged.Choices.length, 2);
-  assert.equal(staged.Choices[1].Next, m.content, `${label}: live recording without a flat file goes to ${m.content}`);
+  assert.equal(staged.Choices[1].Next, m.plan, `${label}: live recording without a flat file goes to ${m.plan}`);
   assert.equal(staged.Default, m.proxyStatus, `${label}: every other item waits for the proxy as before`);
   for (const [name, input, want] of CASES) {
     assert.equal(next(staged, input), m[want], `${label}: ${name}`);
   }
-  // A live item with Mimir's transcript never reaches the fallback.
-  assert.equal(next(st[m.choice], state({ ...LIVE_MIMIR, timedTranscriptUrl: 'https://t.example/x.json' })), m.content, `${label}: transcript short-cut`);
+  // A live item with Mimir's transcript never reaches the fallback; it is
+  // flattened first. Every other item with a transcript goes to the model step.
+  const live = st[m.live];
+  assert.equal(next(st[m.choice], state({ ...LIVE_MIMIR, timedTranscriptUrl: 'https://t.example/x.json' })), m.live, `${label}: transcript short-cut`);
+  assert.equal(live.Default, m.content, `${label}: ${m.live} default`);
+  assert.deepEqual(live.Choices[0].And, staged.Choices[1].And, `${label}: ${m.live} uses the VideoStagedFor* live rule`);
+  for (const [name, input, want] of CASES.filter(([n]) => !n.startsWith('a staged'))) {
+    assert.equal(next(live, input), want === 'plan' ? m.plan : m.content, `${label}: ${m.live}: ${name}`);
+  }
 }
 
 const readFile = (k) => JSON.parse(fs.readFileSync(path.join(SM_DIR, `${k}.asl.json`), 'utf8'));
@@ -109,10 +120,12 @@ const readFile = (k) => JSON.parse(fs.readFileSync(path.join(SM_DIR, `${k}.asl.j
 describe('transcript-only (state-machines/*.asl.json)', () => {
   for (const m of MACHINES) it(m.file, () => assertShape(readFile(m.file), m, m.file));
 
-  it('the no-transcribe-fallback variants go straight from the Mimir details to the model step', () => {
+  it('the no-transcribe-fallback variants go from the Mimir details to the model step (live recordings through the flatten step)', () => {
     for (const m of MACHINES) {
       const st = states(readFile(`${m.file}.no-transcribe-fallback`), m);
-      assert.equal(st[m.details].Next, m.content, m.file);
+      assert.equal(st[m.details].Next, m.live, m.file);
+      assert.equal(st[m.live].Default, m.content, m.file);
+      assert.equal(st[m.live].Choices[0].Next, m.plan, m.file);
       assert.ok(!Object.values(st).some((s) => s.Type === 'Wait'), `${m.file}: no wait`);
     }
   });
@@ -150,7 +163,7 @@ describe('transcript-only.js copies', () => {
   it('isLiveRecordingWithoutFlatFile matches the state machines on the same fixtures', () => {
     const { isLiveRecordingWithoutFlatFile } = require(path.join(ROOT, 'lambda', 'summarizer-handler', 'transcript-only.js'));
     for (const [name, input, want] of CASES.filter(([n]) => !n.startsWith('a staged'))) {
-      assert.equal(isLiveRecordingWithoutFlatFile(input), want === 'content', name);
+      assert.equal(isLiveRecordingWithoutFlatFile(input), want === 'plan', name);
     }
     // Also takes a Mimir item itself.
     assert.equal(isLiveRecordingWithoutFlatFile(LIVE_MIMIR), true);

@@ -351,3 +351,105 @@ describe('chapterize-handler video source (SourceMediaBucketArns)', () => {
     }
   });
 });
+
+// The state machine's live branch (test/live-flatten.test.js) leaves livePlan
+// and liveWindows (or livePlanError / liveWindowsError) on the item.
+describe('chapterize-handler live windows (segmented live recording flattened to MP4)', () => {
+  let lines;
+  let transcriptDoc;
+  const WIN = 15 * 60 * 1000;
+  const flatKey = (i) => `live-flat/${LIVE_ID}/${String(i * 449).padStart(6, '0')}-${String((i + 1) * 449).padStart(6, '0')}.mp4`;
+  const win = (i, extra = {}) => ({ index: i, startMs: i * WIN, endMs: (i + 1) * WIN, bucket: 'staging-bucket', key: flatKey(i), format: 'mp4', rendition: 'webproxy', cacheHit: false, ...extra });
+  const plan = (n) => ({ status: 'windows', windowCount: n, durationMs: n * WIN, windows: Array.from({ length: n }, (_, i) => win(i)) });
+  // A live item with no Mimir duration, so the duration comes from the segments.
+  const withLive = (extra) => ({ ...liveItem({ durationMs: 0 }), ...extra });
+  beforeEach(() => {
+    transcriptDoc = timedTranscript(900, 3 * WIN);
+    global.fetch = async (url) => {
+      if (String(url) === TRANSCRIPT_URL) return { ok: true, status: 200, json: async () => transcriptDoc };
+      return { ok: false, status: 404, statusText: 'Not Found', json: async () => ({}) };
+    };
+    lines = [];
+    for (const k of ['log', 'warn', 'error']) console[k] = (...a) => { lines.push(a.map(String).join(' ')); };
+  });
+  const done = () => {
+    for (const k of ['log', 'warn', 'error']) console[k] = () => {};
+    assert.ok(lines.every((l) => !l.includes('fake-signature')), 'no pre-signed URL query logged');
+  };
+
+  it('one window: its MP4 on the normal video path, duration from the segments', async () => {
+    try {
+      converse = reply(JSON.stringify({ chapters: [{ startMs: 0, endMs: 400000, title: 'Opening' }, { startMs: 400000, endMs: 900000, title: 'Vote' }] }));
+      const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: plan(1), liveWindows: [win(0)] }) });
+      assert.equal(out.mode, 'video');
+      assert.equal(out.videoSource, 'live-flat');
+      assert.equal(out.liveWindows, 1);
+      assert.deepEqual(out.chapters.map((c) => [c.startMs, c.endMs]), [[0, 400000], [400000, WIN]]);
+      assert.equal(sentCommands[0].input.messages[0].content[0].video.source.s3Location.uri, `s3://staging-bucket/${flatKey(0)}`);
+      assert.match(sentCommands[0].input.messages[0].content.at(-1).text, /All timestamps must be within 0 to 900000 milliseconds/);
+      assert.equal(s3Commands.length, 0);
+    } finally { done(); }
+  });
+
+  it('a window step: chapters from the window MP4 and slice, offset to recording time, out-of-window starts dropped', async () => {
+    try {
+      converse = reply(JSON.stringify({ chapters: [{ startMs: 300000, title: 'Budget' }, { startMs: 0, title: 'Zoning (cont.)' }, { startMs: 950000, title: 'Past the end' }, { startMs: -5, title: 'Negative' }] }));
+      const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: plan(3) }), liveWindow: win(1), windowCount: 3 });
+      assert.deepEqual(out.chapters, [{ startMs: WIN, title: 'Zoning (cont.)' }, { startMs: WIN + 300000, title: 'Budget' }]);
+      assert.equal(out.index, 1);
+      assert.equal(out.key, flatKey(1));
+      const content = sentCommands[0].input.messages[0].content;
+      assert.equal(content[0].video.source.s3Location.uri, `s3://staging-bucket/${flatKey(1)}`);
+      assert.match(content[1].text, /\[00:00:00\] w300 /);
+      assert.match(content[2].text, /window 2 of 3 .*It is 900\.0 seconds long.*within 0 to 900000 milliseconds/s);
+      assert.match(content[2].text, /roughly 3 chapters/);
+    } finally { done(); }
+  });
+
+  it('several windows: merged, ordered, gapless to the end, a topic over a window boundary kept as one chapter; no model call', async () => {
+    try {
+      converse = () => { throw new Error('Bedrock must not be called'); };
+      const windows = [
+        win(2, { chapters: [{ startMs: 2 * WIN, title: 'Budget' }, { startMs: 2 * WIN + 600000, title: 'Adjournment' }] }),
+        win(0, { chapters: [{ startMs: 0, title: 'Call to Order' }, { startMs: 500000, title: 'Zoning' }] }),
+        win(1, { chapters: [{ startMs: WIN + 1000, title: 'Zoning' }, { startMs: WIN + 398000, title: 'Tiny' }, { startMs: WIN + 400000, title: 'Budget' }] }),
+      ];
+      const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: plan(3), liveWindows: windows }) });
+      assert.equal(out.mode, 'video-windows');
+      assert.equal(out.videoSource, 'live-flat');
+      assert.equal(out.liveWindows, 3);
+      assert.equal(out.durationMs, 3 * WIN);
+      assert.deepEqual(out.chapters.map((c) => c.title), ['Call to Order', 'Zoning', 'Budget', 'Adjournment']);
+      assertGapless(out.chapters, 3 * WIN);
+      assert.equal(out.chapters[2].startMs, WIN + 400000, 'the 2 s "Tiny" chapter is merged into the one before');
+      assert.equal(sentCommands.length, 0);
+    } finally { done(); }
+  });
+
+  it('several windows with no chapters at all: ChapterizeNoChapters', async () => {
+    try {
+      await assert.rejects(handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: plan(2), liveWindows: [win(0, { chapters: [] }), win(1, { chapters: [] })] }) }), { name: 'ChapterizeNoChapters' });
+    } finally { done(); }
+  });
+
+  it('a failed window step: transcript-only chapters with modeReason LiveFlattenFailed', async () => {
+    try {
+      converse = reply(JSON.stringify({ chapters: [{ startSegment: 0, title: 'Opening' }, { startSegment: 40, title: 'Votes' }] }));
+      const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: plan(3), liveWindowsError: { Error: 'LiveSegmentsMissing', Cause: 'window 2: segments missing' } }) });
+      assert.equal(out.mode, 'transcript-only');
+      assert.equal(out.modeReason, 'LiveFlattenFailed');
+      assert.match(out.modeDetail, /LiveSegmentsMissing/);
+      assert.ok(sentCommands[0].input.messages[0].content.every((c) => !c.video));
+      assertGapless(out.chapters, out.durationMs);
+    } finally { done(); }
+  });
+
+  it('too long for the window cap: transcript-only with modeReason LiveTooLong', async () => {
+    try {
+      converse = reply(JSON.stringify({ chapters: [{ startSegment: 0, title: 'Opening' }] }));
+      const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: { status: 'transcript-only', reason: 'LiveTooLong', detail: '30 windows' } }) });
+      assert.equal(out.modeReason, 'LiveTooLong');
+      assert.equal(out.modeDetail, '30 windows');
+    } finally { done(); }
+  });
+});

@@ -1,4 +1,4 @@
-# App Lambdas (CDK: 30 in CoreStack, 8 in SagaFeedsStack). CDK plumbing
+# App Lambdas (CDK: 31 in CoreStack, 8 in SagaFeedsStack). CDK plumbing
 # Lambdas (auto-delete objects, bucket notifications, bucket deployment,
 # custom resource providers) are not translated; their effect is native here.
 # Code comes from the artifacts manifest: lambdas.<key> for zips,
@@ -394,6 +394,23 @@ locals {
         TRANSCRIPT_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
         BEDROCK_MODEL_ID          = "us.amazon.nova-pro-v1:0"
         BEDROCK_REGION            = local.region
+      }
+    }
+    # Joins a segmented live recording's MPEG-TS segments into MP4 windows
+    # (ffmpeg -c copy) for Summarize and Chapterize (CDK LiveFlattenHandler).
+    live-flatten-handler = {
+      description       = null
+      runtime           = "nodejs24.x"
+      handler           = "index.handler"
+      memory_size       = 2048
+      timeout           = 900
+      ephemeral_storage = 4096
+      architectures     = ["x86_64"]
+      layers            = [aws_lambda_layer_version.this["ffmpeg-layer"].arn]
+      environment = {
+        VIDEO_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
+        SOURCE_MEDIA_BUCKETS = local.source_media_buckets
+        FFMPEG_PATH          = "/opt/bin/ffmpeg"
       }
     }
     stability-analysis-handler = {

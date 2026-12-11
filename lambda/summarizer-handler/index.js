@@ -12,6 +12,7 @@ const MODEL_ID = process.env.SUMMARIZER_MODEL_ID || 'us.amazon.nova-pro-v1:0';
 const { bedrockModelId, costWorkflow } = require('./cost-allocation');
 const { NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, bucketAllowed, checkProxyInPlace, converseWithProxyFallback, stripUrlQueries } = require('./source-media');
 const { TRANSCRIPT_ONLY_ERRORS, TRANSCRIPT_ONLY_MAX_CHARS, namedError, isLiveRecordingWithoutFlatFile, noVideoNoTranscriptError, noVideoLogText, parseTranscript, splitText } = require('./transcript-only');
+const lw = require('./live-windows');
 const SOURCE_MEDIA_BUCKETS = sourceMediaBucketPatterns();
 
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
@@ -213,18 +214,38 @@ exports.handler = async (event) => {
       };
     }
 
+    // One window of a segmented live recording (the state machine's
+    // FlattenLiveWindows Map): notes on that window, for the final summary.
+    if (event.liveWindow) return await summarizeLiveWindow(event);
+
     // Resolve video location (direct S3 or stage from Mimir). With no video
     // Nova can read (NoVideoFile, VideoTooLarge), the summary is written from
-    // the transcript alone (transcript-only mode).
+    // the transcript alone (transcript-only mode). A segmented live recording
+    // comes with the state machine's live branch result instead
+    // (live-windows.js liveFlatState): one flattened MP4, several windows, or
+    // transcript-only with the reason.
+    const live = lw.liveFlatState(itemDetails);
     let firstLocation = null;
     let noVideo = null;
-    try {
-      firstLocation = await resolveVideoLocation(itemDetails);
+    let noVideoReason = null;
+    let noVideoDetail = null;
+    if (live && live.mode === 'single') {
+      firstLocation = live.location;
       console.log(`Using video at: s3://${firstLocation.bucket}/${firstLocation.key} (source: ${firstLocation.source})`);
-    } catch (err) {
-      if (!TRANSCRIPT_ONLY_ERRORS.has(err.name)) throw err;
-      noVideo = err;
-      console.log(`No video Nova can read: ${noVideoLogText(itemDetails, err)}`);
+    } else if (live && live.mode === 'fallback') {
+      noVideo = namedError('NoVideoFile', `no flattened video (${live.reason})`);
+      noVideoReason = live.reason;
+      noVideoDetail = live.detail;
+      console.log(`No flattened live video: ${live.reason}: ${live.detail}`);
+    } else if (!live) {
+      try {
+        firstLocation = await resolveVideoLocation(itemDetails);
+        console.log(`Using video at: s3://${firstLocation.bucket}/${firstLocation.key} (source: ${firstLocation.source})`);
+      } catch (err) {
+        if (!TRANSCRIPT_ONLY_ERRORS.has(err.name)) throw err;
+        noVideo = err;
+        console.log(`No video Nova can read: ${noVideoLogText(itemDetails, err)}`);
+      }
     }
 
     // Fetch the spoken-word transcript (if any) so the summary reflects both
@@ -244,7 +265,10 @@ exports.handler = async (event) => {
 
     if (noVideo) {
       if (!transcript) throw noVideoNoTranscriptError(itemDetails, noVideo);
-      return await summarizeTranscriptOnly({ itemDetails, transcript, modelId, reason: noVideo.name });
+      return await summarizeTranscriptOnly({ itemDetails, transcript, modelId, reason: noVideoReason || noVideo.name, detail: noVideoDetail });
+    }
+    if (live && live.mode === 'windows') {
+      return await summarizeFromWindows({ itemDetails, windows: live.windows, modelId, usedTranscript: !!transcript });
     }
 
     const transcriptExcerpt = transcript ? transcript.slice(0, 12000) : null;
@@ -287,12 +311,23 @@ Write plain text for a metadata field: no Markdown (no headings, bold or bullet 
     };
 
     console.log(`Calling Bedrock Converse with model: ${MODEL_ID} via ${modelId}`);
-    const { response, location: videoLocation } = await converseWithProxyFallback({
-      send: (input) => bedrockClient.send(new ConverseCommand(input)),
-      inputFor,
-      location: firstLocation,
-      stageProxy: () => stageProxy(itemDetails),
-    });
+    let converse;
+    try {
+      converse = await converseWithProxyFallback({
+        send: (input) => bedrockClient.send(new ConverseCommand(input)),
+        inputFor,
+        location: firstLocation,
+        stageProxy: () => stageProxy(itemDetails),
+      });
+    } catch (err) {
+      // A flattened live window Nova will not read: the transcript instead.
+      if (live && live.mode === 'single' && transcript && err.name === 'ValidationException') {
+        console.warn(`Bedrock rejected the flattened live video (${err.name}): using the transcript alone`);
+        return await summarizeTranscriptOnly({ itemDetails, transcript, modelId, reason: 'LiveVideoRejected', detail: `${err.name}: ${String(err.message).slice(0, 300)}` });
+      }
+      throw err;
+    }
+    const { response, location: videoLocation } = converse;
     
     const summary = (response.output?.message?.content?.[0]?.text || '').trim();
     if (!summary) {
@@ -311,6 +346,7 @@ Write plain text for a metadata field: no Markdown (no headings, bold or bullet 
       mode: 'video',
       videoSource: videoLocation.source,
       usedTranscript: !!transcriptExcerpt,
+      ...(live ? { liveWindows: 1 } : {}),
       timestamp: new Date().toISOString()
     };
     
@@ -339,9 +375,9 @@ async function converseText(modelId, text, maxTokens) {
  * transcript over TRANSCRIPT_ONLY_MAX_CHARS is summarized part by part, then
  * the part notes are summarized into one text.
  */
-async function summarizeTranscriptOnly({ itemDetails, transcript, modelId, reason, maxChars = TRANSCRIPT_ONLY_MAX_CHARS }) {
+async function summarizeTranscriptOnly({ itemDetails, transcript, modelId, reason, detail, maxChars = TRANSCRIPT_ONLY_MAX_CHARS }) {
   const parts = splitText(transcript, maxChars);
-  console.log(JSON.stringify({ action: 'transcript-only', mode: 'transcript-only', reason, itemId: itemDetails.id,
+  console.log(JSON.stringify({ action: 'transcript-only', mode: 'transcript-only', reason, ...(detail ? { detail } : {}), itemId: itemDetails.id,
     liveRecordingWithoutFlatFile: isLiveRecordingWithoutFlatFile(itemDetails), transcriptChars: transcript.length, parts: parts.length }));
   console.log(`Mode: transcript-only (${reason}) — summarizing ${transcript.length} transcript chars in ${parts.length} part(s) with ${MODEL_ID} via ${modelId}`);
 
@@ -386,6 +422,7 @@ ${PLAIN_TEXT}`, 1024);
     modelUsed: MODEL_ID,
     mode: 'transcript-only',
     modeReason: reason,
+    ...(detail ? { modeDetail: detail } : {}),
     videoSource: 'none',
     usedTranscript: true,
     transcriptParts: parts.length,
@@ -394,3 +431,73 @@ ${PLAIN_TEXT}`, 1024);
 }
 
 exports.summarizeTranscriptOnly = summarizeTranscriptOnly;
+
+/**
+ * One window of a segmented live recording: notes (at most 150 words) from
+ * the window's flattened MP4 and its slice of the transcript. Returns the
+ * window with its notes; the final SummarizeContent call joins them.
+ */
+async function summarizeLiveWindow(event) {
+  const { itemDetails, liveWindow: w, mimirApiKey } = event;
+  const modelId = bedrockModelId(MODEL_ID, costWorkflow(event));
+  const timed = await getTranscript(itemDetails, mimirApiKey || await getMimirApiKey());
+  const slice = timed ? lw.transcriptSlice(timed.segments, w) : '';
+  const total = Number(event.windowCount) || 0;
+  const content = [
+    { video: { format: 'mp4', source: { s3Location: { uri: `s3://${w.bucket}/${w.key}` } } } },
+  ];
+  if (slice) content.push({ text: `Transcript of the spoken audio in this window (times from the start of the window):\n"""\n${slice}\n"""` });
+  content.push({ text: `This video is window ${w.index + 1}${total ? ` of ${total}` : ''} of one long recording, from ${lw.clock(w.startMs)} to ${lw.clock(w.endMs)}.
+List the main topics, statements, decisions and what is shown in this window in at most 150 words${slice ? ', drawing on both the transcript and the video' : ''}. Do not invent facts not supported by the video or transcript. ${PLAIN_TEXT}` });
+  console.log(JSON.stringify({ action: 'live-window', step: 'summarize', itemId: itemDetails.id, window: w.index, startMs: w.startMs, endMs: w.endMs,
+    key: w.key, transcriptChars: slice.length }));
+  const response = await bedrockClient.send(new ConverseCommand({
+    modelId,
+    messages: [{ role: 'user', content }],
+    inferenceConfig: { maxTokens: 1024, temperature: 0.3 },
+  }));
+  const notes = (response.output?.message?.content?.[0]?.text || '').trim();
+  return { index: w.index, startMs: w.startMs, endMs: w.endMs, bucket: w.bucket, key: w.key, rendition: w.rendition, cacheHit: w.cacheHit, notes };
+}
+
+/**
+ * The summary of a segmented live recording from its windows' notes, in one
+ * text call.
+ */
+async function summarizeFromWindows({ itemDetails, windows, modelId, usedTranscript }) {
+  const notes = windows.filter((w) => w.notes)
+    .map((w) => `Window ${w.index + 1} (${lw.clock(w.startMs)} to ${lw.clock(w.endMs)}): ${w.notes}`);
+  if (!notes.length) {
+    throw namedError('SummaryEmpty', `Model ${MODEL_ID} returned no notes for any of the ${windows.length} windows of item ${itemDetails.id}`);
+  }
+  console.log(JSON.stringify({ action: 'live-window', step: 'summarize-final', itemId: itemDetails.id, windows: windows.length, notes: notes.length }));
+  const summary = await converseText(modelId, `Notes on the ${windows.length} consecutive windows of one recording, each written from that window's video and transcript:
+"""
+${notes.join('\n\n')}
+"""
+
+Provide a concise summary of the whole recording suitable for a media asset management system. Include:
+1. A brief description of the main subject/topic (1-2 sentences)
+2. Key points, statements or decisions made, and key visual elements
+3. The general type of recording (meeting, news report, interview, etc.)
+
+Keep the summary under 200 words. Do not invent facts not supported by the notes.
+${PLAIN_TEXT}`, 1024);
+  if (!summary) {
+    throw namedError('SummaryEmpty', `Model ${MODEL_ID} returned no summary text for item ${itemDetails.id} (${windows.length} live windows)`);
+  }
+  return {
+    id: itemDetails.id,
+    title: itemDetails.title,
+    itemType: itemDetails.itemType,
+    summary,
+    modelUsed: MODEL_ID,
+    mode: 'video-windows',
+    videoSource: 'live-flat',
+    usedTranscript,
+    liveWindows: windows.length,
+    timestamp: new Date().toISOString()
+  };
+}
+
+exports.summarizeFromWindows = summarizeFromWindows;

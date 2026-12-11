@@ -78,7 +78,7 @@ descriptions and validation):
 Outputs include `api_urls`, `lambda_function_names`, `lambda_function_arns`,
 `summarizer_handler_role_arn`, `chapterize_handler_role_arn`,
 `video_to_s3_handler_role_arn`, `transcribe_handler_role_arn`,
-`embedding_trigger_handler_role_arn` (for media bucket policies),
+`embedding_trigger_handler_role_arn`, `live_flatten_handler_role_arn` (for media bucket policies),
 `bucket_names`, `table_names`, `secret_arns`, `ssm_parameter_names`,
 `state_machine_arns`, `agent_runtime_arns`, the MCP gateway URL and Cognito
 client id, and `mimir_registration_result`.

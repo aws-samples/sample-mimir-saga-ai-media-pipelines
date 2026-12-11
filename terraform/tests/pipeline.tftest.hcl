@@ -53,6 +53,7 @@ variables {
       "webhook-authorizer"                    = { s3_key = "v0.0.0-test/lambda/webhook-authorizer.zip", sha256_b64 = "dGVzdA==" }
       "item-change-webhook"                   = { s3_key = "v0.0.0-test/lambda/item-change-webhook.zip", sha256_b64 = "dGVzdA==" }
       "item-create-webhook"                   = { s3_key = "v0.0.0-test/lambda/item-create-webhook.zip", sha256_b64 = "dGVzdA==" }
+      "live-flatten-handler"                  = { s3_key = "v0.0.0-test/lambda/live-flatten-handler.zip", sha256_b64 = "dGVzdA==" }
       "story-context-handler"                 = { s3_key = "v0.0.0-test/lambda/story-context-handler.zip", sha256_b64 = "dGVzdA==" }
       "invoke-rough-cut-agent"                = { s3_key = "v0.0.0-test/lambda/invoke-rough-cut-agent.zip", sha256_b64 = "dGVzdA==" }
       "classify-clip-handler"                 = { s3_key = "v0.0.0-test/lambda/classify-clip-handler.zip", sha256_b64 = "dGVzdA==" }
@@ -984,8 +985,10 @@ run "source_media_no_grant_by_default" {
       && output.video_to_s3_handler_role_arn == aws_iam_role.lambda["video-to-s3-handler"].arn
       && output.transcribe_handler_role_arn == aws_iam_role.lambda["transcribe-handler"].arn
       && output.embedding_trigger_handler_role_arn == aws_iam_role.lambda["embedding-trigger-handler"].arn
+      && aws_iam_role.lambda["live-flatten-handler"].name == "msaitest-live-flatten-handler"
+      && output.live_flatten_handler_role_arn == aws_iam_role.lambda["live-flatten-handler"].arn
     )
-    error_message = "The five media-reading roles must have fixed <name_prefix> names and be output."
+    error_message = "The six media-reading roles must have fixed <name_prefix> names and be output."
   }
 }
 
@@ -1004,18 +1007,24 @@ run "source_media_grant_is_get_object_only" {
   }
 
   assert {
-    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"] : (
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler", "live-flatten-handler"] : (
       jsondecode(aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS) == ["mimir-upload-*", "media-archive"]
       && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s
       if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::mimir-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
     )])
-    error_message = "The five media-reading roles must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
+    error_message = "The six media-reading roles must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
   }
 
   assert {
     condition = alltrue([for k, p in aws_iam_role_policy.lambda : !strcontains(p.policy, "mimir-upload-")
-    if !contains(["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"], k)])
-    error_message = "Only the five media-reading roles get the media bucket grant (not stability-analysis-handler, not any other)."
+    if !contains(["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler", "live-flatten-handler"], k)])
+    error_message = "Only the six media-reading roles get the media bucket grant (not stability-analysis-handler, not any other)."
+  }
+
+  assert {
+    condition = length([for s in jsondecode(aws_iam_role_policy.lambda["live-flatten-handler"].policy).Statement : s
+    if s.Action != "s3:GetObject"]) == 1 && anytrue([for s in jsondecode(aws_iam_role_policy.lambda["live-flatten-handler"].policy).Statement : s.Action == ["s3:GetObject", "s3:PutObject"] && endswith(s.Resource, "/live-flat/*")])
+    error_message = "live-flatten-handler: besides the media read, only s3:GetObject and s3:PutObject on staging live-flat/*."
   }
 
   assert {

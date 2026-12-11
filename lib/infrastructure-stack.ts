@@ -405,6 +405,61 @@ export class InfrastructureStack extends cdk.Stack {
     videoStagingBucket.grantRead(transcribeServiceRole);
     videoStagingBucket.grantWrite(transcribeServiceRole);
 
+    // FFmpeg Lambda layer — provides /opt/bin/ffmpeg and /opt/bin/ffprobe
+    // Binaries are in layers/ffmpeg/bin/ (gitignored, download separately).
+    // Used by the live-flatten handler (below), the stability-analysis handler
+    // and the reframe-custom CMAF/keyframe/tile handlers (later in this stack).
+    //
+    // GUARD: fail synth LOUDLY if the binaries are missing. A prior incident
+    // shipped an empty (674-byte) layer built from just the .gitignore/README,
+    // which made ffprobe/ffmpeg ENOENT at runtime and silently disabled camera
+    // stability analysis. Never publish an empty FFmpeg layer again — run
+    // deploy.sh (which downloads the static build) before `cdk deploy`.
+    for (const bin of ['ffmpeg', 'ffprobe']) {
+      const binPath = path.join('layers', 'ffmpeg', 'bin', bin);
+      if (!require('fs').existsSync(binPath)) {
+        throw new Error(
+          `FFmpeg layer binary missing: ${binPath}. The FFmpeg static build is ` +
+          `not vendored in git — run ./deploy.sh (or the download steps in it) to ` +
+          `populate layers/ffmpeg/bin/ before deploying, so the stability-analysis ` +
+          `handler and CMAF/keyframe/tile handlers get working ffmpeg/ffprobe.`
+        );
+      }
+    }
+    const ffmpegLayer = new lambda.LayerVersion(this, 'FfmpegLayer', {
+      layerVersionName: 'ffmpeg-static',
+      code: lambda.Code.fromAsset('layers/ffmpeg'),
+      compatibleRuntimes: [lambda.Runtime.NODEJS_24_X],
+      description: 'Static FFmpeg build for CMAF conversion and keyframe extraction',
+    });
+
+    // Live flatten: joins the MPEG-TS segments of a segmented live recording
+    // (no proxy or highRes) into 15-minute MP4 windows with ffmpeg -c copy,
+    // for Summarize and Chapterize (state machine live branch). Reads segments
+    // from the SourceMediaBucketArns buckets (GetObject only, no list) and
+    // writes only under live-flat/ in staging.
+    const liveFlattenHandler = new lambda.Function(this, 'LiveFlattenHandler', {
+      functionName: `${resourcePrefix}-live-flatten-handler`,
+      runtime: lambda.Runtime.NODEJS_24_X,
+      handler: 'index.handler',
+      code: lambda.Code.fromAsset('lambda/live-flatten-handler'),
+      timeout: cdk.Duration.minutes(15),
+      memorySize: 2048,
+      ephemeralStorageSize: cdk.Size.mebibytes(4096),
+      layers: [ffmpegLayer],
+      environment: {
+        VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
+        SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
+        FFMPEG_PATH: '/opt/bin/ffmpeg',
+      },
+    });
+    grantSourceMediaRead(liveFlattenHandler, `${resourcePrefix}-live-flatten-handler`);
+    // HeadObject (cache check) and PutObject on its own prefix only.
+    liveFlattenHandler.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:GetObject', 's3:PutObject'],
+      resources: [videoStagingBucket.arnForObjects('live-flat/*')],
+    }));
+
     // Summarize state machine
     // Definition: state-machines/summarize-content*.asl.json (shared with the Terraform module).
 
@@ -412,6 +467,7 @@ export class InfrastructureStack extends cdk.Stack {
       stateMachineName: `${resourcePrefix}-summarize-content`,
       definitionBody: stateMachineDefinition(enableTranscribeFallback ? 'summarize-content' : 'summarize-content.no-transcribe-fallback'),
       definitionSubstitutions: {
+        LiveFlattenHandlerArn: liveFlattenHandler.functionArn,
         MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
         MimirUpdateHandlerArn: mimirUpdateHandler.functionArn,
         Partition: cdk.Aws.PARTITION,
@@ -430,6 +486,7 @@ export class InfrastructureStack extends cdk.Stack {
     // The definition is not a fromChainable graph, so grant what it calls.
     mimirDetailsHandler.grantInvoke(processSummarizerStateMachine);
     summarizerHandler.grantInvoke(processSummarizerStateMachine);
+    liveFlattenHandler.grantInvoke(processSummarizerStateMachine);
     mimirUpdateHandler.grantInvoke(processSummarizerStateMachine);
     if (enableTranscribeFallback) {
       transcribeHandler.grantInvoke(processSummarizerStateMachine);
@@ -444,6 +501,7 @@ export class InfrastructureStack extends cdk.Stack {
       definitionBody: stateMachineDefinition(enableTranscribeFallback ? 'chapterize-content' : 'chapterize-content.no-transcribe-fallback'),
       definitionSubstitutions: {
         ChapterizeHandlerArn: chapterizeHandler.functionArn,
+        LiveFlattenHandlerArn: liveFlattenHandler.functionArn,
         MimirDetailsHandlerArn: mimirDetailsHandler.functionArn,
         MimirLoggingHandlerArn: mimirLoggingHandler.functionArn,
         Partition: cdk.Aws.PARTITION,
@@ -461,6 +519,7 @@ export class InfrastructureStack extends cdk.Stack {
     // The definition is not a fromChainable graph, so grant what it calls.
     mimirDetailsHandler.grantInvoke(processChapterizeStateMachine);
     chapterizeHandler.grantInvoke(processChapterizeStateMachine);
+    liveFlattenHandler.grantInvoke(processChapterizeStateMachine);
     mimirLoggingHandler.grantInvoke(processChapterizeStateMachine);
     if (enableTranscribeFallback) {
       transcribeHandler.grantInvoke(processChapterizeStateMachine);
@@ -999,35 +1058,8 @@ export class InfrastructureStack extends cdk.Stack {
       }));
     }
 
-    // FFmpeg Lambda layer — provides /opt/bin/ffmpeg and /opt/bin/ffprobe
-    // Binaries are in layers/ffmpeg/bin/ (gitignored, download separately).
-    // Used by the stability-analysis handler (below) and the reframe-custom
-    // CMAF/keyframe/tile handlers (later in this stack).
-    //
-    // GUARD: fail synth LOUDLY if the binaries are missing. A prior incident
-    // shipped an empty (674-byte) layer built from just the .gitignore/README,
-    // which made ffprobe/ffmpeg ENOENT at runtime and silently disabled camera
-    // stability analysis. Never publish an empty FFmpeg layer again — run
-    // deploy.sh (which downloads the static build) before `cdk deploy`.
-    for (const bin of ['ffmpeg', 'ffprobe']) {
-      const binPath = path.join('layers', 'ffmpeg', 'bin', bin);
-      if (!require('fs').existsSync(binPath)) {
-        throw new Error(
-          `FFmpeg layer binary missing: ${binPath}. The FFmpeg static build is ` +
-          `not vendored in git — run ./deploy.sh (or the download steps in it) to ` +
-          `populate layers/ffmpeg/bin/ before deploying, so the stability-analysis ` +
-          `handler and CMAF/keyframe/tile handlers get working ffmpeg/ffprobe.`
-        );
-      }
-    }
-    const ffmpegLayer = new lambda.LayerVersion(this, 'FfmpegLayer', {
-      layerVersionName: 'ffmpeg-static',
-      code: lambda.Code.fromAsset('layers/ffmpeg'),
-      compatibleRuntimes: [lambda.Runtime.NODEJS_24_X],
-      description: 'Static FFmpeg build for CMAF conversion and keyframe extraction',
-    });
-
-    // Camera-stability analysis — scores per-second global motion (FFmpeg
+    // Camera-stability analysis (ffmpegLayer is declared before the Summarize
+    // state machine, for the live-flatten handler) — scores per-second global motion (FFmpeg
     // vidstabdetect) and writes a usable/unusable segment map to
     // stability/{itemId}/segments.json. The rough cut agent uses it to avoid
     // B-roll moments where the operator is hunting for or reframing a shot.
@@ -1910,6 +1942,11 @@ export class InfrastructureStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'EmbeddingTriggerHandlerRoleArn', {
       value: embeddingTriggerHandler.role!.roleArn,
       description: 'Role of the embedding trigger Lambda (Bedrock reads the proxy or original as this role); grant it s3:GetObject in a media bucket policy that names roles',
+    });
+
+    new cdk.CfnOutput(this, 'LiveFlattenHandlerRoleArn', {
+      value: liveFlattenHandler.role!.roleArn,
+      description: 'Role of the live-flatten Lambda (reads the segments of a segmented live recording); grant it s3:GetObject in a media bucket policy that names roles',
     });
 
     new cdk.CfnOutput(this, 'RoughCutStateMachineArn', {

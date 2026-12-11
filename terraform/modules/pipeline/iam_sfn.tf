@@ -39,6 +39,14 @@ locals {
         Action = "lambda:InvokeFunction"
         Effect = "Allow"
         Resource = [
+          local.lambda_arns["live-flatten-handler"],
+          "${local.lambda_arns["live-flatten-handler"]}:*",
+        ]
+      },
+      {
+        Action = "lambda:InvokeFunction"
+        Effect = "Allow"
+        Resource = [
           local.lambda_arns["transcribe-handler"],
           "${local.lambda_arns["transcribe-handler"]}:*",
         ]
@@ -91,6 +99,14 @@ locals {
         Resource = [
           local.lambda_arns["chapterize-handler"],
           "${local.lambda_arns["chapterize-handler"]}:*",
+        ]
+      },
+      {
+        Action = "lambda:InvokeFunction"
+        Effect = "Allow"
+        Resource = [
+          local.lambda_arns["live-flatten-handler"],
+          "${local.lambda_arns["live-flatten-handler"]}:*",
         ]
       },
       {

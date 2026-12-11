@@ -56,6 +56,7 @@ invoke-rough-cut-agent                invoke-rough-cut-agent                node
 invoke-xml-processor-agent            invoke-xml-processor-agent            python
 item-change-webhook                   item-change-webhook                   node
 item-create-webhook                   item-create-webhook                   node
+live-flatten-handler                  live-flatten-handler                  node
 mimir-asset-handler                   mimir-asset-handler                   node
 mimir-asset-handler-infra             mimir-asset-handler                   node
 mimir-details-handler                 mimir-details-handler                 node

@@ -38,6 +38,11 @@ output "embedding_trigger_handler_role_arn" {
   value       = aws_iam_role.lambda["embedding-trigger-handler"].arn
 }
 
+output "live_flatten_handler_role_arn" {
+  description = "Role of the live-flatten Lambda (<name_prefix>-live-flatten-handler; reads the MPEG-TS segments of a segmented live recording); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["live-flatten-handler"].arn
+}
+
 output "bucket_names" {
   description = "S3 bucket names keyed by bucket key."
   value       = local.bucket_names

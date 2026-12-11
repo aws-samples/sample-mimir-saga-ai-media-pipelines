@@ -39,14 +39,14 @@ const MACHINES = [
   { file: 'summarize-content', map: 'ProcessItemsSummarizer', choice: 'HasMimirTranscript',
     details: 'GetMimirDetailsSummarizer', status: 'MimirTranscriptionStatus', loop: 'MimirTranscriptionChoice',
     wait: 'WaitForMimirTranscription', refresh: 'RefreshMimirDetails', fallback: 'HasSourceUriForTranscript',
-    content: 'SummarizeContent', complete: 'TranscribeCompleteChoice', publish: 'PublishTranscript',
+    content: 'SummarizeContent', live: 'LiveRecordingChoiceSummarizer', complete: 'TranscribeCompleteChoice', publish: 'PublishTranscript',
     skipPublish: 'SkipPublishTranscript', publishFailed: 'TranscriptPublishFailed',
     write: 'UpdateMimirWithSummary', failed: 'SummaryFailed',
     staged: 'VideoStagedForTranscript', download: 'DownloadVideoForTranscript', proxySfx: 'ForTranscript' },
   { file: 'chapterize-content', map: 'ProcessItemsChapterize', choice: 'HasMimirTranscriptChapterize',
     details: 'GetMimirDetailsChapterize', status: 'MimirTranscriptionStatusChapters', loop: 'MimirTranscriptionChoiceChapters',
     wait: 'WaitForMimirTranscriptionChapters', refresh: 'RefreshMimirDetailsChapters', fallback: 'HasSourceUriForChapters',
-    content: 'ChapterizeContent', complete: 'TranscribeCompleteChoiceChapters', publish: 'PublishTranscriptChapters',
+    content: 'ChapterizeContent', live: 'LiveRecordingChoiceChapterize', complete: 'TranscribeCompleteChoiceChapters', publish: 'PublishTranscriptChapters',
     skipPublish: 'SkipPublishTranscriptChapters', publishFailed: 'TranscriptPublishFailedChapters',
     write: 'UpdateMimirWithChapters', failed: 'ChapterizeFailed',
     staged: 'VideoStagedForChapters', download: 'DownloadVideoForChapters', proxySfx: 'ForChapters' },
@@ -70,7 +70,9 @@ function assertShape(def, m, label) {
   // item goes to the Mimir transcription check, never straight to the fallback.
   const choice = st[m.choice];
   const byUrl = choice.Choices.find((c) => c.Variable === '$.mimirDetails.timedTranscriptUrl');
-  assert.equal(byUrl.Next, m.content, `${label}: timedTranscriptUrl goes to ${m.content}`);
+  // (through the live recording check: test/transcript-only.test.js)
+  assert.equal(byUrl.Next, m.live, `${label}: timedTranscriptUrl goes to ${m.live}`);
+  assert.equal(st[m.live].Default, m.content, `${label}: ${m.live} defaults to ${m.content}`);
   const targets = [...choice.Choices.map((c) => c.Next), choice.Default];
   assert.ok(targets.includes(m.status), `${label}: ${m.choice} reaches ${m.status}`);
   assert.ok(!targets.includes(m.fallback), `${label}: ${m.choice} must not skip the Mimir transcription check`);
@@ -100,7 +102,7 @@ function assertShape(def, m, label) {
   const loop = st[m.loop];
   assert.equal(loop.Type, 'Choice');
   assert.deepEqual(loop.Choices.map((c) => [c.Variable, c.StringEquals, c.Next]), [
-    ['$.mimirTranscription.outcome', 'transcript-ready', m.content],
+    ['$.mimirTranscription.outcome', 'transcript-ready', m.live],
     ['$.mimirTranscription.outcome', 'waiting', m.wait],
   ]);
   assert.equal(loop.Default, m.fallback, `${label}: every other outcome runs the Transcribe fallback`);

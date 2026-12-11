@@ -2,8 +2,9 @@
 //
 // SourceMediaBucketArns lets Summarize, Chapterize, Embed and Rough Cut read
 // the original video in place from customer media buckets. The stack must
-// reject a value that is not a list of bucket ARNs, grant the five reading
-// roles (Summarize, Chapterize, video-to-s3, transcribe, embedding trigger)
+// reject a value that is not a list of bucket ARNs, grant the six reading
+// roles (Summarize, Chapterize, video-to-s3, transcribe, embedding trigger,
+// live flatten)
 // s3:GetObject on <arn>/* only (nothing when blank), give them fixed names,
 // output their ARNs, and hand the bucket name patterns to the Lambdas in
 // SOURCE_MEDIA_BUCKETS. The bad-value cases construct InfrastructureStack
@@ -60,7 +61,7 @@ describe('InfrastructureStack synth', () => {
 describe('source-media.js copies', () => {
   it('every Lambda that reads originals has the same source-media.js', () => {
     const read = (d) => fs.readFileSync(path.join(root, 'lambda', d, 'source-media.js'), 'utf-8');
-    for (const d of ['chapterize-handler', 'video-to-s3-handler', 'transcribe-handler', 'embedding-trigger-handler']) {
+    for (const d of ['chapterize-handler', 'video-to-s3-handler', 'transcribe-handler', 'embedding-trigger-handler', 'live-flatten-handler']) {
       assert.equal(read(d), read('summarizer-handler'), d);
     }
   });
@@ -90,6 +91,8 @@ describe('synthesized CoreStack', () => {
     'msai-video-to-s3-handler': 'VideoToS3HandlerRoleArn',
     'msai-transcribe-handler': 'TranscribeHandlerRoleArn',
     'msai-embedding-trigger-handler': 'EmbeddingTriggerHandlerRoleArn',
+    // Reads the MPEG-TS segments of a segmented live recording (GetObject only).
+    'msai-live-flatten-handler': 'LiveFlattenHandlerRoleArn',
   };
 
   for (const [name, output] of Object.entries(READERS)) {

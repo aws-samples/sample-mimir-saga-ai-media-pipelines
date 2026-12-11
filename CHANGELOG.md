@@ -42,8 +42,37 @@ upgrade to that version; a version without it needs only a redeploy. The
   `mode: 'transcript-only'` and the reason (`NoVideoFile`, `VideoTooLarge`);
   results from the video record `mode: 'video'`. See
   [Transcript-only Summarize and Chapterize](README.md#transcript-only-summarize-and-chapterize).
+- Summarize and Chapterize read the video of a live recording without a
+  flat file. A new `<prefix>-live-flatten-handler` Lambda (FFmpeg layer)
+  cuts the recording into 15-minute windows from `media.segmentCount` and
+  `media.segmentDuration`, joins each window's `webproxy` MPEG-TS segments
+  (the `highres` ones when a `webproxy` segment is missing) and remuxes them
+  to MP4 with `ffmpeg -c copy`, no re-encode, into staging
+  `live-flat/<itemId>/<startSeg>-<endSeg>.mp4`, reused by later runs. A
+  recording of up to one window takes the normal video path. A longer one
+  gets one model call per window (4 at a time) with that window's MP4 and
+  transcript slice; Chapterize merges the windows' chapters into one
+  ordered, gapless list and Summarize writes one summary from the window
+  notes (`mode: 'video-windows'`). Up to 24 windows (6 h); a longer
+  recording, a bucket not in `SourceMediaBucketArns`, missing segments or an
+  FFmpeg failure use the transcript alone and record why in `modeReason`
+  (`LiveTooLong`, `LiveBucketNotListed`, `LiveSegmentsMissing`,
+  `LiveFlattenFailed`...). Nova Pro costs about $0.84 per recorded hour for
+  each action. The role has a fixed name and an output
+  (`LiveFlattenHandlerRoleArn`, Terraform `live_flatten_handler_role_arn`)
+  for media bucket policies. See
+  [Live recordings](README.md#live-recordings-summarize-and-chapterize-from-mp4-windows).
 
 ### Changed
+
+- Summarize and Chapterize: a live recording without a flat file goes
+  through the new live window step before the model step, also when Mimir
+  has its transcript (`LiveRecordingChoice*`, after `HasMimirTranscript*`
+  and the Mimir transcription wait, and at `VideoStagedFor*`). The
+  `no-transcribe-fallback` variants do the same after `GetMimirDetails*`,
+  and their run timeout rose from 900 s to 3600 s, the same as the default
+  variants, to leave room for the windows. Other items are handled as
+  before.
 
 - Summarize and Chapterize (`EnableTranscribeFallback=true`): a live
   recording without a flat file no longer waits up to 20 minutes for a proxy
