@@ -14,6 +14,68 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Upgrade steps
+
+- **Pipeline template changed: yes** (the new `HeadlineModelId` parameter,
+  whose default keeps Nova Pro). Update the pipeline stack to pick another
+  headline model; a stack left on an older template keeps Nova Pro. The
+  first build adds `HeadlineModelId` to the saved config from the stack
+  parameter. See [docs/UPGRADING.md](docs/UPGRADING.md#v150).
+
+### Added
+
+- **Claude Opus 5.5 for the Rough Cut agent.** `AgentModelId` (Terraform
+  `agent_model_id`, CDK context `agentModelId`) offers a fifth value,
+  `us.anthropic.claude-opus-5-5` ($4.40 / $22.00 per 1M input / output
+  tokens on the US profile, against $3.30 / $16.50 for the default Sonnet
+  4.6, which stays the default). The agent sends it 16,000 max tokens and no
+  temperature. Opus 5.5 always uses adaptive thinking, and the thinking
+  tokens count against those 16,000. It refuses a forced tool choice; the
+  agent never forces one. Update the pipeline stack to see the new value in
+  the `AgentModelId` list.
+- **The Reframe + Graphics headline model is a setting.** `HeadlineModelId`
+  (Terraform `headline_model_id`, CDK context `headlineModelId`) picks the
+  model that writes the overlay lines (category, kicker, headline, location)
+  for Reframe + Graphics and Reframe Custom: `us.amazon.nova-pro-v1:0`
+  (default, as before), `us.amazon.nova-2-lite-v1:0`, `us.openai.gpt-6.2-sol`
+  or `us.anthropic.claude-haiku-5-5`. GPT Sol and Claude Haiku 5.5 get no
+  temperature (both refuse one) and 2,048 output tokens instead of 256,
+  because their reasoning counts against the output tokens; Claude Haiku 5.5
+  thinks at the lowest effort. The handler now reads the reply text after a
+  reasoning block instead of only the first block. With inference profiles
+  on, each workflow gets a profile named after the chosen model, so the
+  headline calls stay cost-allocated. The saved pipeline config grows by one
+  key; its worst case is 3,747 characters, split across the two parameters.
+- **The build log shows what a build changed in the saved config.** After
+  the overrides are applied, `scripts/pipeline/config-diff.js` compares the
+  final `parameters.json` with the config restored from SSM (both
+  parameters) and prints `Config unchanged (<n> keys)`, or one line per key
+  added, changed or removed with what changed it (`stack, new key`,
+  `override`, `ARN pin`, `cleared next to ARN`). A first build lists every
+  key as added. Keys that hold secrets print only `(set)`, `(cleared)` or
+  `(empty)`; other values are cut to 60 characters, with URL credentials and
+  query strings masked. An error in the diff is logged as a warning and never
+  fails the build. The override log line now masks `SagaApiUrl` as it masks
+  the API keys. No template change
+  ([#32](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/32)).
+
+### Fixed
+
+- **The build log's `Override (JSON)` and `Override (stack)` lines mask
+  values.** They printed a non-secret override value in full, so a URL with
+  credentials or a signed query string in `MSAI_PARAM_OVERRIDES` reached the
+  log. They now show values as the config diff does: URL credentials and
+  query strings masked, cut to 60 characters, and `(set)` for keys that hold
+  a secret.
+- **A read error on the saved config no longer re-seeds it from the stack.**
+  The build counted any error reading `parameters` (for example
+  `AccessDeniedException` or throttling) as "no config", seeded a new one
+  from the stack parameters and saved it over the operator's config. It now
+  prints the AWS error and fails before anything is applied or saved, as a
+  read error on `parameters-2` already did. "Not found" is still a first
+  build. A scoped-down build role without `ssm:GetParameter` on
+  `parameters` now fails the build instead of re-seeding.
+
 ## [1.4.1] - 2026-12-11
 
 Reframe upload location rules now use the original's real S3 key, so an

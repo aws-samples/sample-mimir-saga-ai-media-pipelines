@@ -50,6 +50,7 @@ Metadata:
           - StagedMediaRetentionDays
           - VideoModelId
           - AgentModelId
+          - HeadlineModelId
           - EnableSagaFeeds
           - ManageAccountSettings
           - AlarmTopicArn
@@ -124,6 +125,8 @@ Metadata:
         default: "Video Model (Summarize, Chapterize, Reframe Custom)"
       AgentModelId:
         default: "Rough Cut Agent Model"
+      HeadlineModelId:
+        default: "Headline Model (Reframe + Graphics)"
       EnableSagaFeeds:
         default: "Enable Saga Wire Feeds"
       ManageAccountSettings:
@@ -381,14 +384,31 @@ Parameters:
       - 'us.anthropic.claude-sonnet-5-5'
       - 'us.anthropic.claude-haiku-5-5'
       - 'us.amazon.ergo-1.0'
+      - 'us.anthropic.claude-opus-5-5'
     Description: >
       Bedrock model the Rough Cut agent plans the cut with (script analysis,
       source material, timeline assembly). us.anthropic.claude-sonnet-4-6 is
       Claude Sonnet 4.6 (default); us.anthropic.claude-sonnet-5-5 is Claude
       Sonnet 5.5; us.anthropic.claude-haiku-5-5 is Claude Haiku 5.5 (lowest
       cost); us.amazon.ergo-1.0 is Amazon Ergo 1.0 (open weights; the account
-      must have Amazon Bedrock access to Ergo). All are US cross-Region
-      inference profiles.
+      must have Amazon Bedrock access to Ergo);
+      us.anthropic.claude-opus-5-5 is Claude Opus 5.5 (highest cost). All are
+      US cross-Region inference profiles.
+
+  HeadlineModelId:
+    Type: String
+    Default: 'us.amazon.nova-pro-v1:0'
+    AllowedValues:
+      - 'us.amazon.nova-pro-v1:0'
+      - 'us.amazon.nova-2-lite-v1:0'
+      - 'us.openai.gpt-6.2-sol'
+      - 'us.anthropic.claude-haiku-5-5'
+    Description: >
+      Bedrock model that writes the Reframe + Graphics overlay lines
+      (category, kicker, headline, location) from the title, description and
+      transcript: Amazon Nova Pro (default), Amazon Nova 2 Lite, OpenAI
+      GPT-6.2 Sol or Claude Haiku 5.5. All are US cross-Region inference
+      profiles.
 
   # Defaults below are the app's own defaults, so a deploy with them behaves
   # exactly as a deploy without the setting.
@@ -783,6 +803,8 @@ Resources:
             Value: !Ref VideoModelId
           - Name: MSAI_AGENT_MODEL_ID
             Value: !Ref AgentModelId
+          - Name: MSAI_HEADLINE_MODEL_ID
+            Value: !Ref HeadlineModelId
           - Name: MSAI_ENABLE_SAGA_FEEDS
             Value: !Ref EnableSagaFeeds
           - Name: MSAI_MANAGE_ACCOUNT_SETTINGS
@@ -877,7 +899,7 @@ Resources:
                     echo "ERROR: $GIT_BRANCH has no scripts/pipeline/ (added in v1.4.0). Deploy it with the deploy-pipeline.yaml of its own release."
                     exit 1
                   fi
-                  SAVED_PARAMS=$(aws ssm get-parameter --name "$SSM_CONFIG_PARAM" --with-decryption --query "Parameter.Value" --output text 2>/dev/null || echo "")
+                  SAVED_PARAMS=$(aws ssm get-parameter --name "$SSM_CONFIG_PARAM" --with-decryption --query "Parameter.Value" --output text 2>/tmp/ssm-get.err) || grep -q ParameterNotFound /tmp/ssm-get.err || { cat /tmp/ssm-get.err; exit 1; }
                   if [ -n "$SAVED_PARAMS" ] && [ "$SAVED_PARAMS" != "None" ]; then
                     echo "$SAVED_PARAMS" > parameters.json
                     # Then add the keys of $SSM_CONFIG_PARAM-2 it lacks (scripts/pipeline/ssm-config.js).

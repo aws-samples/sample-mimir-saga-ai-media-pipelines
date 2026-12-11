@@ -186,6 +186,14 @@ jobs:
         env:
           CDK_OUT: cdk.out.mimir-fields
           EXPECT_MIMIR_FIELDS: '{"MIMIR_CONTENT_TYPE_FIELD_ID":"11111111-aaaa-4bbb-8ccc-000000000001","MIMIR_CLIP_TYPE_FIELD_ID":"22222222-aaaa-4bbb-8ccc-000000000002","MIMIR_RAW_CONTENT_TYPE_VALUE":"Camera_Original","MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE":"social"}'
+      # A tenth synth with HeadlineModelId GPT-6.2 Sol, read by
+      # test/headline-model.test.js: the headline call and its two
+      # inference profiles (named after the model) move to Sol.
+      - run: npx cdk synth --quiet -o cdk.out.headline-model -c headlineModelId=us.openai.gpt-6.2-sol
+      - run: node --test test/headline-model.test.js
+        env:
+          CDK_OUT: cdk.out.headline-model
+          EXPECT_HEADLINE_MODEL_ID: 'us.openai.gpt-6.2-sol'
       # test/*.test.js read the templates synth just wrote to cdk.out. The two
       # lambda directories have no package.json and use the root node_modules.
       # scripts/ is listed by glob because a bare `node --test` there would also

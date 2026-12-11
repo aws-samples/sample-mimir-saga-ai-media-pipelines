@@ -45,8 +45,42 @@ async function getMimirApiKey() {
   return cachedMimirApiKey;
 }
 
+// HeadlineModelId (lib/headline-model.ts): Nova Pro by default.
 const MODEL_ID = process.env.CLASSIFY_MODEL_ID || 'us.amazon.nova-pro-v1:0';
 const { bedrockModelId, costWorkflow } = require('./cost-allocation');
+
+// Models that get no temperature: GPT Sol refuses one ("This model doesn't
+// support the temperature field") and so does Claude 5.x. The same idea as
+// _NO_TEMPERATURE_MODELS in agents/rough-cut-agent/rough_cut_agent.py. Both
+// reason before they answer, and the reasoning counts against maxTokens, so
+// they get room for it; the reply itself is about 100 tokens of JSON.
+const REASONING_MODELS = /claude-(sonnet|haiku|opus)-5|openai\.gpt/i;
+const MAX_TOKENS = 256;
+const REASONING_MAX_TOKENS = 2048;
+
+// The Converse settings for `modelId`: Nova keeps temperature 0.1 and 256
+// tokens. Claude 5.x thinks at the lowest effort (additionalModelRequestFields
+// as in the Bedrock adaptive-thinking guide).
+// shortcut: GPT Sol keeps its default reasoning effort, because the Bedrock
+// model card documents no Converse field for it (only reasoning.summary); set
+// the lowest effort once one is documented, and lower REASONING_MAX_TOKENS.
+function inferenceSettings(modelId) {
+  if (!REASONING_MODELS.test(modelId)) {
+    return { inferenceConfig: { maxTokens: MAX_TOKENS, temperature: 0.1 } };
+  }
+  const settings = { inferenceConfig: { maxTokens: REASONING_MAX_TOKENS } };
+  if (/anthropic\.claude/i.test(modelId)) {
+    settings.additionalModelRequestFields = { thinking: { type: 'adaptive' }, output_config: { effort: 'low' } };
+  }
+  return settings;
+}
+
+// The reply text: a reasoning model can put a reasoning block before the
+// text block, so join every text block instead of reading content[0].
+function replyText(response) {
+  const blocks = response?.output?.message?.content;
+  return Array.isArray(blocks) ? blocks.filter((b) => b && typeof b.text === 'string').map((b) => b.text).join('') : '';
+}
 const TRANSCRIPT_BUCKET = process.env.TRANSCRIPT_STAGING_BUCKET || '';
 
 // Must mirror the `gfx_template` choice options declared on the Mimir custom
@@ -258,6 +292,8 @@ function applyOverrides(classification, userMetadata) {
 module.exports.splitTitleIntoLines = splitTitleIntoLines;
 module.exports.applyOverrides = applyOverrides;
 module.exports.FALLBACK_CATEGORY = FALLBACK_CATEGORY;
+module.exports.inferenceSettings = inferenceSettings;
+module.exports.replyText = replyText;
 
 exports.handler = async (event) => {
   const userMetadata = event.userMetadata || {};
@@ -329,13 +365,10 @@ exports.handler = async (event) => {
     modelId: bedrockModelId(MODEL_ID, costWorkflow(event)),
     system: [{ text: SYSTEM_PROMPT }],
     messages: [{ role: 'user', content: [{ text: userMessage }] }],
-    inferenceConfig: {
-      maxTokens: 256,
-      temperature: 0.1,
-    },
+    ...inferenceSettings(MODEL_ID),
   }));
 
-  const rawText = response.output?.message?.content?.[0]?.text || '';
+  const rawText = replyText(response);
   console.log('Bedrock response:', rawText);
 
   const jsonText = rawText.replace(/```(?:json)?\s*/g, '').replace(/```\s*/g, '').trim();

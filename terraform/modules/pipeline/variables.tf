@@ -189,13 +189,24 @@ variable "source_media_bucket_arns" {
 }
 
 variable "video_model_id" {
-  description = "Bedrock model for the calls that send video or images: Summarize, Chapterize and the Reframe Custom scene analysis (CDK videoModelId). us.amazon.nova-pro-v1:0 (Amazon Nova Pro, default) or us.amazon.nova-2-lite-v1:0 (Amazon Nova 2 Lite). Story research and graphics classification stay on Nova Pro."
+  description = "Bedrock model for the calls that send video or images: Summarize, Chapterize and the Reframe Custom scene analysis (CDK videoModelId). us.amazon.nova-pro-v1:0 (Amazon Nova Pro, default) or us.amazon.nova-2-lite-v1:0 (Amazon Nova 2 Lite). Story research stays on Nova Pro; graphics classification follows headline_model_id."
   type        = string
   default     = "us.amazon.nova-pro-v1:0"
 
   validation {
     condition     = contains(["us.amazon.nova-pro-v1:0", "us.amazon.nova-2-lite-v1:0"], var.video_model_id)
     error_message = "video_model_id must be us.amazon.nova-pro-v1:0 or us.amazon.nova-2-lite-v1:0."
+  }
+}
+
+variable "headline_model_id" {
+  description = "Bedrock model that writes the Reframe + Graphics overlay lines (CDK headlineModelId, deploy pipeline HeadlineModelId): us.amazon.nova-pro-v1:0 (Amazon Nova Pro, default), us.amazon.nova-2-lite-v1:0 (Amazon Nova 2 Lite), us.openai.gpt-6.2-sol (OpenAI GPT-6.2 Sol) or us.anthropic.claude-haiku-5-5 (Claude Haiku 5.5)."
+  type        = string
+  default     = "us.amazon.nova-pro-v1:0"
+
+  validation {
+    condition     = contains(["us.amazon.nova-pro-v1:0", "us.amazon.nova-2-lite-v1:0", "us.openai.gpt-6.2-sol", "us.anthropic.claude-haiku-5-5"], var.headline_model_id)
+    error_message = "headline_model_id must be us.amazon.nova-pro-v1:0, us.amazon.nova-2-lite-v1:0, us.openai.gpt-6.2-sol or us.anthropic.claude-haiku-5-5."
   }
 }
 

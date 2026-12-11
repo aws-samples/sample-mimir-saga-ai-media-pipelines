@@ -10,6 +10,7 @@ export const AGENT_MODEL_IDS = [
   'us.anthropic.claude-sonnet-5-5', // newer Sonnet, lower list price
   'us.anthropic.claude-haiku-5-5', // lowest cost
   'us.amazon.ergo-1.0', // Amazon Ergo (open weights); the account needs Ergo access
+  'us.anthropic.claude-opus-5-5', // highest list price; always thinks (counts against max_tokens)
 ] as const;
 export const DEFAULT_AGENT_MODEL_ID = AGENT_MODEL_IDS[0];
 

@@ -20,6 +20,7 @@ import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { addStateMachineFailureAlarm, createAlarmTopic } from './state-machine-alarms';
 import { createInferenceProfiles, jobTagEnvironment } from './cost-allocation';
 import { resolveVideoModelId } from './video-model';
+import { resolveHeadlineModelId } from './headline-model';
 import { ssmRoot } from './naming';
 import { resolveSourceMediaBucketArns, sourceMediaBucketPatterns } from './source-media-buckets';
 
@@ -95,6 +96,9 @@ export class InfrastructureStack extends cdk.Stack {
     // Story research and graphics classification send text only and stay on
     // Nova Pro. Default us.amazon.nova-pro-v1:0.
     const videoModelId = resolveVideoModelId(this.node.tryGetContext('videoModelId'));
+    // The Bedrock model that writes the Reframe + Graphics overlay lines
+    // (classify-category-handler; lib/headline-model.ts). Default Nova Pro.
+    const headlineModelId = resolveHeadlineModelId(this.node.tryGetContext('headlineModelId'));
     // How many clips the rough cut embeds at once when a story has clips with
     // no embeddings (EnsureEmbeddings Map). Each clip holds one Nova 2
     // Multimodal Embeddings async job for about 31 s. Bedrock allows 30
@@ -1437,7 +1441,7 @@ export class InfrastructureStack extends cdk.Stack {
       code: lambda.Code.fromAsset('lambda/classify-category-handler'),
       timeout: cdk.Duration.seconds(30),
       environment: {
-        CLASSIFY_MODEL_ID: 'us.amazon.nova-pro-v1:0',
+        CLASSIFY_MODEL_ID: headlineModelId,
         TRANSCRIPT_STAGING_BUCKET: videoStagingBucket.bucketName,
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
       },

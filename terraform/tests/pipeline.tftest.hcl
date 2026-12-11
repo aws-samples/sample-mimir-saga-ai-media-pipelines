@@ -845,6 +845,74 @@ run "video_model_nova_2_lite" {
   }
 }
 
+run "headline_model_defaults_to_nova_pro" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["classify-category-handler"].environment[0].variables["CLASSIFY_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+      && contains(keys(aws_bedrock_inference_profile.this), "reframe-graphics-nova-pro")
+      && contains(keys(aws_bedrock_inference_profile.this), "reframe-custom-nova-pro")
+      && length([for k in keys(aws_bedrock_inference_profile.this) : k if endswith(k, "-gpt-6-2-sol") || endswith(k, "-haiku-5-5")]) == 0
+    )
+    error_message = "The default headline model is Nova Pro, through the reframe-graphics and reframe-custom Nova Pro profiles; no profile for another headline model."
+  }
+}
+
+run "headline_model_gpt_sol" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    headline_model_id           = "us.openai.gpt-6.2-sol"
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["classify-category-handler"].environment[0].variables["CLASSIFY_MODEL_ID"] == "us.openai.gpt-6.2-sol"
+      && aws_lambda_function.this["story-research-handler"].environment[0].variables["BEDROCK_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+      && aws_bedrock_inference_profile.this["reframe-graphics-gpt-6-2-sol"].model_source[0].copy_from == "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-6.2-sol"
+      && aws_bedrock_inference_profile.this["reframe-custom-gpt-6-2-sol"].tags["MimirSagaWorkflow"] == "reframe-custom"
+      && !contains(keys(aws_bedrock_inference_profile.this), "reframe-graphics-nova-pro")
+      && contains(keys(aws_bedrock_inference_profile.this), "reframe-custom-nova-pro")
+    )
+    error_message = "headline_model_id moves the headline call and its two profiles to GPT Sol; Reframe Custom keeps its Nova Pro profile for the scene analysis."
+  }
+}
+
+run "headline_model_other_value_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    headline_model_id           = "us.openai.gpt-6.1-sol"
+  }
+
+  expect_failures = [var.headline_model_id]
+}
+
 run "video_model_other_value_is_refused" {
   command = plan
 
@@ -928,6 +996,29 @@ run "agent_model_sonnet_5_5_profile_name" {
   assert {
     condition     = aws_bedrock_inference_profile.this["rough-cut-agent-model"].name == "msaitest-rough-cut-agent-model-sonnet-5-5"
     error_message = "The CDK and Terraform agent-model profile suffixes match (lib/agent-model.ts)."
+  }
+}
+
+run "agent_model_opus_5_5" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    agent_model_id              = "us.anthropic.claude-opus-5-5"
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_agent_runtime.this["rough-cut-agent"].environment_variables["AGENT_MODEL_ID"] == "us.anthropic.claude-opus-5-5"
+      && aws_bedrock_inference_profile.this["rough-cut-agent-model"].name == "msaitest-rough-cut-agent-model-opus-5-5"
+    )
+    error_message = "agent_model_id Claude Opus 5.5 sets the agent's model and an agent-model profile named after it (lib/agent-model.ts)."
   }
 }
 

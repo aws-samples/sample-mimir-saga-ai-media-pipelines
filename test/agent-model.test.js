@@ -19,7 +19,7 @@ const { AgentCoreStack } = require('../lib/agentcore-stack');
 
 const root = path.join(__dirname, '..');
 const SONNET46 = 'us.anthropic.claude-sonnet-4-6';
-const ALL = [SONNET46, 'us.anthropic.claude-sonnet-5-5', 'us.anthropic.claude-haiku-5-5', 'us.amazon.ergo-1.0'];
+const ALL = [SONNET46, 'us.anthropic.claude-sonnet-5-5', 'us.anthropic.claude-haiku-5-5', 'us.amazon.ergo-1.0', 'us.anthropic.claude-opus-5-5'];
 
 describe('resolveAgentModelId', () => {
   it('defaults to Claude Sonnet 4.6', () => {
@@ -27,7 +27,7 @@ describe('resolveAgentModelId', () => {
     for (const raw of [undefined, null, '', '  ']) assert.equal(resolveAgentModelId(raw), SONNET46);
   });
 
-  it('accepts exactly the four models', () => {
+  it('accepts exactly the five models', () => {
     assert.deepEqual([...AGENT_MODEL_IDS], ALL);
     assert.equal(resolveAgentModelId(' us.amazon.ergo-1.0 '), 'us.amazon.ergo-1.0');
     for (const bad of ['amazon.ergo-1.0', 'global.amazon.ergo-1.0', 'anthropic.claude-sonnet-4-6', 'us.amazon.nova-pro-v1:0']) {
@@ -36,7 +36,7 @@ describe('resolveAgentModelId', () => {
   });
 
   it('names the profile after the model, except the default', () => {
-    assert.deepEqual(ALL.map(agentModelProfileSuffix), ['', '-sonnet-5-5', '-haiku-5-5', '-ergo-1-0']);
+    assert.deepEqual(ALL.map(agentModelProfileSuffix), ['', '-sonnet-5-5', '-haiku-5-5', '-ergo-1-0', '-opus-5-5']);
   });
 
   it('is offered with the same values by the deploy pipeline and Terraform', () => {
@@ -53,8 +53,8 @@ describe('resolveAgentModelId', () => {
 });
 
 describe('AgentCoreStack synth', () => {
-  it('rejects an AgentModelId outside the four models', () => {
-    const app = new cdk.App({ context: { agentModelId: 'us.anthropic.claude-opus-5-5' } });
+  it('rejects an AgentModelId outside the five models', () => {
+    const app = new cdk.App({ context: { agentModelId: 'us.anthropic.claude-opus-5' } });
     assert.throws(
       () => new AgentCoreStack(app, 'AgentModelTestStack', {
         productName: 'Mimir Saga AI', acronym: 'MSAI',

@@ -190,6 +190,19 @@ issuer).
 
 ## Release notes
 
+### v1.5.0
+
+Pipeline template changed: **yes** (the new `HeadlineModelId` parameter).
+These steps cover an upgrade from v1.4.1; from an earlier release, also read
+the v1.4.1 steps below.
+
+**New parameter `HeadlineModelId`** (Terraform `headline_model_id`, CDK
+context `headlineModelId`): the model that writes the Reframe + Graphics
+overlay lines. Its default, `us.amazon.nova-pro-v1:0`, is the model used
+before, so nothing changes until you pick another. The first build adds the
+key to the saved config from the stack parameter. A stack left on an older
+template keeps Nova Pro.
+
 ### v1.4.1
 
 Pipeline template changed: **yes** (build steps only; no new parameters).

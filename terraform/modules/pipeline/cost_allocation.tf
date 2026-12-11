@@ -47,10 +47,13 @@ locals {
   }
   # A profile's consumers: its consumers, plus its videoConsumers when the
   # profile is for var.video_model_id (the model of the calls that send video
-  # or images). A profile with no deployed consumer is not created.
+  # or images), plus its headlineConsumers when it is for
+  # var.headline_model_id. A profile with no deployed consumer is not created.
   bedrock_profile_all_consumers = {
     for k, p in local.cost_allocation.bedrockProfiles.profiles : k => concat(
-      p.consumers, p.model == var.video_model_id ? lookup(p, "videoConsumers", []) : []
+      p.consumers,
+      p.model == var.video_model_id ? lookup(p, "videoConsumers", []) : [],
+      p.model == var.headline_model_id ? lookup(p, "headlineConsumers", []) : [],
     )
   }
   bedrock_profile_definitions = {

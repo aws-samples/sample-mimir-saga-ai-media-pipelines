@@ -462,7 +462,7 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        CLASSIFY_MODEL_ID         = "us.amazon.nova-pro-v1:0"
+        CLASSIFY_MODEL_ID         = var.headline_model_id
         TRANSCRIPT_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
         MIMIR_API_KEY_SECRET_ARN  = local.secret_arns["mimir-api-key"]
       }

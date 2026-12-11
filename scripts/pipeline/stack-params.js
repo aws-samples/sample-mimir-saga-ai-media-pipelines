@@ -32,6 +32,7 @@ const STACK_PARAMS = {
   SourceMediaBucketArns: ['MSAI_SOURCE_MEDIA_BUCKET_ARNS', ''],
   VideoModelId: ['MSAI_VIDEO_MODEL_ID', 'us.amazon.nova-pro-v1:0'],
   AgentModelId: ['MSAI_AGENT_MODEL_ID', 'us.anthropic.claude-sonnet-4-6'],
+  HeadlineModelId: ['MSAI_HEADLINE_MODEL_ID', 'us.amazon.nova-pro-v1:0'],
   EnableSagaFeeds: ['MSAI_ENABLE_SAGA_FEEDS', 'true'],
   ManageAccountSettings: ['MSAI_MANAGE_ACCOUNT_SETTINGS', 'true'],
   AlarmTopicArn: ['MSAI_ALARM_TOPIC_ARN', ''],
