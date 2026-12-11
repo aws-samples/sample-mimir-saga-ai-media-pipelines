@@ -28,6 +28,12 @@ mimir_allowed_audience = "your-app-client-id"
 # something else (for example a CDK deployment of this sample).
 manage_account_settings = true
 
+# Your tenant's Mimir metadata field IDs (unique per tenant; see the main README,
+# "Mimir metadata field IDs"). Left empty, clip classification and the
+# social-post tag on Reframe outputs are off.
+# mimir_content_type_field_id = "your-content-type-field-id"
+# mimir_clip_type_field_id    = "your-clip-type-field-id"
+
 # Set false to deploy without touching your Mimir tenant. Use a suffix when a
 # second deployment registers into the same tenant.
 register_mimir_integrations = true

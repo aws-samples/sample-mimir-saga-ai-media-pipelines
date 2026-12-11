@@ -470,7 +470,7 @@ describe('check-access action', () => {
       console.log = log;
     }
   }
-  const PROXY = 'https://mimir-kelda-wwmt-2456-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc';
+  const PROXY = 'https://example-proxy-stnb-5678-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc';
   beforeEach(() => { headResult = { ContentLength: 5e8 }; });
   afterEach(() => { delete process.env.SOURCE_MEDIA_BUCKETS; });
 
@@ -488,43 +488,43 @@ describe('check-access action', () => {
   });
 
   it('set: the proxy in a listed bucket is read in place first, and the log has no signature', async () => {
-    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*","mimir-kelda-*"]';
-    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4', PROXY),
-      { accessible: true, s3Uri: 's3://mimir-kelda-wwmt-2456-us-east-1/item-1/proxy_1.mp4', source: 'proxy-in-place' });
-    assert.deepStrictEqual(heads, [{ Bucket: 'mimir-kelda-wwmt-2456-us-east-1', Key: 'item-1/proxy_1.mp4' }]);
+    process.env.SOURCE_MEDIA_BUCKETS = '["example-upload-*","example-proxy-*"]';
+    assert.deepStrictEqual(await check('s3://example-upload-a/clip.mp4', PROXY),
+      { accessible: true, s3Uri: 's3://example-proxy-stnb-5678-us-east-1/item-1/proxy_1.mp4', source: 'proxy-in-place' });
+    assert.deepStrictEqual(heads, [{ Bucket: 'example-proxy-stnb-5678-us-east-1', Key: 'item-1/proxy_1.mp4' }]);
     assert.ok(logs.length > 0);
     assert.ok(logs.every((l) => !l.includes('X-Amz-')), logs.join('\n'));
   });
 
   it('set: an unusable proxy (unlisted, not S3, HeadObject fails) falls back to the original', async () => {
-    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*","mimir-kelda-*"]';
-    const original = { accessible: true, s3Uri: 's3://mimir-upload-a/clip.mp4', source: 'direct-s3' };
-    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4', 'https://other.s3.us-east-1.amazonaws.com/p.mp4?X-Amz-Signature=x'), original);
-    assert.deepStrictEqual(heads, [{ Bucket: 'mimir-upload-a', Key: 'clip.mp4' }]);
-    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4', 'https://d111.cloudfront.net/p.mp4?Signature=x'), original);
+    process.env.SOURCE_MEDIA_BUCKETS = '["example-upload-*","example-proxy-*"]';
+    const original = { accessible: true, s3Uri: 's3://example-upload-a/clip.mp4', source: 'direct-s3' };
+    assert.deepStrictEqual(await check('s3://example-upload-a/clip.mp4', 'https://other.s3.us-east-1.amazonaws.com/p.mp4?X-Amz-Signature=x'), original);
+    assert.deepStrictEqual(heads, [{ Bucket: 'example-upload-a', Key: 'clip.mp4' }]);
+    assert.deepStrictEqual(await check('s3://example-upload-a/clip.mp4', 'https://d111.cloudfront.net/p.mp4?Signature=x'), original);
     assert.equal(heads.length, 1);
-    headResult = ({ Bucket }) => (Bucket.startsWith('mimir-kelda') ? Object.assign(new Error('denied'), { name: 'Forbidden' }) : { ContentLength: 5e8 });
-    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4', PROXY), original);
-    assert.deepStrictEqual(heads.map((h) => h.Bucket), ['mimir-kelda-wwmt-2456-us-east-1', 'mimir-upload-a']);
+    headResult = ({ Bucket }) => (Bucket.startsWith('example-proxy') ? Object.assign(new Error('denied'), { name: 'Forbidden' }) : { ContentLength: 5e8 });
+    assert.deepStrictEqual(await check('s3://example-upload-a/clip.mp4', PROXY), original);
+    assert.deepStrictEqual(heads.map((h) => h.Bucket), ['example-proxy-stnb-5678-us-east-1', 'example-upload-a']);
     assert.ok(logs.every((l) => !l.includes('X-Amz-')), logs.join('\n'));
   });
 
   it('set: a listed .mp4 within 2 GB is read in place', async () => {
-    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*"]';
-    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4'),
-      { accessible: true, s3Uri: 's3://mimir-upload-a/clip.mp4', source: 'direct-s3' });
+    process.env.SOURCE_MEDIA_BUCKETS = '["example-upload-*"]';
+    assert.deepStrictEqual(await check('s3://example-upload-a/clip.mp4'),
+      { accessible: true, s3Uri: 's3://example-upload-a/clip.mp4', source: 'direct-s3' });
   });
 
   it('set: an unlisted bucket or a .mov gets no HeadObject; over 2 GB is not read in place', async () => {
-    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*"]';
+    process.env.SOURCE_MEDIA_BUCKETS = '["example-upload-*"]';
     assert.equal((await check('s3://other/clip.mp4')).accessible, false);
     assert.equal(heads.length, 0);
-    assert.equal((await check('s3://mimir-upload-a/clip.mov')).accessible, false);
+    assert.equal((await check('s3://example-upload-a/clip.mov')).accessible, false);
     assert.equal(heads.length, 0);
     headResult = { ContentLength: 2e9 + 1 };
-    assert.equal((await check('s3://mimir-upload-a/clip.mp4')).accessible, false);
+    assert.equal((await check('s3://example-upload-a/clip.mp4')).accessible, false);
     headResult = Object.assign(new Error('denied'), { name: 'Forbidden' });
-    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4'),
+    assert.deepStrictEqual(await check('s3://example-upload-a/clip.mp4'),
       { accessible: false, reason: 'proxy: no Mimir proxy yet; original: HeadObject failed (Forbidden)' });
   });
 });

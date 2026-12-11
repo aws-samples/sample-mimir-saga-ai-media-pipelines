@@ -16,42 +16,79 @@ function stripUrlQueries(_key, value) {
 }
 
 const CHAPTER_FIELD_KEY = 'chapterTitle';
+const CHAPTER_VIEW_TYPES = [
+  'scheduler', 'createPlaceholder', 'search', 'item', 'folder',
+  'upload', 'share', 'copyItem', 'editing', 'newVersion',
+];
 
-// Builds the per-view layout config Mimir needs to render a timed-metadata model.
-// Without a `views` config the logging UI flags each event as "Model appears to be
-// missing for this event", even though the model exists. We mirror the layout used
-// by Mimir's own timed-metadata models (e.g. wire-provider) across all view types.
-function buildChapterMdfBody(fieldUuid) {
-  const layout = {
-    visible: true,
-    mdfSource: 'ChapterMarker',
-    flex: 12,
-    multiline: false,
-    fieldHeight: 2,
-    id: fieldUuid,
-    showAlways: true,
-    fieldId: CHAPTER_FIELD_KEY,
+// The chapterTitle layout entry for one view. Mimir's item Logging table builds
+// its columns from views.item and reads each cell as formData[<entry id>], while
+// the event form and Settings match entries to fields by fieldId. Mimir stores
+// event values under the field's id, so the entry id must equal the field id or
+// the column shows '-' while the form still shows the title. In the item view
+// (the Logging form) the field must be visible for the column to render. A new
+// item-view entry defaults to multiline with 2 minimum lines (fieldHeight); an
+// existing entry keeps the admin's multiline and fieldHeight choice.
+function chapterLayout(fieldUuid, viewType, existing) {
+  const isNew = !existing;
+  const entry = {
+    visible: true, flex: 12, multiline: false, fieldHeight: 2, showAlways: true,
+    ...(existing || {}),
+    id: fieldUuid, fieldId: CHAPTER_FIELD_KEY, mdfSource: 'ChapterMarker',
   };
-  const viewTypes = [
-    'scheduler', 'createPlaceholder', 'search', 'item', 'folder',
-    'upload', 'share', 'copyItem', 'editing', 'newVersion',
-  ];
-  const views = {};
-  for (const v of viewTypes) views[v] = [{ ...layout }];
+  if (viewType === 'item') {
+    entry.visible = true;
+    if (isNew) entry.multiline = true;
+  }
+  return entry;
+}
+
+// Builds the ChapterMarker MDF to PUT. Without a `views` config the logging UI
+// flags each event as "Model appears to be missing for this event". `existing` is
+// the MDF as Mimir returns it: everything in it (other fields such as ones a Mimir
+// admin added, their view entries, other views, permissions) is kept, and only the
+// chapterTitle field and its view entries are added or corrected.
+function buildChapterMdfBody(fieldUuid, existing = {}) {
+  const oldFields = Array.isArray(existing.fields) ? existing.fields : [];
+  const chapterField = { id: fieldUuid, fieldId: CHAPTER_FIELD_KEY, type: 'text', required: false };
+  const fields = oldFields.some(f => f.fieldId === CHAPTER_FIELD_KEY)
+    ? oldFields.map(f => (f.fieldId === CHAPTER_FIELD_KEY ? { ...f, id: fieldUuid } : f))
+    : [chapterField, ...oldFields];
+
+  const views = { ...(existing.views || {}) };
+  for (const v of CHAPTER_VIEW_TYPES) {
+    const entries = Array.isArray(views[v]) ? views[v] : [];
+    const old = entries.find(e => e.fieldId === CHAPTER_FIELD_KEY);
+    const mine = chapterLayout(fieldUuid, v, old);
+    views[v] = old ? entries.map(e => (e === old ? mine : e)) : [mine, ...entries];
+  }
 
   return {
-    label: 'ChapterMarker',
-    displayName: 'Chapter Marker',
+    ...existing,
+    label: existing.label || 'ChapterMarker',
+    displayName: existing.displayName || 'Chapter Marker',
     active: true,
-    rule: '{chapterTitle}', // Show the chapter title as the event description
-    color: '#4A90D9FF',
-    icon: 'bookmark',
-    fields: [
-      { id: fieldUuid, fieldId: CHAPTER_FIELD_KEY, type: 'text', required: false },
-    ],
+    rule: existing.rule || '{chapterTitle}', // Show the chapter title as the event description
+    color: existing.color || '#4A90D9FF',
+    icon: existing.icon || 'bookmark',
+    fields,
     views,
-    viewSections: { item: [] },
+    viewSections: existing.viewSections || { item: [] },
   };
+}
+
+// True when the MDF lacks what the Logging form and table need: the chapterTitle
+// field, and in every view a chapterTitle entry whose id is the field's id
+// (and visible in the item view). Multiline is the admin's choice and is not
+// checked.
+function chapterMdfNeedsRepair(mdf) {
+  const field = (mdf?.fields || []).find(f => f.fieldId === CHAPTER_FIELD_KEY);
+  if (!field?.id) return true;
+  return CHAPTER_VIEW_TYPES.some(v => {
+    const entry = (Array.isArray(mdf.views?.[v]) ? mdf.views[v] : []).find(e => e.fieldId === CHAPTER_FIELD_KEY);
+    if (!entry || entry.id !== field.id) return true;
+    return v === 'item' && entry.visible !== true;
+  });
 }
 
 async function getMimirApiKey() {
@@ -98,26 +135,31 @@ async function getChapterFormId(apiKey) {
     );
 
     let mdfId;
-    let fieldUuid;
+    let full = {};
+
+    const getFullMdf = async (id) => {
+      const res = await fetch(`${base}/${id}`, { headers });
+      if (!res.ok) throw new Error(`GET MDF ${res.status}`);
+      return res.json();
+    };
 
     if (chapterMdf) {
       mdfId = chapterMdf.id;
-      // Fetch the full MDF to inspect fields/views. Reuse the existing field id so
-      // we don't orphan anything, and skip the repair PUT if it's already complete.
+      // Fetch the full MDF: the repair PUT merges into it, so it must be known.
       try {
-        const full = await (await fetch(`${base}/${mdfId}`, { headers })).json();
-        const existingField = (full.fields || []).find(f => f.fieldId === CHAPTER_FIELD_KEY);
-        fieldUuid = existingField?.id;
-        const viewsConfigured = full.views && Array.isArray(full.views.item) && full.views.item.length > 0;
-        if (fieldUuid && viewsConfigured) {
-          cachedChapterFormId = mdfId;
-          console.log(`Found fully-configured ChapterMarker MDF: ${mdfId}`);
-          return cachedChapterFormId;
-        }
-        console.log(`ChapterMarker MDF ${mdfId} needs view configuration - repairing`);
+        full = await getFullMdf(mdfId);
       } catch (err) {
-        console.warn(`Could not fetch full ChapterMarker MDF (${err.message}), will attempt repair`);
+        // Without the current MDF a PUT could drop fields an admin added: use it as is.
+        console.warn(`Could not fetch full ChapterMarker MDF ${mdfId} (${err.message}); using it without repair`);
+        cachedChapterFormId = mdfId;
+        return cachedChapterFormId;
       }
+      if (!chapterMdfNeedsRepair(full)) {
+        cachedChapterFormId = mdfId;
+        console.log(`Found fully-configured ChapterMarker MDF: ${mdfId}`);
+        return cachedChapterFormId;
+      }
+      console.log(`ChapterMarker MDF ${mdfId} needs chapterTitle field/view configuration - repairing`);
     } else {
       // Create the ChapterMarker MDF (fields/views are added by the PUT below)
       console.log('ChapterMarker MDF not found, creating it...');
@@ -153,20 +195,38 @@ async function getChapterFormId(apiKey) {
       }
     }
 
-    // Configure (or repair) the MDF with fields + rule + full view layout so the
-    // logging UI recognizes the model. Reuse the existing field id when present.
-    fieldUuid = fieldUuid || randomUUID();
-    const updateResponse = await fetch(`${base}/${mdfId}`, {
-      method: 'PUT',
-      headers,
-      body: JSON.stringify(buildChapterMdfBody(fieldUuid)),
-    });
-
-    if (updateResponse.ok) {
-      console.log(`Configured ChapterMarker MDF ${mdfId} with fields + views`);
-    } else {
-      const body = await updateResponse.text().catch(() => '');
-      console.warn(`Failed to configure ChapterMarker MDF (${updateResponse.status}): ${body.slice(0, 200)}`);
+    // Configure (or repair) the MDF, merged into what Mimir has, so the logging UI
+    // recognizes the model. Reuse the existing field id when present. Mimir may
+    // give a new field its own id, so read the MDF back and, if the view entries
+    // no longer match the field id, PUT once more with the id Mimir stored.
+    let fieldUuid = (full.fields || []).find(f => f.fieldId === CHAPTER_FIELD_KEY)?.id || randomUUID();
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const updateResponse = await fetch(`${base}/${mdfId}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify(buildChapterMdfBody(fieldUuid, full)),
+      });
+      if (!updateResponse.ok) {
+        const body = await updateResponse.text().catch(() => '');
+        console.warn(`Failed to configure ChapterMarker MDF (${updateResponse.status}): ${body.slice(0, 200)}`);
+        break;
+      }
+      try {
+        full = await getFullMdf(mdfId);
+      } catch (err) {
+        console.warn(`Configured ChapterMarker MDF ${mdfId} but could not read it back (${err.message})`);
+        break;
+      }
+      if (!chapterMdfNeedsRepair(full)) {
+        console.log(`Configured ChapterMarker MDF ${mdfId} with fields + views`);
+        break;
+      }
+      const storedId = (full.fields || []).find(f => f.fieldId === CHAPTER_FIELD_KEY)?.id;
+      if (attempt === 2 || !storedId) {
+        console.warn(`ChapterMarker MDF ${mdfId} still lacks a matching chapterTitle view entry after repair`);
+        break;
+      }
+      fieldUuid = storedId;
     }
 
     cachedChapterFormId = mdfId;
@@ -177,6 +237,9 @@ async function getChapterFormId(apiKey) {
     throw error;
   }
 }
+
+exports.buildChapterMdfBody = buildChapterMdfBody;
+exports.chapterMdfNeedsRepair = chapterMdfNeedsRepair;
 
 exports.handler = async (event) => {
   console.log('Mimir logging handler received:', JSON.stringify(event, stripUrlQueries, 2));

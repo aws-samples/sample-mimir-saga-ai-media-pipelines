@@ -27,7 +27,7 @@ Module._load = function (request, ...rest) {
 };
 
 const signed = (u) => `${u}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2Fx&X-Amz-Signature=abc`;
-const PROXY = signed('https://mimir-kelda-x.s3.us-east-1.amazonaws.com/item-1/proxy.mp4');
+const PROXY = signed('https://example-proxy-x.s3.us-east-1.amazonaws.com/item-1/proxy.mp4');
 
 const logs = [];
 const levels = ['log', 'info', 'warn', 'error'];
@@ -52,6 +52,6 @@ it('logs the Mimir request without pre-signed query strings', async () => {
   });
   const text = logs.join('\n');
   assert.ok(text.includes('Received Mimir request:'), text);
-  assert.ok(text.includes('https://mimir-kelda-x.s3.us-east-1.amazonaws.com/item-1/proxy.mp4?<query omitted>'), text);
+  assert.ok(text.includes('https://example-proxy-x.s3.us-east-1.amazonaws.com/item-1/proxy.mp4?<query omitted>'), text);
   assert.ok(!text.includes('X-Amz-'), text);
 });

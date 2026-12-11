@@ -233,6 +233,13 @@ describe('warning note (rough cut succeeded off-spec)', () => {
     assert.ok(!description.includes('audio-past-v1'));
   });
 
+  it('has a fixed line for the Stage 1 source checks', () => {
+    const { description } = warningNoteText(wevent({ warnings: ['sources-disagree', 'sot-not-in-media'] }));
+    assert.ok(description.includes("- The story text and the story's video name different people. Check that they are the same story."));
+    assert.ok(description.includes("- A soundbite quote is in none of the story's transcripts or the script, so it was left out of the script."));
+    assert.ok(!description.includes('Check failed'));
+  });
+
   it('shows an unknown code only when it is a plain token, and drops anything else', () => {
     const { description, codes } = warningNoteText(wevent({ warnings: ['new-check', 'Bad <b>text</b> https://x', '', null] }));
     assert.deepEqual(codes, ['new-check']);

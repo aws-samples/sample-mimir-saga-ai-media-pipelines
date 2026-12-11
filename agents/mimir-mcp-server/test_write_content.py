@@ -4,9 +4,9 @@ import sys
 sys.path.insert(0, ".")
 from mimir_mcp import update_story_content, get_story_details
 
-SCRIPT = """City Council Approves New Park Funding
+SCRIPT = """Town Board Approves New Park Funding
 ((---PKG---))
-The city council voted unanimously Tuesday night to approve twelve million dollars in funding for the new Riverside Park expansion.
+The town board voted unanimously Tuesday night to approve twelve million dollars in funding for the new Riverside Park expansion.
 ((SOT - Mayor Sarah Chen))
 This park will serve our community for generations. It is the single largest investment in public green space in our city history.
 The project includes a new amphitheater, walking trails, and a community garden. Construction is expected to begin this fall.

@@ -38,7 +38,7 @@
             "End": true
           },
           "GetMimirDetailsReframe": {
-            "Next": "StartVerticalReframe",
+            "Next": "RememberReframeItem",
             "Retry": [
               {
                 "ErrorEquals": [
@@ -72,6 +72,15 @@
                 "Next": "ReframeFailed"
               }
             ]
+          },
+          "RememberReframeItem": {
+            "Type": "Pass",
+            "QueryLanguage": "JSONata",
+            "Comment": "Keeps the item details (with the Mimir details) for RetryReframeStaged. The state's output is its input.",
+            "Assign": {
+              "reframeItem": "{% $states.input %}"
+            },
+            "Next": "StartVerticalReframe"
           },
           "StartVerticalReframe": {
             "Next": "CheckStartResult",
@@ -144,7 +153,7 @@
               {
                 "Variable": "$.status",
                 "StringEquals": "ERROR",
-                "Next": "ReframeFailed"
+                "Next": "ReframeErrorChoice"
               },
               {
                 "Variable": "$.status",
@@ -158,6 +167,65 @@
               }
             ],
             "Default": "WaitForReframe"
+          },
+          "ReframeErrorChoice": {
+            "Type": "Choice",
+            "Comment": "A MediaConvert job that read the original in place (videoSource direct-s3) and ended ERROR is retried once with the copy downloaded from Mimir. The retry's videoSource is staged-from-*, so a second ERROR fails the item.",
+            "Choices": [
+              {
+                "And": [
+                  {
+                    "Variable": "$.videoSource",
+                    "IsPresent": true
+                  },
+                  {
+                    "Variable": "$.videoSource",
+                    "StringEquals": "direct-s3"
+                  }
+                ],
+                "Next": "RetryReframeStaged"
+              }
+            ],
+            "Default": "ReframeFailed"
+          },
+          "RetryReframeStaged": {
+            "Next": "CheckStartResult",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "OutputPath": "$.Payload",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${VerticalReframeHandlerArn}",
+              "Payload": {
+                "action": "start",
+                "costWorkflow": "vertical-reframe",
+                "itemDetails.$": "$reframeItem",
+                "aspectRatio.$": "$$.Execution.Input.aspectRatio",
+                "forceStage": true
+              }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ReframeFailed"
+              }
+            ],
+            "Comment": "StartVerticalReframe again with the item details kept by RememberReframeItem, downloading the video from Mimir (forceStage) instead of reading it in place."
           },
           "PollVerticalReframe": {
             "Next": "CheckReframeStatus",
@@ -185,7 +253,8 @@
                 "id.$": "$.id",
                 "title.$": "$.title",
                 "outputUri.$": "$.outputUri",
-                "aspectRatio.$": "$.aspectRatio"
+                "aspectRatio.$": "$.aspectRatio",
+                "videoSource.$": "$.videoSource"
               }
             },
             "Catch": [

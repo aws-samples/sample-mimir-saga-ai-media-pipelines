@@ -85,7 +85,7 @@ The lower-third graphic has these text fields:
   MAXIMUM 12 characters each. Use empty string if not needed.
 - headline: A full sentence headline displayed at smaller size in a text box.
   This is where the actual story headline goes — up to 80 characters.
-  Examples: "Marion County Council votes on Project Liberty economic plan"
+  Examples: "County commissioners vote on downtown economic plan"
 
 Rules for line1/line2/line3:
 - Maximum 12 characters each (hard limit — text will overflow if exceeded)
@@ -101,7 +101,7 @@ Rules for headline:
 
 Rules for location:
 - 30 characters or fewer
-- City, State format preferred (e.g. "BALTIMORE, MD")
+- City, State format preferred (e.g. "SPRINGFIELD, IL")
 - Empty string if no location is evident
 
 Always respond with valid JSON only. No markdown, no explanation.`;

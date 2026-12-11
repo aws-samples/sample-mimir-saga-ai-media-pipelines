@@ -88,6 +88,7 @@ describe('mimir-details-handler', () => {
     respond(200, { id: ITEM_ID, highRes: '', proxy: PROXY });
     const out = await handler(rcEvent);
     assert.equal(out.sourceVideoUri, PROXY);
+    assert.equal(out.sourceRendition, 'proxy');
     assert.equal(out.proxyUrl, PROXY);
     assert.ok(logs.some((l) => l.includes(ITEM_ID) && l.includes('source rendition proxy')));
   });
@@ -96,6 +97,7 @@ describe('mimir-details-handler', () => {
     respond(200, { id: ITEM_ID, highRes: HIGH_RES, proxy: PROXY });
     const out = await handler(rcEvent);
     assert.equal(out.sourceVideoUri, HIGH_RES);
+    assert.equal(out.sourceRendition, 'highRes');
     assert.equal(out.highRes, HIGH_RES);
     assert.ok(logs.some((l) => l.includes(ITEM_ID) && l.includes('source rendition highRes')));
   });
@@ -114,11 +116,11 @@ describe('mimir-details-handler', () => {
 
   it('logs the Mimir response without the pre-signed query strings, and returns the URLs whole', async () => {
     const signed = (u) => `${u}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2Fx&X-Amz-Signature=abc`;
-    const proxy = signed('https://mimir-kelda-x.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4');
-    respond(200, { id: ITEM_ID, highRes: signed('https://mimir-upload-x.s3.amazonaws.com/a.mov'), proxy, timedTranscriptUrl: signed('https://t.s3.amazonaws.com/t.json') });
+    const proxy = signed('https://example-proxy-x.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4');
+    respond(200, { id: ITEM_ID, highRes: signed('https://example-upload-x.s3.amazonaws.com/a.mov'), proxy, timedTranscriptUrl: signed('https://t.s3.amazonaws.com/t.json') });
     const out = await handler({ id: ITEM_ID });
     assert.equal(out.proxyUrl, proxy);
-    assert.ok(logs.some((l) => l.includes('https://mimir-kelda-x.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?<query omitted>')), logs.join('\n'));
+    assert.ok(logs.some((l) => l.includes('https://example-proxy-x.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?<query omitted>')), logs.join('\n'));
     assert.ok(logs.every((l) => !l.includes('X-Amz-')), logs.join('\n'));
   });
 });

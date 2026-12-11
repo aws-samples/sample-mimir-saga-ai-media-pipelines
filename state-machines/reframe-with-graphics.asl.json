@@ -313,7 +313,7 @@
               {
                 "Variable": "$.smartCropPoll.Payload.status",
                 "StringEquals": "ERROR",
-                "Next": "SmartCropFailed"
+                "Next": "SmartCropErrorChoice"
               },
               {
                 "Variable": "$.smartCropPoll.Payload.status",
@@ -327,6 +327,66 @@
               }
             ],
             "Default": "WaitForSmartCrop"
+          },
+          "SmartCropErrorChoice": {
+            "Type": "Choice",
+            "Comment": "A smart-crop job that read the original in place (videoSource direct-s3) and ended ERROR is retried once with the copy downloaded from Mimir. The retry's videoSource is staged-from-*, so a second ERROR fails this aspect ratio.",
+            "Choices": [
+              {
+                "And": [
+                  {
+                    "Variable": "$.smartCropResult.Payload.videoSource",
+                    "IsPresent": true
+                  },
+                  {
+                    "Variable": "$.smartCropResult.Payload.videoSource",
+                    "StringEquals": "direct-s3"
+                  }
+                ],
+                "Next": "RetrySmartCropStaged"
+              }
+            ],
+            "Default": "SmartCropFailed"
+          },
+          "RetrySmartCropStaged": {
+            "Next": "CheckSmartCropStarted",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.smartCropResult",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${VerticalReframeHandlerArn}",
+              "Payload": {
+                "action": "start",
+                "costWorkflow": "reframe-graphics",
+                "itemDetails.$": "$.itemDetails",
+                "mimirDetails.$": "$.mimirDetails",
+                "aspectRatio.$": "$.aspectRatio",
+                "fullCanvas": true,
+                "forceStage": true
+              }
+            },
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "SmartCropFailed"
+              }
+            ]
           },
           "ResolveVttUrl": {
             "Type": "Choice",

@@ -1,4 +1,4 @@
-# App Lambdas (CDK: 30 in CoreStack, 8 in SagaFeedsStack). CDK plumbing
+# App Lambdas (CDK: 31 in CoreStack, 8 in SagaFeedsStack). CDK plumbing
 # Lambdas (auto-delete objects, bucket notifications, bucket deployment,
 # custom resource providers) are not translated; their effect is native here.
 # Code comes from the artifacts manifest: lambdas.<key> for zips,
@@ -344,9 +344,12 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        TRANSCRIPT_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
-        MIMIR_API_BASE            = local.mimir_api_base
-        MIMIR_API_KEY_SECRET_ARN  = local.secret_arns["mimir-api-key"]
+        TRANSCRIPT_STAGING_BUCKET    = aws_s3_bucket.this["video-embedding-staging"].id
+        MIMIR_API_BASE               = local.mimir_api_base
+        MIMIR_API_KEY_SECRET_ARN     = local.secret_arns["mimir-api-key"]
+        MIMIR_CONTENT_TYPE_FIELD_ID  = trimspace(var.mimir_content_type_field_id)
+        MIMIR_CLIP_TYPE_FIELD_ID     = trimspace(var.mimir_clip_type_field_id)
+        MIMIR_RAW_CONTENT_TYPE_VALUE = local.mimir_raw_content_type_value
       }
     }
     embedding-trigger-handler = {
@@ -396,6 +399,23 @@ locals {
         BEDROCK_REGION            = local.region
       }
     }
+    # Joins a segmented live recording's MPEG-TS segments into MP4 windows
+    # (ffmpeg -c copy) for Summarize and Chapterize (CDK LiveFlattenHandler).
+    live-flatten-handler = {
+      description       = null
+      runtime           = "nodejs24.x"
+      handler           = "index.handler"
+      memory_size       = 2048
+      timeout           = 900
+      ephemeral_storage = 4096
+      architectures     = ["x86_64"]
+      layers            = [aws_lambda_layer_version.this["ffmpeg-layer"].arn]
+      environment = {
+        VIDEO_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
+        SOURCE_MEDIA_BUCKETS = local.source_media_buckets
+        FFMPEG_PATH          = "/opt/bin/ffmpeg"
+      }
+    }
     stability-analysis-handler = {
       description       = null
       runtime           = "nodejs24.x"
@@ -422,11 +442,14 @@ locals {
       architectures     = ["x86_64"]
       layers            = []
       environment = {
-        MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
-        VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
-        OUTPUT_BUCKET            = aws_s3_bucket.this["reframed-videos"].id
-        MEDIACONVERT_ROLE_ARN    = aws_iam_role.service["media-convert-role"].arn
-        MIMIR_API_BASE           = local.mimir_api_base
+        MIMIR_API_KEY_SECRET_ARN             = local.secret_arns["mimir-api-key"]
+        VIDEO_STAGING_BUCKET                 = aws_s3_bucket.this["video-embedding-staging"].id
+        OUTPUT_BUCKET                        = aws_s3_bucket.this["reframed-videos"].id
+        MEDIACONVERT_ROLE_ARN                = aws_iam_role.service["media-convert-role"].arn
+        MIMIR_API_BASE                       = local.mimir_api_base
+        SOURCE_MEDIA_BUCKETS                 = local.source_media_buckets
+        MIMIR_CONTENT_TYPE_FIELD_ID          = trimspace(var.mimir_content_type_field_id)
+        MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE = local.mimir_social_post_content_type_value
       }
     }
     classify-category-handler = {
@@ -468,9 +491,10 @@ locals {
       architectures     = ["x86_64"]
       layers            = [aws_lambda_layer_version.this["ffmpeg-layer"].arn]
       environment = {
-        STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
-        OUTPUT_BUCKET  = aws_s3_bucket.this["reframed-videos"].id
-        FFMPEG_PATH    = "/opt/bin/ffmpeg"
+        STAGING_BUCKET       = aws_s3_bucket.this["video-embedding-staging"].id
+        OUTPUT_BUCKET        = aws_s3_bucket.this["reframed-videos"].id
+        FFMPEG_PATH          = "/opt/bin/ffmpeg"
+        SOURCE_MEDIA_BUCKETS = local.source_media_buckets
       }
     }
     reframe-custom-ei-handler = {

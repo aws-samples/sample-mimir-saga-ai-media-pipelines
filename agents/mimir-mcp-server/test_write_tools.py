@@ -20,7 +20,7 @@ async def test():
 
     # 2. Add a note to the story
     print("\n=== Adding note to story ===")
-    note = await add_story_note(story_id, "B-roll needed", "Need B-roll of the courthouse by 4pm for the city council package.")
+    note = await add_story_note(story_id, "B-roll needed", "Need B-roll of the courthouse by 4pm for the town board package.")
     print(f"  ✅ Added note")
     print(f"     Response: {note}")
 

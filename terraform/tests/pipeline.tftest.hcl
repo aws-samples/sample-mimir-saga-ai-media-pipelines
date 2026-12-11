@@ -53,6 +53,7 @@ variables {
       "webhook-authorizer"                    = { s3_key = "v0.0.0-test/lambda/webhook-authorizer.zip", sha256_b64 = "dGVzdA==" }
       "item-change-webhook"                   = { s3_key = "v0.0.0-test/lambda/item-change-webhook.zip", sha256_b64 = "dGVzdA==" }
       "item-create-webhook"                   = { s3_key = "v0.0.0-test/lambda/item-create-webhook.zip", sha256_b64 = "dGVzdA==" }
+      "live-flatten-handler"                  = { s3_key = "v0.0.0-test/lambda/live-flatten-handler.zip", sha256_b64 = "dGVzdA==" }
       "story-context-handler"                 = { s3_key = "v0.0.0-test/lambda/story-context-handler.zip", sha256_b64 = "dGVzdA==" }
       "invoke-rough-cut-agent"                = { s3_key = "v0.0.0-test/lambda/invoke-rough-cut-agent.zip", sha256_b64 = "dGVzdA==" }
       "classify-clip-handler"                 = { s3_key = "v0.0.0-test/lambda/classify-clip-handler.zip", sha256_b64 = "dGVzdA==" }
@@ -861,6 +862,267 @@ run "video_model_other_value_is_refused" {
   expect_failures = [var.video_model_id]
 }
 
+# ---------------------------------------------------------------- Rough Cut agent model
+
+run "agent_model_defaults_to_sonnet_4_6" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_agent_runtime.this["rough-cut-agent"].environment_variables["AGENT_MODEL_ID"] == "us.anthropic.claude-sonnet-4-6"
+      && aws_bedrock_inference_profile.this["rough-cut-agent-model"].name == "msaitest-rough-cut-agent-model"
+    )
+    error_message = "The default agent model is Claude Sonnet 4.6 and keeps the profile name msaitest-rough-cut-agent-model."
+  }
+}
+
+run "agent_model_ergo" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    agent_model_id              = "us.amazon.ergo-1.0"
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_agent_runtime.this["rough-cut-agent"].environment_variables["AGENT_MODEL_ID"] == "us.amazon.ergo-1.0"
+      && aws_bedrock_inference_profile.this["rough-cut-agent-model"].name == "msaitest-rough-cut-agent-model-ergo-1-0"
+      && aws_bedrock_inference_profile.this["rough-cut-agent-model"].model_source[0].copy_from == "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.ergo-1.0"
+      && aws_bedrock_inference_profile.this["rough-cut-nova-pro"].name == "msaitest-rough-cut-nova-pro"
+    )
+    error_message = "agent_model_id sets the agent's model and an agent-model profile named after it; the Nova Pro fallback profile stays."
+  }
+}
+
+run "agent_model_sonnet_5_5_profile_name" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    agent_model_id              = "us.anthropic.claude-sonnet-5-5"
+  }
+
+  assert {
+    condition     = aws_bedrock_inference_profile.this["rough-cut-agent-model"].name == "msaitest-rough-cut-agent-model-sonnet-5-5"
+    error_message = "The CDK and Terraform agent-model profile suffixes match (lib/agent-model.ts)."
+  }
+}
+
+run "agent_model_other_value_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    agent_model_id              = "global.amazon.ergo-1.0"
+  }
+
+  expect_failures = [var.agent_model_id]
+}
+
+# ---------------------------------------------------------------- Staged media retention
+
+run "staged_media_retention_defaults_to_3_days" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      length(aws_s3_bucket_lifecycle_configuration.this["reframed-videos"].rule) == 1
+      && one(aws_s3_bucket_lifecycle_configuration.this["reframed-videos"].rule).id == "expire-staged-reframe-outputs"
+      && one(one(aws_s3_bucket_lifecycle_configuration.this["reframed-videos"].rule).expiration).days == 3
+      && one(one(aws_s3_bucket_lifecycle_configuration.this["reframed-videos"].rule).noncurrent_version_expiration).noncurrent_days == 3
+    )
+    error_message = "reframed-videos must expire current and noncurrent versions after 3 days by default."
+  }
+
+  assert {
+    condition = (
+      length([for r in aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule : r if r.id == "expire-objects" && one(r.expiration).days == 7]) == 1
+      && toset([for r in aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule : one(r.filter).prefix if r.id != "expire-objects" && one(r.expiration).days == 3]) == toset(["videos/", "summarizer/", "chapterize/", "vertical-reframe/", "reframe-custom/", "live-flat/"])
+      && length(aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule) == 7
+    )
+    error_message = "The staging bucket keeps its 7-day rule and expires only the staged video copy prefixes after 3 days (not transcripts/, embeddings/ or stability/)."
+  }
+}
+
+run "staged_media_retention_is_passed_through" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    staged_media_retention_days = 1
+  }
+
+  assert {
+    condition = (
+      one(one(aws_s3_bucket_lifecycle_configuration.this["reframed-videos"].rule).expiration).days == 1
+      && alltrue([for r in aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule : one(r.expiration).days == (r.id == "expire-objects" ? 7 : 1)])
+    )
+    error_message = "The staged media rules must follow staged_media_retention_days; the 7-day staging rule must not."
+  }
+}
+
+run "staged_media_retention_zero_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    staged_media_retention_days = 0
+  }
+
+  expect_failures = [var.staged_media_retention_days]
+}
+
+run "staged_media_retention_fraction_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    staged_media_retention_days = 1.5
+  }
+
+  expect_failures = [var.staged_media_retention_days]
+}
+
+# ---------------------------------------------------------------- Mimir field IDs
+# Field IDs are unique per Mimir tenant (made-up IDs here). Same settings as
+# CDK mimirContentTypeFieldId, mimirClipTypeFieldId, mimirRawContentTypeValue
+# and mimirSocialPostContentTypeValue.
+
+run "mimir_field_ids_default_blank" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_CONTENT_TYPE_FIELD_ID"] == ""
+      && aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_CLIP_TYPE_FIELD_ID"] == ""
+      && aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_RAW_CONTENT_TYPE_VALUE"] == "raw"
+      && aws_lambda_function.this["vertical-reframe-handler"].environment[0].variables["MIMIR_CONTENT_TYPE_FIELD_ID"] == ""
+      && aws_lambda_function.this["vertical-reframe-handler"].environment[0].variables["MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE"] == "02_social_post"
+    )
+    error_message = "By default the field IDs are blank (classification and the social-post tag off) and the values are raw and 02_social_post."
+  }
+}
+
+run "mimir_field_ids_are_passed_through" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings              = false
+    register_mimir_integrations          = false
+    manage_secret_values                 = false
+    mimir_content_type_field_id          = " 11111111-aaaa-4bbb-8ccc-000000000001 "
+    mimir_clip_type_field_id             = "22222222-aaaa-4bbb-8ccc-000000000002"
+    mimir_raw_content_type_value         = "Camera_Original"
+    mimir_social_post_content_type_value = "social"
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_CONTENT_TYPE_FIELD_ID"] == "11111111-aaaa-4bbb-8ccc-000000000001"
+      && aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_CLIP_TYPE_FIELD_ID"] == "22222222-aaaa-4bbb-8ccc-000000000002"
+      && aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_RAW_CONTENT_TYPE_VALUE"] == "Camera_Original"
+      && aws_lambda_function.this["vertical-reframe-handler"].environment[0].variables["MIMIR_CONTENT_TYPE_FIELD_ID"] == "11111111-aaaa-4bbb-8ccc-000000000001"
+      && aws_lambda_function.this["vertical-reframe-handler"].environment[0].variables["MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE"] == "social"
+    )
+    error_message = "The Mimir field IDs (trimmed) and content type values must reach classify-clip-handler and vertical-reframe-handler."
+  }
+}
+
+run "mimir_field_values_blank_mean_default" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings              = false
+    register_mimir_integrations          = false
+    manage_secret_values                 = false
+    mimir_raw_content_type_value         = " "
+    mimir_social_post_content_type_value = ""
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_RAW_CONTENT_TYPE_VALUE"] == "raw"
+      && aws_lambda_function.this["vertical-reframe-handler"].environment[0].variables["MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE"] == "02_social_post"
+    )
+    error_message = "Blank content type values must fall back to raw and 02_social_post, as CDK does."
+  }
+}
+
 # ---------------------------------------------------------------- Customer media buckets
 
 run "source_media_no_grant_by_default" {
@@ -879,11 +1141,18 @@ run "source_media_no_grant_by_default" {
   # transcribe-handler and embedding-trigger-handler already read the staging
   # bucket (an Action list); the media grant is the lone "s3:GetObject" string.
   assert {
-    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"] : (
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler", "vertical-reframe-handler", "reframe-custom-cmaf-handler"] : (
       aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS == "[]"
       && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s if s.Action == "s3:GetObject"]) == 0
     )])
     error_message = "Without source_media_bucket_arns there must be no s3:GetObject grant and SOURCE_MEDIA_BUCKETS must be []."
+  }
+
+  # MediaConvert's own s3:GetObject is the Action list on the staging and
+  # output buckets; the media grant would be a lone "s3:GetObject" string.
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.service["media-convert-role/S3Access"].policy).Statement : s if s.Action == "s3:GetObject"]) == 0
+    error_message = "Without source_media_bucket_arns the MediaConvert role must have no media bucket grant."
   }
 
   assert {
@@ -893,13 +1162,21 @@ run "source_media_no_grant_by_default" {
       && aws_iam_role.lambda["video-to-s3-handler"].name == "msaitest-video-to-s3-handler"
       && aws_iam_role.lambda["transcribe-handler"].name == "msaitest-transcribe-handler"
       && aws_iam_role.lambda["embedding-trigger-handler"].name == "msaitest-embedding-trigger-handler"
+      && aws_iam_role.lambda["vertical-reframe-handler"].name == "msaitest-vertical-reframe-handler"
+      && aws_iam_role.lambda["reframe-custom-cmaf-handler"].name == "msaitest-reframe-custom-cmaf-handler"
+      && aws_iam_role.service["media-convert-role"].name == "msaitest-media-convert-role"
       && output.summarizer_handler_role_arn == aws_iam_role.lambda["summarizer-handler-infra"].arn
       && output.chapterize_handler_role_arn == aws_iam_role.lambda["chapterize-handler"].arn
       && output.video_to_s3_handler_role_arn == aws_iam_role.lambda["video-to-s3-handler"].arn
       && output.transcribe_handler_role_arn == aws_iam_role.lambda["transcribe-handler"].arn
       && output.embedding_trigger_handler_role_arn == aws_iam_role.lambda["embedding-trigger-handler"].arn
+      && aws_iam_role.lambda["live-flatten-handler"].name == "msaitest-live-flatten-handler"
+      && output.live_flatten_handler_role_arn == aws_iam_role.lambda["live-flatten-handler"].arn
+      && output.vertical_reframe_handler_role_arn == aws_iam_role.lambda["vertical-reframe-handler"].arn
+      && output.reframe_custom_cmaf_handler_role_arn == aws_iam_role.lambda["reframe-custom-cmaf-handler"].arn
+      && output.media_convert_role_arn == aws_iam_role.service["media-convert-role"].arn
     )
-    error_message = "The five media-reading roles must have fixed <name_prefix> names and be output."
+    error_message = "The nine media-reading roles must have fixed <name_prefix> names and be output."
   }
 }
 
@@ -914,27 +1191,39 @@ run "source_media_grant_is_get_object_only" {
     manage_account_settings     = true
     register_mimir_integrations = false
     manage_secret_values        = false
-    source_media_bucket_arns    = ["arn:aws:s3:::mimir-upload-*", "arn:aws:s3:::media-archive"]
+    source_media_bucket_arns    = ["arn:aws:s3:::example-upload-*", "arn:aws:s3:::media-archive"]
   }
 
   assert {
-    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"] : (
-      jsondecode(aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS) == ["mimir-upload-*", "media-archive"]
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler", "live-flatten-handler", "vertical-reframe-handler", "reframe-custom-cmaf-handler"] : (
+      jsondecode(aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS) == ["example-upload-*", "media-archive"]
       && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s
-      if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::mimir-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
+      if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::example-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
     )])
-    error_message = "The five media-reading roles must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
+    error_message = "The eight media-reading Lambda roles must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
   }
 
   assert {
-    condition = alltrue([for k, p in aws_iam_role_policy.lambda : !strcontains(p.policy, "mimir-upload-")
-    if !contains(["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"], k)])
-    error_message = "Only the five media-reading roles get the media bucket grant (not stability-analysis-handler, not any other)."
+    condition = length([for s in jsondecode(aws_iam_role_policy.service["media-convert-role/S3Access"].policy).Statement : s
+    if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::example-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
+    error_message = "The MediaConvert role must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry (Reframe reads the original in place)."
   }
 
   assert {
-    condition     = alltrue([for k, p in aws_iam_role_policy.service : !strcontains(p.policy, "mimir-upload-")])
-    error_message = "No service role (Step Functions, AgentCore, ...) gets the media bucket grant."
+    condition = alltrue([for k, p in aws_iam_role_policy.lambda : !strcontains(p.policy, "example-upload-")
+    if !contains(["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler", "live-flatten-handler", "vertical-reframe-handler", "reframe-custom-cmaf-handler"], k)])
+    error_message = "Only the eight media-reading Lambda roles get the media bucket grant (not stability-analysis-handler, not reframe-custom-mediaconvert-handler, not any other)."
+  }
+
+  assert {
+    condition = length([for s in jsondecode(aws_iam_role_policy.lambda["live-flatten-handler"].policy).Statement : s
+    if s.Action != "s3:GetObject"]) == 1 && anytrue([for s in jsondecode(aws_iam_role_policy.lambda["live-flatten-handler"].policy).Statement : s.Action == ["s3:GetObject", "s3:PutObject"] && endswith(s.Resource, "/live-flat/*")])
+    error_message = "live-flatten-handler: besides the media read, only s3:GetObject and s3:PutObject on staging live-flat/*."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in aws_iam_role_policy.service : !strcontains(p.policy, "example-upload-") if k != "media-convert-role/S3Access"])
+    error_message = "No other service role (Step Functions, AgentCore, ...) and no other MediaConvert policy gets the media bucket grant."
   }
 }
 
@@ -949,7 +1238,7 @@ run "source_media_object_arn_is_refused" {
     manage_account_settings     = true
     register_mimir_integrations = false
     manage_secret_values        = false
-    source_media_bucket_arns    = ["arn:aws:s3:::mimir-upload-*/*"]
+    source_media_bucket_arns    = ["arn:aws:s3:::example-upload-*/*"]
   }
 
   expect_failures = [var.source_media_bucket_arns]

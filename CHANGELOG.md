@@ -14,6 +14,289 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Added
+
+- Reframe, Reframe + Graphics and Reframe Custom read the Mimir high-res
+  original (or the proxy, when there is no high-res yet) in place from a
+  customer bucket listed in `SourceMediaBucketArns`: MediaConvert gets
+  `s3://bucket/key` instead of a copy the Lambda downloaded and staged.
+  The bucket must match an entry, the extension must be a MediaConvert input
+  format, and `HeadObject` must succeed; otherwise the rendition is staged as
+  before. A MediaConvert job on the original that ends `ERROR` is retried
+  once with the staged copy. Reframe Custom keeps the staged copy for
+  Rekognition, the CMAF conversion for Elemental Inference, the scene
+  analysis and TILE scenes; only its scene encodes read in place. With
+  `SourceMediaBucketArns` blank nothing changes. See the README,
+  [Reframe: reading the original in place](README.md#reframe-reading-the-original-in-place).
+- The reframed Mimir item is created in the original's folders, and its
+  upload lock (`PUT /api/v1/items/<id>/upload`) sends `contentType`
+  (`video/mp4`) and the `uploadLocationId` of the original's station, so
+  Mimir stores it with the original's station media. The location is, in
+  order: the original's `ingestSourceStorageId` when it is an enabled
+  upload location of the same bucket or station; the enabled location whose
+  `sourceBucket` is the original's bucket; the one whose bucket has the same
+  station key, inferred from the `<prefix>*` entries of
+  `SourceMediaBucketArns` (for example `example-proxy-<key>` and
+  `example-upload-<key>`). `sourceKeyPrefix` breaks ties. When a station was
+  identified but zero or several locations fit, the upload fails with
+  `No unambiguous Mimir upload location for …` before it creates the Mimir
+  item. Mimir's default upload location (with a warning) is used only when
+  the original or its bucket is unknown, the upload location list cannot be
+  read, or no station can be identified. See
+  [Where reframed outputs go](README.md#where-reframed-outputs-go).
+- `StagedMediaRetentionDays` (Terraform `staged_media_retention_days`, CDK
+  context `stagedMediaRetentionDays`; default 3, 1 or more): reframe
+  outputs in the reframed-videos bucket (current and noncurrent versions)
+  and staged video copies in the staging bucket (`videos/`, `summarizer/`,
+  `chapterize/`, `vertical-reframe/`, `reframe-custom/`, and the live
+  recording windows in `live-flat/`) expire after this many days.
+  Transcripts, embeddings and other derived data keep 7 days.
+- `MimirContentTypeFieldId` and `MimirClipTypeFieldId` (default blank),
+  `MimirRawContentTypeValue` (default `raw`) and
+  `MimirSocialPostContentTypeValue` (default `02_social_post`); Terraform
+  `mimir_content_type_field_id` and the others, CDK context
+  `mimirContentTypeFieldId` and the others. Optional: they matter only if
+  your Mimir metadata form has a content type or clip type field. The Rough
+  Cut ClassifyAssets step labels raw clips `interview`, `b_roll` or
+  `camera` in the clip type field, for people browsing Mimir (nothing in the
+  pipeline reads the label back), and Reframe tags its outputs with the
+  social-post value. With the field IDs blank both steps are off, with a
+  log line and no error. See
+  [Mimir metadata field IDs](README.md#mimir-metadata-field-ids-optional).
+- `AgentModelId` (Terraform `agent_model_id`, CDK context `agentModelId`):
+  the Bedrock model the Rough Cut agent plans with, offered as a dropdown in
+  the deploy pipeline. `us.anthropic.claude-sonnet-4-6` (Claude Sonnet 4.6,
+  the default and the model before this change),
+  `us.anthropic.claude-sonnet-5-5` (Claude Sonnet 5.5),
+  `us.anthropic.claude-haiku-5-5` (Claude Haiku 5.5) or `us.amazon.ergo-1.0`
+  (Amazon Ergo 1.0; the account needs Bedrock access to Ergo). CDK and
+  Terraform refuse other values. With the default nothing changes: the same
+  model, request settings and `msai-rough-cut-agent-model` inference
+  profile. Another model gets a profile named after it
+  (`msai-rough-cut-agent-model-<model>`). The agent sends no temperature to
+  Claude 5.x models, which refuse one, or to Ergo, and gives Ergo 32,000 max
+  tokens because its reasoning counts as output.
+- Transcript-only Summarize and Chapterize for items with no video file
+  Nova can read. The main case is a Mimir live recording without a flat
+  file: `liveRecording` set, no proxy, no highRes and `media.segmentCount`
+  above 0, such as a finished NDI recording kept only as MPEG-TS segments.
+  The other case is a proxy over Nova's 1 GB S3 video limit, which is no
+  longer downloaded. Summarize writes the summary from Mimir's transcript or
+  the run's Amazon Transcribe output. A transcript over 400,000 characters is
+  summarized part by part. Chapterize asks the model which timed transcript
+  segment starts each chapter, so chapters start on segment start times and
+  are ordered and gapless from 0 to the item's duration. Results record
+  `mode: 'transcript-only'` and the reason (`NoVideoFile`, `VideoTooLarge`);
+  results from the video record `mode: 'video'`. See
+  [Transcript-only Summarize and Chapterize](README.md#transcript-only-summarize-and-chapterize).
+- Summarize and Chapterize read the video of a live recording without a
+  flat file. A new `<prefix>-live-flatten-handler` Lambda (FFmpeg layer)
+  cuts the recording into 15-minute windows from `media.segmentCount` and
+  `media.segmentDuration`, joins each window's `webproxy` MPEG-TS segments
+  (the `highres` ones when a `webproxy` segment is missing) and remuxes them
+  to MP4 with `ffmpeg -c copy`, no re-encode, into staging
+  `live-flat/<itemId>/<startSeg>-<endSeg>.mp4`, reused by later runs. A
+  recording of up to one window takes the normal video path. A longer one
+  gets one model call per window (4 at a time) with that window's MP4 and
+  transcript slice; Chapterize merges the windows' chapters into one
+  ordered, gapless list and Summarize writes one summary from the window
+  notes (`mode: 'video-windows'`). Up to 24 windows (6 h); a longer
+  recording, a bucket not in `SourceMediaBucketArns`, missing segments or an
+  FFmpeg failure use the transcript alone and record why in `modeReason`
+  (`LiveTooLong`, `LiveBucketNotListed`, `LiveSegmentsMissing`,
+  `LiveFlattenFailed`...). Nova Pro costs about $0.84 per recorded hour for
+  each action. The segment bucket (for example `arn:aws:s3:::example-proxy-*`)
+  must be listed in `SourceMediaBucketArns`. See
+  [Live recordings](README.md#live-recordings-summarize-and-chapterize-from-mp4-windows).
+- Role ARN outputs `LiveFlattenHandlerRoleArn`,
+  `VerticalReframeHandlerRoleArn`, `ReframeCustomCmafHandlerRoleArn` and
+  `MediaConvertRoleArn` (Terraform `live_flatten_handler_role_arn`,
+  `vertical_reframe_handler_role_arn`,
+  `reframe_custom_cmaf_handler_role_arn`, `media_convert_role_arn`), for
+  media bucket policies that name roles. All four roles have fixed
+  `<prefix>-…` names.
+
+### Changed
+
+- Clip labelling and the Reframe social-post tag no longer use Mimir field
+  IDs built into the code. Field IDs are unique per Mimir tenant, so on any
+  other tenant clip labelling skipped every clip and Reframe wrote the tag
+  to a field that does not exist. The raw content type is now compared
+  case-insensitively, so a dropdown that stores `Raw` matches the default
+  `raw`.
+- `scripts/update-chapter-mdf-rule.js` is removed. It overwrote one
+  tenant's Chapter metadata form; Chapterize's repair of the Chapter Marker
+  model (under Fixed) replaces it.
+- The deploy pipeline clears a Mimir or Saga key or URL value saved next to
+  its existing-secret ARN on every build, also when the ARN came from
+  `MSAI_PARAM_OVERRIDES` or an SSM edit (the app already ignored such a
+  value), so the saved config stays within its SSM size.
+- Summarize and Chapterize: a live recording without a flat file goes
+  through the new live window step before the model step, also when Mimir
+  has its transcript (`LiveRecordingChoice*`, after `HasMimirTranscript*`
+  and the Mimir transcription wait, and at `VideoStagedFor*`). The
+  `no-transcribe-fallback` variants do the same after `GetMimirDetails*`,
+  and their run timeout rose from 900 s to 3600 s, the same as the default
+  variants, to leave room for the windows. Other items are handled as
+  before.
+- Summarize and Chapterize (`EnableTranscribeFallback=true`): a live
+  recording without a flat file no longer waits up to 20 minutes for a proxy
+  that Mimir never makes, and Amazon Transcribe is not run on video it
+  cannot read. After the wait for Mimir's own transcription,
+  `VideoStagedForTranscript` / `VideoStagedForChapters` send such an item
+  straight to the model step. Other items are handled as before.
+- Reframe outputs are no longer kept indefinitely in the reframed-videos
+  bucket: they expire after `StagedMediaRetentionDays` (default 3), as do
+  staged video copies and live recording windows (before: 7 days). A run
+  after expiry downloads the video or flattens the windows again.
+- Reframe logs which video it rendered (`source: direct-s3`,
+  `staged-from-highres` or `staged-from-proxy`); a staged high-res copy was
+  labelled `staged-from-proxy` before. An item with no high-res or proxy URL
+  now fails with `Mimir item <id> has no video file to reframe (...)`
+  instead of `No video URL available`.
+- The deploy pipeline template (`scripts/deploy-pipeline.yaml`) is back
+  under CloudFormation's 51,200-byte `--template-body` limit (52,914 to
+  42,801 bytes), so the README and upgrade-guide `create-stack` /
+  `update-stack` commands work again. The build's parameter steps that run
+  after the clone (seed, add new keys, pin existing secrets,
+  `MSAI_PARAM_OVERRIDES`, the compact SSM save) moved into
+  `scripts/pipeline/`, with the same logs, ordering and exit codes, and the
+  repeated "Seeds SSM on the first build only" note in each parameter
+  description is one note in the template description. This template needs a
+  `GitBranch` at this release or later; a build on an older branch stops
+  with a message. An older pipeline template deploying this release keeps
+  using its own inline steps.
+
+### Fixed
+
+- Summarize and Chapterize no longer fail an item with no video file with
+  `No video URL available` when Mimir has its transcript; see Added. With no
+  transcript either, both actions now fail with the same error, which names
+  the case, for example `Mimir item <id> is a segmented live recording, no
+  flat file (7703 segments, no proxy or highRes) and has no transcript;
+  generate a proxy or transcript in Mimir and retry` (error `NoVideoFile`).
+- Reframe Custom: when Rekognition shot detection failed, the single-scene
+  path dropped `rekognitionStart`, which the CMAF step reads, so the run
+  fell back to Reframe + Graphics instead of framing the clip as one scene.
+- Existing deployments now pick up new pipeline stack parameters. The
+  deploy pipeline seeded `parameters.json` from the stack only on the first
+  build, so a parameter added in a later release (v1.3.4's
+  `SourceMediaBucketArns` and `VideoModelId`, this release's `AgentModelId`
+  and `StagedMediaRetentionDays`)
+  never reached a deployment that already had a saved config, even when set
+  on the stack as the v1.3.4 upgrade steps said. Every build now adds each
+  key the app knows but the saved config lacks from its stack parameter
+  (log line `Adding parameter (stack, new key): <key>`, no value). A key the
+  saved config has is still never changed from the stack, and
+  `MSAI_PARAM_OVERRIDES` still wins. For a v1.3.4 deployment whose pipeline
+  stack still runs the v1.3.4 template, set the new keys with an override
+  file, since the values contain commas
+  ([Set new parameters](docs/UPGRADING.md#set-new-parameters)):
+  `aws codebuild start-build --project-name "$PROJECT"
+  --environment-variables-override file://overrides.json`, with
+  `overrides.json` holding
+  `[{"name":"MSAI_PARAM_OVERRIDES","type":"PLAINTEXT","value":"{\"SourceMediaBucketArns\":\"arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*\",\"VideoModelId\":\"us.amazon.nova-pro-v1:0\"}"}]`.
+- Generate VOSOT always writes the "<story> - VOSOT SOT" script instance.
+  When Script Analysis parses no SOT section (Claude Sonnet 5.5 and Haiku 5.5
+  did this in 3 of 4 dry runs), the SOT instance now scripts the soundbite on
+  the timeline: the transcript words the clip plays, or its in and out points
+  when there is no transcript. Runs that parse SOT sections write the same
+  instances as before.
+- Rough Cut checks where the script's soundbites come from. A SOT quote that
+  is in none of the story's clip transcripts and not in the script is left
+  out of the Saga script, with the warning `sot-not-in-media`. When the story
+  text and the story's video transcripts name different people, the run
+  warns `sources-disagree`, and the warning note asks the producer to check
+  they are the same story. Script Analysis is told that the script leads the
+  VO and that quotes come word for word from the story's media. Stories whose
+  text and media agree produce the same cut and scripts as before.
+- The one-click pipeline fails the build when Mimir would reject the stack's
+  calls or custom actions. After the Saga check, `scripts/mimir-smoke-test.sh`
+  reads `/api/v1/mdfs/default` with the Mimir API key and fails on HTTP 401
+  (key rejected), 403 (missing permissions), a DNS or network error for the
+  Mimir URL, or a non-JSON answer. It also fails when `MimirAllowedIssuer` is
+  blank and the lookup from Mimir's public config yields no issuer, which
+  before left the build SUCCEEDED while every custom action returned 401
+  ([#32](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/32)).
+  Both checks run after the config is saved to SSM, and the key is never
+  printed.
+- Chapterize titles show in the item Logging table's `chapterTitle` column
+  again. Mimir's table reads each cell by the id of the field's entry in the
+  model's item view, and the event form reads it by the field's own id. On a
+  Chapter Marker model where the two ids differ, the column showed `-` while
+  the form showed the title. The next Chapterize run now checks every view
+  entry of `chapterTitle` against the field id and repairs a mismatch, and
+  existing markers then show their titles with no rerun. The repair keeps the
+  rest of the model as Mimir has it, including fields a Mimir admin added and
+  their layout, and changes only the `chapterTitle` field and its view
+  entries. `chapterTitle` is now multiline (2 minimum lines) on the Logging
+  form. When Mimir cannot return the model, the run uses it as it is instead
+  of overwriting it.
+
+### Security
+
+- The new media grants are read-only and scoped. With
+  `SourceMediaBucketArns` set, the live-flatten, Reframe and Reframe Custom
+  CMAF Lambda roles and the MediaConvert service role get `s3:GetObject` on
+  `<arn>/*` of each entry only; blank grants nothing. The live-flatten role's
+  only other S3 access is `s3:GetObject` and `s3:PutObject` on `live-flat/*`
+  in the staging bucket: no `s3:ListBucket`, no deletes, no other bucket.
+  Reframe outputs still go only to the reframed-videos bucket, never to a
+  customer bucket.
+- In-place and live-window logs print `s3://bucket/key`, never a pre-signed
+  URL. The Reframe upload never logs the signed upload URL or the Mimir
+  upload-location list, whose response carries storage access keys; the
+  handler keeps only each location's `id`, `sourceBucket`,
+  `sourceKeyPrefix` and `isDisabled`.
+
+### Upgrade steps
+
+- **Pipeline template changed: yes** (new `AgentModelId` and
+  `StagedMediaRetentionDays` parameters; the template needs a `GitBranch` at
+  v1.4.0 or later). Update the pipeline stack to set them from the console,
+  or leave the stack as it is: with neither set, a build deploys with
+  `AgentModelId` at Claude Sonnet 4.6 (unchanged) and
+  `StagedMediaRetentionDays` at 3. To set them on a deployment whose
+  pipeline stack still runs the v1.3.4 template, start a build with
+  `MSAI_PARAM_OVERRIDES` from a file
+  ([Set new parameters](docs/UPGRADING.md#set-new-parameters)), for example
+  `[{"name":"MSAI_PARAM_OVERRIDES","type":"PLAINTEXT","value":"{\"AgentModelId\":\"us.anthropic.claude-sonnet-4-6\",\"StagedMediaRetentionDays\":\"7\"}"}]`.
+- **Set the Mimir field IDs if you use those fields.** Clip labelling and
+  the Reframe social-post tag are off until `MimirContentTypeFieldId` and
+  `MimirClipTypeFieldId` are set to your tenant's field IDs; blank IDs on
+  the stack are not added to the saved config, so set them on the stack
+  update or with an override file. Leave them blank if your metadata form
+  has no such fields. See
+  [Mimir metadata field IDs](README.md#mimir-metadata-field-ids-optional)
+  and [docs/UPGRADING.md](docs/UPGRADING.md#v140).
+- **The first CoreStack update replaces three roles** that now have fixed
+  names (`<prefix>-vertical-reframe-handler`,
+  `<prefix>-reframe-custom-cmaf-handler`, `<prefix>-media-convert-role`); a
+  reframe running at that moment can fail once; rerun it. It also creates
+  the new `<prefix>-live-flatten-handler` role and Lambda. A bucket policy
+  that names roles must add these four role ARNs (outputs
+  `LiveFlattenHandlerRoleArn`, `VerticalReframeHandlerRoleArn`,
+  `ReframeCustomCmafHandlerRoleArn`, `MediaConvertRoleArn`) for live
+  recordings and Reframe to read in place. Terraform roles keep their
+  names.
+- **List the live segment buckets.** To summarize or chapterize live
+  recordings from their video, `SourceMediaBucketArns` must include the
+  bucket that holds the segments (for example `arn:aws:s3:::example-proxy-*`);
+  without it those items use the transcript alone (`LiveBucketNotListed`).
+- **Retention deletes older copies.** Reframe outputs older than
+  `StagedMediaRetentionDays` (default 3) are deleted from the
+  reframed-videos bucket after the update, and staged video copies and live
+  windows from the staging bucket. Mimir keeps the uploaded copies. Set a
+  larger value first if you rely on the S3 copies.
+- **Check the Mimir upload locations.** A Reframe upload now fails when the
+  original's bucket or station has no enabled Mimir upload location, or
+  several that `sourceKeyPrefix` cannot tell apart. Before the update, make
+  sure each station has exactly one enabled upload location for its upload
+  bucket, and that the Mimir API key can read
+  `/config/api/v1/config/uploadLocations` (otherwise the default upload
+  location is used, with a warning). See
+  [docs/UPGRADING.md](docs/UPGRADING.md#v140).
+
 ## [1.3.4] - 2026-12-11
 
 Summarize, Chapterize, Embed Video Content and the Rough Cut actions can read
@@ -46,7 +329,7 @@ webhook token.
   names.
 - **`SourceMediaBucketArns` must list both bucket families**: the proxy
   buckets and the original buckets (for example
-  `arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*`), and each
+  `arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*`), and each
   bucket's policy must allow the five roles to `s3:GetObject`. A bucket that
   is not listed is not read in place, and the step stages the proxy as
   before.
@@ -81,7 +364,7 @@ webhook token.
   Cut actions (Generate VO, VOSOT, AI VO, Package) read the video from in
   place, Mimir's proxy first and the original when there is no usable
   proxy, as comma-separated bucket ARNs with IAM wildcards allowed (for
-  example `arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*`, the
+  example `arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*`, the
   original and the proxy buckets). Five Lambda roles get
   `s3:GetObject` on `<arn>/*` only: Summarize and Chapterize (the Nova call),
   `video-to-s3-handler` (the `HeadObject` that decides), `transcribe-handler`

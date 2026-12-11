@@ -443,6 +443,28 @@ _TRANSIENT_BEDROCK_ERRORS = (
 _DEFAULT_MODEL_ID = "us.amazon.nova-pro-v1:0"
 _DEFAULT_MAX_TOKENS = 10000
 _CLAUDE_MAX_TOKENS = 16000
+# Amazon Ergo always reasons, and its reasoning tokens count against maxTokens
+# (its model card asks for at least 8,192). The JSON stages need room after it.
+_ERGO_MAX_TOKENS = 32000
+_TEMPERATURE = 0.3
+# Models that get no temperature: Claude 5.x refuses one ("`temperature` is
+# deprecated for this model") and Ergo always reasons (its card recommends the
+# default 1.0). Every other model keeps 0.3.
+_NO_TEMPERATURE_MODELS = re.compile(r"claude-(sonnet|haiku|opus)-5|amazon\.ergo", re.IGNORECASE)
+
+
+def _model_settings(model_id: str) -> dict:
+    """BedrockModel max_tokens / temperature for ``model_id`` (AgentModelId)."""
+    if "ergo" in model_id.lower():
+        max_tokens = _ERGO_MAX_TOKENS
+    elif "claude" in model_id.lower():
+        max_tokens = _CLAUDE_MAX_TOKENS
+    else:
+        max_tokens = _DEFAULT_MAX_TOKENS
+    settings = {"max_tokens": max_tokens}
+    if not _NO_TEMPERATURE_MODELS.search(model_id):
+        settings["temperature"] = _TEMPERATURE
+    return settings
 
 
 def _get_bedrock_model(env_key: str = "AGENT_MODEL_ID") -> BedrockModel:
@@ -457,12 +479,14 @@ def _get_bedrock_model(env_key: str = "AGENT_MODEL_ID") -> BedrockModel:
     1. Read the model ID from ``os.environ[env_key]``, falling back to
        ``AGENT_MODEL_ID`` if empty.
     2. If empty or not set → return BedrockModel with the default Nova Pro.
-    3. If set and contains "claude" (case-insensitive) → set max_tokens to 16000.
+    3. max_tokens and temperature come from ``_model_settings``: 16000 for
+       Claude, 32000 for Ergo, 10000 otherwise; temperature 0.3 except for
+       Claude 5.x and Ergo, which get none.
     4. Attempt a lightweight Bedrock validation call to verify the model is
        accessible.
     5. On failure → log a warning and fall back to the default model.
 
-    The returned model always uses ``temperature=0.3`` and ``streaming=False``.
+    The returned model always uses ``streaming=False``.
     """
     model_id = os.environ.get(env_key, "").strip()
     if not model_id and env_key != "AGENT_MODEL_ID":
@@ -472,16 +496,9 @@ def _get_bedrock_model(env_key: str = "AGENT_MODEL_ID") -> BedrockModel:
         logger.info(f"AGENT_MODEL_ID not set, using default model: {_DEFAULT_MODEL_ID}")
         return BedrockModel(
             model_id=bedrock_model_id(_DEFAULT_MODEL_ID),
-            temperature=0.3,
             streaming=False,
-            max_tokens=_DEFAULT_MAX_TOKENS,
+            **_model_settings(_DEFAULT_MODEL_ID),
         )
-
-    # Determine max_tokens based on model family
-    max_tokens = _DEFAULT_MAX_TOKENS
-    if "claude" in model_id.lower():
-        max_tokens = _CLAUDE_MAX_TOKENS
-        logger.info(f"Claude model detected, setting max_tokens to {_CLAUDE_MAX_TOKENS}")
 
     # What to call, in order: the model through the rough-cut workflow's
     # tagged application inference profile (cost allocation, when configured),
@@ -521,13 +538,13 @@ def _get_bedrock_model(env_key: str = "AGENT_MODEL_ID") -> BedrockModel:
 
     if chosen[0] != model_id:
         logger.error(f"Model {model_id} is not accessible, falling back to default: {_DEFAULT_MODEL_ID}")
-        max_tokens = _DEFAULT_MAX_TOKENS
 
+    settings = _model_settings(chosen[0])
+    logger.info(f"Model {chosen[0]}: {settings}")
     return BedrockModel(
         model_id=chosen[1],
-        temperature=0.3,
         streaming=False,
-        max_tokens=max_tokens,
+        **settings,
     )
 
 
@@ -2064,8 +2081,8 @@ def _transcript_word_count(mimir_item_id: str):
 
 def _transcript_sentences(mimir_item_id: str) -> list:
     """The item's transcript sentences as dicts with ``startMs``, ``endMs``,
-    ``text`` and ``words`` (each ``{startMs, endMs}``), in time order. Entries
-    without usable times are skipped; [] when there is no transcript."""
+    ``text`` and ``words`` (each ``{startMs, endMs, text}``), in time order.
+    Entries without usable times are skipped; [] when there is no transcript."""
     out = []
     for s in (_staged_transcript(mimir_item_id) or {}).get("sentences") or []:
         try:
@@ -2082,7 +2099,7 @@ def _transcript_sentences(mimir_item_id: str) -> list:
             except (KeyError, TypeError, ValueError):
                 continue
             if we > ws:
-                words.append({"startMs": ws, "endMs": we})
+                words.append({"startMs": ws, "endMs": we, "text": str(w.get("word") or "")})
         out.append({"startMs": start, "endMs": end, "text": str(s.get("text") or ""),
                     "words": words})
     return sorted(out, key=lambda s: s["startMs"])
@@ -3117,6 +3134,7 @@ def run_timeline_assembly(
     timeline_label: str = "Rough Cut",
     require_soundbite: bool = False,
     include_sot: bool = False,
+    source_warnings: tuple = (),
 ) -> dict:
     """Assemble a rough cut timeline and create it in Mimir.
 
@@ -3135,6 +3153,9 @@ def run_timeline_assembly(
                   placed none, or fail with RoughCutNoSoundbite (#27).
         include_sot: The profile includes soundbites; a cut without one gets
                   a ``no-soundbite`` warning in the summary.
+        source_warnings: Warning codes from the Stage 1 source checks
+                  (``sot-not-in-media``, ``sources-disagree``), added to the
+                  summary's ``warnings``.
 
     Returns:
         A dict with ``timelineItemId``, ``summary``, and ``sequenceDetails``.
@@ -3339,6 +3360,7 @@ def run_timeline_assembly(
         # Quality fields from the built tracks; clipCount replaces the model's count.
         summary.update(_quality_summary(assembly, shot_config, include_sot=include_sot,
                                         synthesize_voiceover=synthesize_voiceover))
+        summary["warnings"] += [w for w in source_warnings if w not in summary["warnings"]]
         if summary["warnings"]:
             logger.warning(
                 f"Rough cut off-spec: {', '.join(summary['warnings'])} (V1 "
@@ -3641,8 +3663,8 @@ def _synthesize_script_from_transcripts(
         "Format the script clearly with section labels. Base the script on "
         "the provided material and do not invent facts that contradict it.\n\n"
         "Editorial constraints:\n"
-        "- Station, network, and channel identifiers (e.g. 'WBFF', "
-        "'CBS12 News', 'Channel 7', 'NRK', 'BBC', 'Al Jazeera') appear AT "
+        "- Station, network, and channel identifiers (e.g. a call sign, "
+        "'Channel 7 News', 'NRK', 'BBC', 'Al Jazeera') appear AT "
         "MOST ONCE across the entire script, placed only in the sign-off "
         "/ tag / wrap at the end. Do NOT open the script, or any PKG VO "
         "narration section, with a station or network name.\n"
@@ -3804,6 +3826,171 @@ def _build_script_sections_from_analysis(script_analysis: dict) -> list:
         })
 
     return sections
+
+
+def _mmss(ms: int) -> str:
+    s = max(0, int(ms)) // 1000
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def _sot_sections_from_timeline(sequence_details: dict) -> list:
+    """VOSOT: SOT script sections for the soundbites on the built V1.
+
+    Used when Script Analysis wrote no pkg_sot section (Claude 5.x models
+    parse a VO-only script into VO sections only) but the timeline still has a
+    soundbite, which _ensure_soundbite guarantees. Each V1 clip without
+    ``brollCover`` gives one ``SOT:`` section, in timeline order. Its text is
+    what the clip plays: each transcript sentence inside the clip (100 ms
+    slack), and of a sentence the clip cuts, the words whose middle is inside
+    (the whole sentence when it has no word text and at least half of it, or
+    500 ms, is inside). With no transcript the text names the in/out points.
+    """
+    v1 = []
+    for track in (sequence_details or {}).get("tracks", []):
+        if track.get("id") == 1:
+            v1 = track.get("clips") or []
+    sections = []
+    for clip in sorted(v1, key=lambda c: c.get("start", 0) or 0):
+        if clip.get("brollCover") or not clip.get("mimirItemId"):
+            continue
+        in_ms = int(clip.get("inPoint") or 0)
+        out_ms = int(clip.get("outPoint") or 0) or in_ms + _clip_ms(clip)
+        parts = []
+        for s in _transcript_sentences(clip["mimirItemId"]):
+            inside = min(s["endMs"], out_ms) - max(s["startMs"], in_ms)
+            if inside <= 0 or not s["text"].strip():
+                continue
+            if s["startMs"] >= in_ms - 100 and s["endMs"] <= out_ms + 100:
+                parts.append(s["text"].strip())
+            elif s["words"] and all(w["text"] for w in s["words"]):
+                parts.extend(w["text"] for w in s["words"]
+                             if in_ms <= (w["startMs"] + w["endMs"]) / 2 < out_ms)
+            elif inside >= min(500, (s["endMs"] - s["startMs"]) / 2):
+                parts.append(s["text"].strip())
+        quote = " ".join(parts)
+        sections.append({
+            "type": "pkg",
+            "label": "SOT:",
+            "text": quote or f"Soundbite {_mmss(in_ms)}-{_mmss(out_ms)} of the source clip",
+        })
+    return sections
+
+
+# --- Stage 1 source checks ---------------------------------------------------
+# A pkg_sot quote is written to the Saga script as words someone says on tape,
+# so it must be in a transcript of one of the story's clips or in the story's
+# script. Research notes are a fine route to it: story-research-handler writes
+# them from those same transcripts. Measured on the 2026-12-11 dry runs (4
+# stories, 3 models): grounded quotes share 0.75-1.0 of their word pairs with
+# their source; checked against another story's transcripts, at most 0.27.
+_QUOTE_MIN_WORDS = 4
+_QUOTE_MATCH_MIN = 0.5
+# Capitalised words that start a two-word "First Last" pair without being a
+# name (titles, days, months, greetings, script labels).
+_NOT_NAMES = frozenset("""
+    The And But For From With This That These Those Then There Here When What Where Who
+    Why How Our Your Their His Her Its Mr Mrs Ms Dr Sheriff Deputy Deputies Officer Police
+    Chief Detective Sgt Capt County City State Office Department News Monday Tuesday
+    Wednesday Thursday Friday Saturday Sunday January February March April May June July
+    August September October November December Yeah Okay Well Yes Not Now All One Two Hey
+    Hello Thank Thanks Good Evening Tonight Today Back Anchor Reporter Live Sign Pkg Sot
+""".split())
+# shortcut: capitalised "First Last" pairs in Latin script only; move to a
+# named-entity pass if producers see false sources-disagree warnings.
+_NAME_PAIR = re.compile(r"\b([A-Z][a-z]{2,})(?:['\u2019]s)?\s+([A-Z][a-z]{2,})\b")
+
+
+def _words(text: str) -> list:
+    return re.findall(r"[a-z0-9]+", str(text or "").lower().replace("'", "").replace("\u2019", ""))
+
+
+def _word_pairs(text: str) -> set:
+    w = _words(text)
+    return set(zip(w, w[1:]))
+
+
+def _quote_share(quote: str, pairs: set) -> float:
+    """Share of the quote's adjacent word pairs found in *pairs*."""
+    w = _words(quote)
+    qp = list(zip(w, w[1:]))
+    return sum(p in pairs for p in qp) / len(qp) if qp else 1.0
+
+
+def _story_transcripts(enriched_assets: list) -> list:
+    """The staged fullTranscript of each story clip that has a transcript."""
+    out = []
+    for a in enriched_assets or []:
+        mid = a.get("mimirItemId")
+        if not mid or not (a.get("hasTranscript") or a.get("generatedTranscriptS3Uri")
+                           or a.get("timedTranscriptUrl")):
+            continue
+        text = str((_staged_transcript(mid) or {}).get("fullTranscript") or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _drop_ungrounded_sots(script_analysis: dict, script_text: str, transcripts: list) -> int:
+    """Drop pkg_sot sections whose ``quotedText`` is in no story transcript and
+    not in the script; returns how many were dropped. Quotes under
+    _QUOTE_MIN_WORDS words and sections without ``quotedText`` (a story
+    overview's speaker/topic SOT) are kept. With no transcript to check
+    against, nothing is dropped."""
+    if not transcripts:
+        return 0
+    sources = [_word_pairs(t) for t in transcripts] + [_word_pairs(script_text)]
+    kept, dropped = [], 0
+    for s in script_analysis.get("parsedSections") or []:
+        quote = str(s.get("quotedText") or "") if s.get("sectionType") == "pkg_sot" else ""
+        if len(_words(quote)) >= _QUOTE_MIN_WORDS and max(
+                _quote_share(quote, p) for p in sources) < _QUOTE_MATCH_MIN:
+            dropped += 1
+            continue
+        kept.append(s)
+    if dropped:
+        for i, s in enumerate(kept):
+            s["orderIndex"] = i
+        script_analysis["parsedSections"] = kept
+    return dropped
+
+
+def _name_pairs(text: str) -> set:
+    return {(a, b) for a, b in _NAME_PAIR.findall(str(text or ""))
+            if a not in _NOT_NAMES and b not in _NOT_NAMES}
+
+
+def _sources_disagree(story_text: str, transcripts: list) -> bool:
+    """True when the story text and the story's transcripts name different
+    people: each side has a "First Last" name and no name word of either
+    side appears anywhere in the other. Either side without a name gives
+    False, so a story whose media has no transcript is never flagged."""
+    media = "\n".join(transcripts or [])
+    story_pairs, media_pairs = _name_pairs(story_text), _name_pairs(media)
+    if not story_pairs or not media_pairs:
+        return False
+    story_caps = set(re.findall(r"[A-Z][a-z]{2,}", story_text))
+    media_caps = set(re.findall(r"[A-Z][a-z]{2,}", media))
+    return (not any(a in media_caps or b in media_caps for a, b in story_pairs)
+            and not any(a in story_caps or b in story_caps for a, b in media_pairs))
+
+
+def _check_sources(script_analysis: dict, script_text: str, story_content_text: str,
+                   enriched_assets: list, check_sots: bool) -> list:
+    """Stage 1 source checks. Drops ungrounded SOT quotes (when *check_sots*)
+    and returns the warning codes for the run summary."""
+    transcripts = _story_transcripts(enriched_assets)
+    warnings = []
+    if check_sots:
+        dropped = _drop_ungrounded_sots(script_analysis, script_text, transcripts)
+        if dropped:
+            logger.warning(f"Stage 1: dropped {dropped} SOT section(s) whose quote is in no "
+                           f"story transcript and not in the script")
+            warnings.append("sot-not-in-media")
+    if _sources_disagree(f"{script_text}\n{story_content_text}", transcripts):
+        logger.warning("Stage 1: the story text and the story's transcripts name different "
+                       "people; the producer should check they are the same story")
+        warnings.append("sources-disagree")
+    return warnings
 
 
 @app.entrypoint
@@ -4110,6 +4297,16 @@ def invoke(payload):
                 script_analysis["parsedSections"] = _kept
                 script_analysis["soundbites"] = []
                 script_analysis["interviewSegments"] = []
+
+            # SOT quotes must be in the story's transcripts or script, and a
+            # story whose text and media name different people is flagged.
+            try:
+                source_warnings = _check_sources(
+                    script_analysis, script_text, story_content_text, assets,
+                    check_sots=bool(profile.get("include_sot", True)))
+            except Exception as check_exc:
+                logger.warning(f"Stage 1 source checks skipped: {check_exc}")
+                source_warnings = []
         except Exception as e:
             logger.error(f"Stage 1 (Script Analysis) failed: {e}")
             if task_token:
@@ -4211,6 +4408,7 @@ def invoke(payload):
             # VOSOT only: Package also includes SOT but keeps model placement.
             require_soundbite=bool(profile.get("include_sot") and profile.get("split_vo_sot")),
             include_sot=bool(profile.get("include_sot")),
+            source_warnings=tuple(source_warnings),
         )
 
         # --- Stage 4: Write script to a new unassigned Saga linear instance ---
@@ -4236,13 +4434,22 @@ def invoke(payload):
             # media deliverable is the Cutter sequence (timeline), not rendered
             # assets.
             if profile.get("split_vo_sot"):
+                sot_sections = _build_script_sections_from_analysis(
+                    _sections_subset(script_analysis, _SOT_SECTION_TYPES))
+                if not any(s["label"].startswith("SOT") for s in sot_sections):
+                    # No pkg_sot section parsed: script the soundbite(s) the
+                    # timeline actually plays, so the SOT instance is written.
+                    derived = _sot_sections_from_timeline(result.get("sequenceDetails"))
+                    if derived:
+                        logger.warning(
+                            f"Stage 4: Script Analysis wrote no pkg_sot section; "
+                            f"scripted {len(derived)} SOT section(s) from the timeline's soundbite(s)")
+                    sot_sections = derived + sot_sections
                 plan = [
                     (f"{story_title} - {suffix} VO",
                      _build_script_sections_from_analysis(
                          _sections_subset(script_analysis, _VO_SECTION_TYPES))),
-                    (f"{story_title} - {suffix} SOT",
-                     _build_script_sections_from_analysis(
-                         _sections_subset(script_analysis, _SOT_SECTION_TYPES))),
+                    (f"{story_title} - {suffix} SOT", sot_sections),
                 ]
             else:
                 plan = [(f"{story_title} - {suffix}",

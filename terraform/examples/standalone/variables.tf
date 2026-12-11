@@ -110,6 +110,30 @@ variable "mimir_allowed_tenant" {
   default     = ""
 }
 
+variable "mimir_content_type_field_id" {
+  description = "ID of your tenant's Mimir content type metadata field (field IDs are unique per tenant; see GET /api/v1/mdfs/default). Empty turns off clip classification and the social-post tag on Reframe outputs."
+  type        = string
+  default     = ""
+}
+
+variable "mimir_clip_type_field_id" {
+  description = "ID of your tenant's Mimir clip type metadata field that clip classification writes to. Empty turns off clip classification."
+  type        = string
+  default     = ""
+}
+
+variable "mimir_raw_content_type_value" {
+  description = "Content type value of the items clip classification classifies, compared case-insensitively (default raw)."
+  type        = string
+  default     = "raw"
+}
+
+variable "mimir_social_post_content_type_value" {
+  description = "Content type value Reframe writes on its outputs (default 02_social_post); must be an allowed value of the content type field."
+  type        = string
+  default     = "02_social_post"
+}
+
 variable "mimir_allowed_issuer" {
   description = "Expected issuer of Mimir custom-action JWTs. Empty reads it from https://<mimir_instance>.mjoll.no/api/v1 (clientConfig.cognitoEndpoint), as deploy.sh does."
   type        = string
@@ -194,14 +218,26 @@ variable "rough_cut_embed_concurrency" {
   default     = 10
 }
 
+variable "staged_media_retention_days" {
+  description = "Days staged media copies (reframe outputs, staged video copies) are kept, 1 or more (default 3). Transcripts and embeddings keep 7 days."
+  type        = number
+  default     = 3
+}
+
 variable "video_model_id" {
   description = "Bedrock model for Summarize, Chapterize and the Reframe Custom scene analysis: us.amazon.nova-pro-v1:0 (default) or us.amazon.nova-2-lite-v1:0."
   type        = string
   default     = "us.amazon.nova-pro-v1:0"
 }
 
+variable "agent_model_id" {
+  description = "Bedrock model the Rough Cut agent plans with: us.anthropic.claude-sonnet-4-6 (default), us.anthropic.claude-sonnet-5-5, us.anthropic.claude-haiku-5-5 or us.amazon.ergo-1.0 (needs Bedrock access to Ergo)."
+  type        = string
+  default     = "us.anthropic.claude-sonnet-4-6"
+}
+
 variable "source_media_bucket_arns" {
-  description = "Customer media bucket ARNs (IAM wildcards allowed, e.g. arn:aws:s3:::mimir-upload-*) that Summarize, Chapterize, Embed and Rough Cut read the Mimir proxy, else the original, from in place (s3:GetObject only). Empty = no grant; they stage the Mimir proxy."
+  description = "Customer media bucket ARNs (IAM wildcards allowed, e.g. arn:aws:s3:::example-upload-*) that Summarize, Chapterize, Embed and Rough Cut read the Mimir proxy, else the original, from in place (s3:GetObject only). Empty = no grant; they stage the Mimir proxy."
   type        = list(string)
   default     = []
 }

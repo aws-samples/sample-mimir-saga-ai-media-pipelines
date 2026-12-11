@@ -84,7 +84,7 @@ _SCRIPT = {"parsedSections": [
 ]}
 
 
-def _run(transcripts, monkeypatch, a2=()):
+def _run(transcripts, monkeypatch, a2=(), **extra):
     monkeypatch.setenv("TRANSCRIPT_STAGING_BUCKET", "staging")
     _FakeAgent.payload = json.dumps(_assembly(a2))
     queries = []
@@ -102,7 +102,7 @@ def _run(transcripts, monkeypatch, a2=()):
             script_analysis=_SCRIPT, source_material={"candidateSegments": []},
             enriched_assets=enriched, story_id="STR-TEST", story_title="Test",
             task_token="tok-22", shot_config=AI_VO, synthesize_voiceover=True,
-            timeline_label="AI VO")
+            timeline_label="AI VO", **extra)
     failure.assert_not_called()
     return result, queries
 

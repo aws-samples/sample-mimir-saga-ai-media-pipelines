@@ -22,7 +22,7 @@ import tools  # noqa: E402
 
 QUERY = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2Fx&X-Amz-Signature=abc"
 TRANSCRIPT_URL = f"https://mimir-transcripts.s3.us-east-1.amazonaws.com/item-1/timed.json?{QUERY}"
-UPLOAD_URL = f"https://mimir-upload.s3.amazonaws.com/item-2/vo_0.mp3?{QUERY}"
+UPLOAD_URL = f"https://example-upload.s3.amazonaws.com/item-2/vo_0.mp3?{QUERY}"
 
 
 class _Resp:
@@ -43,7 +43,7 @@ def test_strip_url_queries():
     assert line == ("from: https://mimir-transcripts.s3.us-east-1.amazonaws.com/item-1/timed.json?<query omitted>"
                     " and http://h/p?<query omitted>#f, s3://b/k")
     assert tools.strip_url_queries(ValueError(f"for url: {UPLOAD_URL}")) == (
-        "for url: https://mimir-upload.s3.amazonaws.com/item-2/vo_0.mp3?<query omitted>")
+        "for url: https://example-upload.s3.amazonaws.com/item-2/vo_0.mp3?<query omitted>")
 
 
 def test_get_transcript_logs_no_signed_query(monkeypatch, caplog):

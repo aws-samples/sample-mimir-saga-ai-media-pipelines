@@ -21,8 +21,8 @@ Module._load = function (request, ...rest) {
 };
 
 const signed = (u) => `${u}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2Fx&X-Amz-Signature=abc`;
-const HIGH_RES = signed('https://mimir-upload-x.s3.amazonaws.com/src/high.mov');
-const PROXY = signed('https://mimir-kelda-x.s3.us-east-1.amazonaws.com/src/proxy.mp4');
+const HIGH_RES = signed('https://example-upload-x.s3.amazonaws.com/src/high.mov');
+const PROXY = signed('https://example-proxy-x.s3.us-east-1.amazonaws.com/src/proxy.mp4');
 
 const logs = [];
 const levels = ['log', 'info', 'warn', 'error'];
@@ -60,7 +60,7 @@ it('logs the event, search results and copy result without pre-signed query stri
   assert.deepEqual(JSON.parse(merge.body), { sourceItemId: 'src', targetItemId: 'placeholder', mediaToCopy: 'highRes' });
   const text = logs.join('\n');
   assert.ok(text.includes('Search results:'), text);
-  assert.ok(text.includes('https://mimir-upload-x.s3.amazonaws.com/src/high.mov?<query omitted>'), text);
+  assert.ok(text.includes('https://example-upload-x.s3.amazonaws.com/src/high.mov?<query omitted>'), text);
   assert.ok(!text.includes('X-Amz-'), text);
 });
 

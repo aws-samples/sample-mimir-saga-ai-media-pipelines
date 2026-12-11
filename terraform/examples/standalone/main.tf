@@ -49,8 +49,17 @@ module "pipeline" {
   enable_embeddings_webhook   = var.enable_embeddings_webhook
   enable_saga_feeds           = var.enable_saga_feeds
   rough_cut_embed_concurrency = var.rough_cut_embed_concurrency
+  staged_media_retention_days = var.staged_media_retention_days
   source_media_bucket_arns    = var.source_media_bucket_arns
   video_model_id              = var.video_model_id
+  agent_model_id              = var.agent_model_id
+
+  # Mimir metadata field IDs are unique per tenant; empty field IDs turn off
+  # clip classification and the Reframe social-post tag.
+  mimir_content_type_field_id          = var.mimir_content_type_field_id
+  mimir_clip_type_field_id             = var.mimir_clip_type_field_id
+  mimir_raw_content_type_value         = var.mimir_raw_content_type_value
+  mimir_social_post_content_type_value = var.mimir_social_post_content_type_value
 
   # Cost allocation (README "Cost allocation"): var.tags reach every resource
   # and the MediaConvert/Transcribe jobs; the workflow tag and Bedrock

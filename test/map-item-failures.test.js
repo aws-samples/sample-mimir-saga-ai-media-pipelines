@@ -38,6 +38,8 @@ const MACHINES = [
       RefreshMimirDetails: { ResultPath: '$.mimirTranscriptionRefreshError', Next: 'MimirTranscriptionStatus' },
       RefreshMimirProxyForTranscript: { ResultPath: '$.mimirProxyRefreshError', Next: 'MimirProxyStatusForTranscript' },
       PublishTranscript: { ResultPath: '$.transcriptPublishError', Next: 'TranscriptPublishFailed' },
+      // A failed live flatten plan: the model step uses the transcript (test/live-flatten.test.js).
+      PlanLiveWindowsSummarizer: { ResultPath: '$.livePlanError', Next: 'SummarizeContent' },
     } },
   { files: ['chapterize-content', 'chapterize-content.no-transcribe-fallback'], map: 'ProcessItemsChapterize',
     check: 'CheckChapterizeItemsResults', fail: 'ChapterizeItemsFailed', error: 'Chapterize.ItemsFailed',
@@ -46,6 +48,7 @@ const MACHINES = [
       RefreshMimirDetailsChapters: { ResultPath: '$.mimirTranscriptionRefreshError', Next: 'MimirTranscriptionStatusChapters' },
       RefreshMimirProxyForChapters: { ResultPath: '$.mimirProxyRefreshError', Next: 'MimirProxyStatusForChapters' },
       PublishTranscriptChapters: { ResultPath: '$.transcriptPublishError', Next: 'TranscriptPublishFailedChapters' },
+      PlanLiveWindowsChapterize: { ResultPath: '$.livePlanError', Next: 'ChapterizeContent' },
     } },
   { files: ['vertical-reframe'], map: 'ProcessItemsReframe',
     check: 'CheckReframeItemsResults', fail: 'ReframeItemsFailed', error: 'VerticalReframe.ItemsFailed',

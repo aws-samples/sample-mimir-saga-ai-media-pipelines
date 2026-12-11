@@ -7,6 +7,7 @@ import { MultiAgentCore } from './constructs/multi-agent-core';
 import { createInferenceProfiles } from './cost-allocation';
 import { anyExistingSecret, existingSecretKmsStatement } from './constructs/api-secrets';
 import { agentCoreNamePrefix, ssmRoot } from './naming';
+import { resolveAgentModelId } from './agent-model';
 
 export interface AgentCoreStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -59,7 +60,8 @@ export class AgentCoreStack extends cdk.Stack {
     // Tagged Bedrock application inference profiles for the agents' models
     // (cost-allocation/workflows.json); passed in BEDROCK_INFERENCE_PROFILES.
     // None with enableBedrockInferenceProfiles=false.
-    const agentModelId = 'us.anthropic.claude-sonnet-4-6';
+    // Rough Cut agent model (parameters.json AgentModelId; lib/agent-model.ts).
+    const agentModelId = resolveAgentModelId(this.node.tryGetContext('agentModelId'));
     const inferenceProfiles = createInferenceProfiles(this, resourcePrefix, 'agentcore', agentModelId,
       (consumer) => enableSagaFeeds || consumer !== 'agentcore:xml-processor-agent');
 

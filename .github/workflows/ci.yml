@@ -63,6 +63,7 @@ jobs:
         dir:
           - lambda/chapterize-handler
           - lambda/classify-category-handler
+          - lambda/classify-clip-handler
           - lambda/embedding-trigger-handler
           - lambda/invoke-rough-cut-agent
           - lambda/item-change-webhook
@@ -71,6 +72,8 @@ jobs:
           - lambda/mimir-handler
           - lambda/mimir-logging-handler
           - lambda/mimir-update-handler
+          - lambda/reframe-custom-cmaf-handler
+          - lambda/reframe-custom-mediaconvert-handler
           - lambda/saga-action-handler
           - lambda/saga-feed-handler
           - lambda/story-context-handler
@@ -141,13 +144,13 @@ jobs:
       # ProductName, so every SSM parameter must move to its own root.
       - run: npx cdk synth --quiet -o cdk.out.reframer -c "productName=Mimir Saga Reframer"
       # A fifth synth with SourceMediaBucketArns set, read by
-      # test/source-media-buckets.test.js: the GetObject grant on the five
+      # test/source-media-buckets.test.js: the GetObject grant on the nine
       # media-reading roles (the main run below checks no grant).
-      - run: npx cdk synth --quiet -o cdk.out.source-media -c "sourceMediaBucketArns=arn:aws:s3:::mimir-upload-*,arn:aws:s3:::media-archive"
+      - run: npx cdk synth --quiet -o cdk.out.source-media -c "sourceMediaBucketArns=arn:aws:s3:::example-upload-*,arn:aws:s3:::media-archive"
       - run: node --test test/source-media-buckets.test.js
         env:
           CDK_OUT: cdk.out.source-media
-          EXPECT_SOURCE_MEDIA_BUCKET_ARNS: 'arn:aws:s3:::mimir-upload-*,arn:aws:s3:::media-archive'
+          EXPECT_SOURCE_MEDIA_BUCKET_ARNS: 'arn:aws:s3:::example-upload-*,arn:aws:s3:::media-archive'
       # A sixth synth with VideoModelId Nova 2 Lite, read by
       # test/video-model.test.js: the video calls and their inference
       # profiles move to Nova 2 Lite, the text calls stay on Nova Pro.
@@ -156,6 +159,33 @@ jobs:
         env:
           CDK_OUT: cdk.out.video-model
           EXPECT_VIDEO_MODEL_ID: 'us.amazon.nova-2-lite-v1:0'
+      # A seventh synth with AgentModelId Amazon Ergo, read by
+      # test/agent-model.test.js: the rough-cut agent and its agent-model
+      # profile (named after the model) move to Ergo.
+      - run: npx cdk synth --quiet -o cdk.out.agent-model -c agentModelId=us.amazon.ergo-1.0
+      - run: node --test test/agent-model.test.js
+        env:
+          CDK_OUT: cdk.out.agent-model
+          EXPECT_AGENT_MODEL_ID: 'us.amazon.ergo-1.0'
+      # An eighth synth with StagedMediaRetentionDays 1, read by
+      # test/staged-media-retention.test.js: the lifecycle rules follow it.
+      - run: npx cdk synth --quiet -o cdk.out.retention -c stagedMediaRetentionDays=1
+      - run: node --test test/staged-media-retention.test.js
+        env:
+          CDK_OUT: cdk.out.retention
+          EXPECT_STAGED_MEDIA_RETENTION_DAYS: '1'
+      # A ninth synth with the Mimir field settings set (made-up IDs), read by
+      # test/mimir-field-ids.test.js: classify-clip and Reframe get them.
+      - run: >-
+          npx cdk synth --quiet -o cdk.out.mimir-fields
+          -c mimirContentTypeFieldId=11111111-aaaa-4bbb-8ccc-000000000001
+          -c mimirClipTypeFieldId=22222222-aaaa-4bbb-8ccc-000000000002
+          -c mimirRawContentTypeValue=Camera_Original
+          -c mimirSocialPostContentTypeValue=social
+      - run: node --test test/mimir-field-ids.test.js
+        env:
+          CDK_OUT: cdk.out.mimir-fields
+          EXPECT_MIMIR_FIELDS: '{"MIMIR_CONTENT_TYPE_FIELD_ID":"11111111-aaaa-4bbb-8ccc-000000000001","MIMIR_CLIP_TYPE_FIELD_ID":"22222222-aaaa-4bbb-8ccc-000000000002","MIMIR_RAW_CONTENT_TYPE_VALUE":"Camera_Original","MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE":"social"}'
       # test/*.test.js read the templates synth just wrote to cdk.out. The two
       # lambda directories have no package.json and use the root node_modules.
       # scripts/ is listed by glob because a bare `node --test` there would also

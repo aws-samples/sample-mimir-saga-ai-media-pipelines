@@ -98,6 +98,34 @@ variable "summary_field_name" {
   default     = "description"
 }
 
+variable "mimir_content_type_field_id" {
+  description = "ID of your tenant's Mimir content type metadata field (CDK mimirContentTypeFieldId; IDs are unique per tenant). Empty turns off clip classification and the social-post tag on Reframe outputs."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "mimir_clip_type_field_id" {
+  description = "ID of your tenant's Mimir clip type metadata field that clip classification writes to (CDK mimirClipTypeFieldId). Empty turns off clip classification."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "mimir_raw_content_type_value" {
+  description = "Content type value of the items clip classification classifies, compared case-insensitively (CDK mimirRawContentTypeValue). Empty means raw."
+  type        = string
+  default     = "raw"
+  nullable    = false
+}
+
+variable "mimir_social_post_content_type_value" {
+  description = "Content type value Reframe writes on its outputs (CDK mimirSocialPostContentTypeValue). Must be an allowed value of the content type field. Empty means 02_social_post."
+  type        = string
+  default     = "02_social_post"
+  nullable    = false
+}
+
 variable "mimir_allowed_issuer" {
   description = "Expected iss claim of Mimir custom-action JWTs (CDK mimirAllowedIssuer). Empty reads it from https://<mimir_instance>.mjoll.no/api/v1; the plan fails if no issuer results."
   type        = string
@@ -138,14 +166,25 @@ variable "rough_cut_embed_concurrency" {
   }
 }
 
+variable "staged_media_retention_days" {
+  description = "Days a staged media copy is kept (CDK stagedMediaRetentionDays): reframe outputs in the reframed-videos bucket (current and noncurrent versions; Mimir holds its own copy after the upload) and the staged video copies under videos/, summarizer/, chapterize/, vertical-reframe/, reframe-custom/ and live-flat/ in the staging bucket. Transcripts, embeddings and other derived data keep 7 days. A run after expiry downloads or renders the video again."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.staged_media_retention_days == floor(var.staged_media_retention_days) && var.staged_media_retention_days >= 1
+    error_message = "staged_media_retention_days must be a whole number of days, 1 or more."
+  }
+}
+
 variable "source_media_bucket_arns" {
-  description = "Customer media bucket ARNs (IAM wildcards allowed in the name, e.g. arn:aws:s3:::mimir-upload-*) Summarize, Chapterize, Embed and Rough Cut may read the Mimir proxy, else the original, from in place: s3:GetObject on <arn>/* for five Lambda roles (CDK sourceMediaBucketArns, comma-separated there). Empty = no grant; they stage the Mimir proxy."
+  description = "Customer media bucket ARNs (IAM wildcards allowed in the name, e.g. arn:aws:s3:::example-upload-*) Summarize, Chapterize, Embed and Rough Cut may read the Mimir proxy, else the original, from in place: s3:GetObject on <arn>/* for five Lambda roles (CDK sourceMediaBucketArns, comma-separated there). Empty = no grant; they stage the Mimir proxy."
   type        = list(string)
   default     = []
 
   validation {
     condition     = alltrue([for a in var.source_media_bucket_arns : can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9.*?-]{1,63}$", a))])
-    error_message = "Each entry must be an S3 bucket ARN with no key part, e.g. arn:aws:s3:::mimir-upload-*; \"*\" and \"?\" are allowed in the bucket name."
+    error_message = "Each entry must be an S3 bucket ARN with no key part, e.g. arn:aws:s3:::example-upload-*; \"*\" and \"?\" are allowed in the bucket name."
   }
 }
 

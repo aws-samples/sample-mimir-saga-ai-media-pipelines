@@ -45,6 +45,26 @@
     "Description": "Mimir metadata field name where the AI-generated summary is written. Must be a valid field in the tenant's MDF. Common values: 'description', 'summary', 'ai_summary'."
   },
   {
+    "ParameterKey": "MimirContentTypeFieldId",
+    "ParameterValue": "",
+    "Description": "ID of your tenant's Mimir content type metadata field (field IDs are unique per Mimir tenant; see README 'Mimir metadata field IDs'). Clip classification reads it and Reframe tags its outputs with MimirSocialPostContentTypeValue in it. Blank turns off both."
+  },
+  {
+    "ParameterKey": "MimirClipTypeFieldId",
+    "ParameterValue": "",
+    "Description": "ID of your tenant's Mimir clip type metadata field (a multi-value field) that clip classification adds interview, b_roll or camera to. Blank turns off clip classification."
+  },
+  {
+    "ParameterKey": "MimirRawContentTypeValue",
+    "ParameterValue": "raw",
+    "Description": "Value of the content type field on the items clip classification classifies, compared case-insensitively. Items with any other content type are skipped."
+  },
+  {
+    "ParameterKey": "MimirSocialPostContentTypeValue",
+    "ParameterValue": "02_social_post",
+    "Description": "Value Reframe writes in the content type field of its outputs. Must be an allowed value (not the display label) of that field, or the Mimir dropdown shows blank."
+  },
+  {
     "ParameterKey": "MimirAllowedIssuer",
     "ParameterValue": "",
     "Description": "Usually leave blank: ./deploy.sh derives it from Mimir's public config at https://<MimirInstance>.mjoll.no/api/v1 (clientConfig.cognitoEndpoint). Set it only to override, e.g. https://cognito-idp.us-east-1.amazonaws.com/us-east-1_XXXXXXXXX. If it is blank at deploy time (derivation failed, or you deploy without deploy.sh), every Mimir custom action is rejected with 401."
@@ -72,7 +92,7 @@
   {
     "ParameterKey": "SourceMediaBucketArns",
     "ParameterValue": "",
-    "Description": "Optional. Comma-separated S3 bucket ARNs of customer media buckets that Summarize, Chapterize, Embed Video Content and the Rough Cut actions read the Mimir proxy, else the original, from in place; list the proxy and the original buckets, e.g. 'arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*' (IAM wildcards '*' and '?' allowed in the bucket name; no key part). Five roles get s3:GetObject on <arn>/* only. Blank = no grant: they stage the Mimir proxy. Buckets in other accounts must also allow this account (or the five *RoleArn outputs) in their bucket policy; see README 'Customer-owned S3 media'."
+    "Description": "Optional. Comma-separated S3 bucket ARNs of customer media buckets that Summarize, Chapterize, Embed Video Content and the Rough Cut actions read the Mimir proxy, else the original, from in place; list the proxy and the original buckets, e.g. 'arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*' (IAM wildcards '*' and '?' allowed in the bucket name; no key part). Five roles get s3:GetObject on <arn>/* only. Blank = no grant: they stage the Mimir proxy. Buckets in other accounts must also allow this account (or the five *RoleArn outputs) in their bucket policy; see README 'Customer-owned S3 media'."
   },
   {
     "ParameterKey": "VideoModelId",
@@ -80,9 +100,19 @@
     "Description": "Bedrock model for the calls that send video or images: Summarize, Chapterize and the Reframe Custom scene analysis. 'us.amazon.nova-pro-v1:0' (Amazon Nova Pro, default) or 'us.amazon.nova-2-lite-v1:0' (Amazon Nova 2 Lite, lower cost). Both are US cross-Region inference profiles (us-east-1, us-east-2, us-west-2). Story research, graphics classification and the agents keep their own models."
   },
   {
+    "ParameterKey": "AgentModelId",
+    "ParameterValue": "us.anthropic.claude-sonnet-4-6",
+    "Description": "Bedrock model the Rough Cut agent plans the cut with: 'us.anthropic.claude-sonnet-4-6' (Claude Sonnet 4.6, default), 'us.anthropic.claude-sonnet-5-5' (Claude Sonnet 5.5), 'us.anthropic.claude-haiku-5-5' (Claude Haiku 5.5, lowest cost) or 'us.amazon.ergo-1.0' (Amazon Ergo 1.0; the account must have Bedrock access to Ergo). All are US cross-Region inference profiles. Any other value fails the synth."
+  },
+  {
     "ParameterKey": "RoughCutEmbedConcurrency",
     "ParameterValue": "10",
     "Description": "How many clips the rough cut (Generate VO / VOSOT / AI VO / Package) embeds at once when a story has clips with no embeddings yet. Integer 1-30. Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region (quota L-44704E61, not adjustable), shared with the Embed Video Content pipeline and any other rough cut running at the same time; the default 10 leaves 20 for those. Throttled jobs are retried with backoff."
+  },
+  {
+    "ParameterKey": "StagedMediaRetentionDays",
+    "ParameterValue": "3",
+    "Description": "Days staged media copies are kept, a whole number, 1 or more (default 3): reframe outputs in the reframed-videos bucket, current and noncurrent versions (Mimir keeps its own copy after the upload), and the staged video copies in the staging bucket (videos/, summarizer/, chapterize/, vertical-reframe/, reframe-custom/). Transcripts, embeddings and other derived data keep 7 days. A run after expiry downloads the video again."
   },
   {
     "ParameterKey": "EnableEmbeddingsWebhook",

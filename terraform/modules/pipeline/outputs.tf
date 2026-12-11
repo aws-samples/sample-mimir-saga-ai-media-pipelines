@@ -38,6 +38,26 @@ output "embedding_trigger_handler_role_arn" {
   value       = aws_iam_role.lambda["embedding-trigger-handler"].arn
 }
 
+output "live_flatten_handler_role_arn" {
+  description = "Role of the live-flatten Lambda (<name_prefix>-live-flatten-handler; reads the MPEG-TS segments of a segmented live recording); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["live-flatten-handler"].arn
+}
+
+output "vertical_reframe_handler_role_arn" {
+  description = "Role of the Reframe Lambda (<name_prefix>-vertical-reframe-handler; HeadObject on the original for Reframe and Reframe + Graphics); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["vertical-reframe-handler"].arn
+}
+
+output "reframe_custom_cmaf_handler_role_arn" {
+  description = "Role of the Reframe Custom CMAF Lambda (<name_prefix>-reframe-custom-cmaf-handler; HeadObject on the original for the scene encodes); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["reframe-custom-cmaf-handler"].arn
+}
+
+output "media_convert_role_arn" {
+  description = "MediaConvert service role (<name_prefix>-media-convert-role; MediaConvert reads the original in place as this role for Reframe, Reframe + Graphics and Reframe Custom); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.service["media-convert-role"].arn
+}
+
 output "bucket_names" {
   description = "S3 bucket names keyed by bucket key."
   value       = local.bucket_names

@@ -21,8 +21,8 @@ Module._load = function (request, ...rest) {
 };
 
 const signed = (u) => `${u}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2Fx&X-Amz-Signature=abc`;
-const HIGH_RES = signed('https://mimir-upload-x.s3.amazonaws.com/m1/high.mov');
-const PROXY = signed('https://mimir-kelda-x.s3.us-east-1.amazonaws.com/new/proxy.mp4');
+const HIGH_RES = signed('https://example-upload-x.s3.amazonaws.com/m1/high.mov');
+const PROXY = signed('https://example-proxy-x.s3.us-east-1.amazonaws.com/new/proxy.mp4');
 
 const logs = [];
 const levels = ['log', 'info', 'warn', 'error'];
@@ -57,7 +57,7 @@ it('logs the payload and Mimir results without pre-signed query strings', async 
   assert.equal(out.statusCode, 200, logs.join('\n'));
   assert.ok(requests.some((r) => r.url.endsWith('/items/merge')));
   const text = logs.join('\n');
-  assert.ok(text.includes('https://mimir-kelda-x.s3.us-east-1.amazonaws.com/new/proxy.mp4?<query omitted>'), text);
+  assert.ok(text.includes('https://example-proxy-x.s3.us-east-1.amazonaws.com/new/proxy.mp4?<query omitted>'), text);
   assert.ok(text.includes('Title update result:'), text);
   assert.ok(!text.includes('X-Amz-'), text);
 });

@@ -20,5 +20,9 @@ locals {
 
   embeddings_filter_enabled = var.embeddings_filter_field != ""
 
+  # Same rule as lib/infrastructure-stack.ts: trimmed, blank means the default.
+  mimir_raw_content_type_value         = trimspace(var.mimir_raw_content_type_value) == "" ? "raw" : trimspace(var.mimir_raw_content_type_value)
+  mimir_social_post_content_type_value = trimspace(var.mimir_social_post_content_type_value) == "" ? "02_social_post" : trimspace(var.mimir_social_post_content_type_value)
+
   lottie_templates_dir = coalesce(var.lottie_templates_dir, "${path.module}/../../../graphics/templates")
 }

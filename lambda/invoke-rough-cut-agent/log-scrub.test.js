@@ -29,7 +29,7 @@ Module._load = function (request, ...rest) {
 };
 
 const signed = (u) => `${u}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2Fx&X-Amz-Signature=abc`;
-const PROXY = signed('https://mimir-kelda-x.s3.us-east-1.amazonaws.com/item-1/proxy.mp4');
+const PROXY = signed('https://example-proxy-x.s3.us-east-1.amazonaws.com/item-1/proxy.mp4');
 const TRANSCRIPT = signed('https://mimir-transcripts-x.s3.amazonaws.com/item-1/timed.json');
 
 const logs = [];

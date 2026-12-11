@@ -58,6 +58,31 @@ This means the pipeline works out-of-the-box with Mimir's hosted storage, but al
 
 The chapterizer uses Amazon Nova Pro to analyze video content and generate chapter markers at logical scene transitions. Chapters are written as timed metadata in Mimir. The number of chapters scales with video duration (~1 per 20 seconds). Consecutive chapters with identical titles are automatically merged.
 
+### Live recordings: Summarize and Chapterize from MP4 windows
+
+A Mimir **live recording without a flat file** is a finished live recording (NDI, SRT...) that Mimir keeps only as MPEG-TS segments: `liveRecording` set, no `proxy`, no `highRes`, `media.segmentCount` above 0. The segments are `webproxy.NNNNNN.ts` and `highres.NNNNNN.ts` (six digits, about 2 s each) in `s3://<generatedContentLocation.generatedMediaLocationId><itemId>/`, with no playlist. Nova does not read joined MPEG-TS, so Summarize and Chapterize first turn the recording into MP4 windows:
+
+- The `<prefix>-live-flatten-handler` Lambda (FFmpeg layer) cuts the recording into **15-minute windows** from `media.segmentCount` and `media.segmentDuration`. It reads each window's `webproxy` segments with GetObject (the names come from the count, so no ListBucket), joins them, and remuxes them to MP4 with `ffmpeg -c copy -bsf:a aac_adtstoasc -movflags +faststart`. Nothing is re-encoded. If a `webproxy` segment is missing, the window uses the `highres` segments. A 15-minute `webproxy` window is about 160 MB, well under Nova's 1 GB limit, and at 15 minutes Nova still samples one frame per second.
+- Windows go to the staging bucket under `live-flat/<itemId>/<startSeg>-<endSeg>.mp4`. A later run of either action reuses an existing window file. The window files expire after `StagedMediaRetentionDays` (default 3).
+- **Up to one window** (15 minutes): the MP4 goes to the normal video path, with the transcript excerpt, as for any item.
+- **Longer**: the state machine runs one model call per window, 4 at a time, with the window's MP4 and that window's slice of the transcript. Chapterize offsets each window's chapters by the window start and merges them into one ordered, gapless list from 0 to the duration; a chapter that runs over a window boundary under the same title stays one chapter. Summarize writes notes per window and then one summary from the notes. Results record `mode: 'video-windows'`, `videoSource: 'live-flat'` and `liveWindows`.
+- **Cap**: 24 windows (6 hours). A longer recording uses the transcript alone (`LiveTooLong`).
+- **Access**: the segment bucket must be listed in `SourceMediaBucketArns` (for example `arn:aws:s3:::example-proxy-*`), which grants the live-flatten role `s3:GetObject` on `<arn>/*`. Its other S3 permission is GetObject and PutObject on `live-flat/*` in staging. A media bucket policy that names roles must name `<prefix>-live-flatten-handler` (CDK output `LiveFlattenHandlerRoleArn`, Terraform `live_flatten_handler_role_arn`).
+- **Cost**: at the Nova Pro video rate measured earlier (about $0.014 per minute of video), about $0.84 per recorded hour for each action, so a 4 h 17 min meeting costs about $3.60 to summarize and the same to chapterize. Lambda and S3 requests add a few cents.
+
+When the window step cannot give a video, the action uses the transcript alone and records why in `modeReason`: `LiveTooLong`, `LiveBucketNotListed`, `LiveSegmentsMissing`, `LiveNoSegmentInfo`, `LiveNoSegmentLocation`, `LiveFlattenFailed` (an FFmpeg or S3 error, with `modeDetail`) or `LiveVideoRejected` (Nova refused a one-window MP4).
+
+### Transcript-only Summarize and Chapterize
+
+Some items have no video file Nova can read. One case is a live recording without a flat file whose windows could not be made (see above). Another is a Mimir proxy larger than Nova's 1 GB S3 video limit, which is not downloaded. For these items Summarize and Chapterize work from the transcript alone, either Mimir's transcript (`timedTranscriptUrl`) or the Amazon Transcribe output of the same run:
+
+- **Summarize** writes the summary from the transcript. A transcript up to 400,000 characters goes in one model call; a 4-hour meeting is about 200,000. A longer transcript is summarized part by part, and those notes are then summarized into one text.
+- **Chapterize** sends the timed transcript as numbered segments (one sentence, or at most 60 words, each with its start time) and asks the model where each chapter starts. Each chapter starts at the start time of its segment, so the chapters are ordered and gapless. The first starts at 0 and the last ends at the item's duration (Mimir's `technical_media_duration`, else `mediaDuration`, else the end of the transcript). The target is about one chapter per 6 minutes, from 3 to 40 chapters. A transcript with no timestamps cannot be chaptered.
+
+The result and the log record `mode: 'transcript-only'` and the reason (`NoVideoFile`, `VideoTooLarge`, or one of the live reasons above). Results from items read with their video record `mode: 'video'`. When the item has no transcript either, the item fails with an error that names the case, the same text from both actions, for example `Mimir item <id> is a segmented live recording, no flat file (7703 segments, no proxy or highRes) and has no transcript; generate a proxy or transcript in Mimir and retry`.
+
+When there is no `timedTranscriptUrl`, the [wait for Mimir's own transcription](#mimir-integrations-auto-registered) runs first, as for any item. After that wait, a live recording without a flat file goes straight to the window step and then the Summarize or Chapterize step: it does not wait 20 minutes for a proxy that never comes, and Amazon Transcribe is not run on video it cannot read. With a `timedTranscriptUrl` it goes to the window step too. Every other item is handled as before.
+
 ### Smart Reframe Pipeline
 
 The reframe pipeline uses AWS Elemental MediaConvert with Smart Cropping (powered by Elemental Inference) to intelligently crop landscape video to portrait/square formats while keeping the region of interest centered.
@@ -188,7 +213,7 @@ Deploy without a local development environment. A small CloudFormation stack cre
 
    Each build pulls the latest code from the configured branch and redeploys.
 
-To change configuration later, either update the pipeline stack parameters in the CloudFormation console and start a new build, or pass one-off overrides:
+To change configuration later, pass the new values once as overrides; the build saves them to SSM. Stack parameters reach a later build only for keys the saved config lacks (see [Pipeline stack parameters](#pipeline-stack-parameters)).
 
 ```bash
 aws codebuild start-build --project-name MSAI-DeployPipeline-build \
@@ -196,11 +221,13 @@ aws codebuild start-build --project-name MSAI-DeployPipeline-build \
     name=MSAI_PARAM_OVERRIDES,value='{"SummaryFieldName":"ai_summary"}',type=PLAINTEXT
 ```
 
+For a value with a comma, such as a list of bucket ARNs, pass the override as a JSON file instead (see [Set new parameters](docs/UPGRADING.md#set-new-parameters)).
+
 Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: override values are stored on the build record. To change a key, update the `MimirApiKey`/`SagaApiKey` stack parameters (which updates the pipeline secrets) and update the same values in the SSM config parameter, which is authoritative after the first build. Then start a new build.
 
 ### Pipeline stack parameters
 
-Every deploy setting of `parameters.json` is a parameter of the pipeline stack, with the same default. Parameters seed `parameters.json` (stored in SSM) on the first build only; after that, change a value with `MSAI_PARAM_OVERRIDES` or in the SSM parameter, as above. The existing-secret ARNs are the exception: they apply on every build (see [Using existing secrets](#using-existing-secrets)).
+Every deploy setting of `parameters.json` is a parameter of the pipeline stack, with the same default. Parameters seed `parameters.json` (stored in SSM) on the first build; after that, change a value with `MSAI_PARAM_OVERRIDES` or in the SSM parameter, as above. A later build takes a parameter from the stack only when the saved config has no such key, which is the case for a parameter new in the release you upgrade to: set it on the stack when you update the stack, and the next build adds it to SSM (log line `Adding parameter (stack, new key): <key>`). A key the saved config already has is never changed from the stack. The existing-secret ARNs are the other exception: they apply on every build (see [Using existing secrets](#using-existing-secrets)).
 
 | Parameter | Default | What it sets |
 |---|---|---|
@@ -210,13 +237,16 @@ Every deploy setting of `parameters.json` is a parameter of the pipeline stack, 
 | `MimirInstance` | `us` | Mimir API host, `https://<MimirInstance>.mjoll.no` |
 | `SagaApiUrl` | blank | Saga REST API base URL. Required unless `SagaApiUrlSecretArn` is set |
 | `SummaryFieldName` | `description` | Mimir field the summary is written to |
+| `MimirContentTypeFieldId`, `MimirClipTypeFieldId` | blank | Optional. IDs of your Mimir content type and clip type fields, if your metadata form has them. Blank turns off clip labelling and the Reframe social-post tag; see [Mimir metadata field IDs](#mimir-metadata-field-ids-optional) |
+| `MimirRawContentTypeValue`, `MimirSocialPostContentTypeValue` | `raw`, `02_social_post` | Content type values for those two steps; see [Mimir metadata field IDs](#mimir-metadata-field-ids-optional) |
 | `EnableTranscribeFallback` | `true` | Transcribe items with no Mimir transcript |
 | `MimirAllowedIssuer`, `MimirAllowedAudience` | blank (derived) | Mimir token issuer and app client IDs; see [Mimir custom action authentication](#mimir-custom-action-authentication) |
 | `MimirAllowedTenant` | blank | Your Mimir tenant id (recommended) |
 | `ProductName` | `Mimir Saga AI` | Stack and SSM naming |
 | `VisibilityGroupMap` | blank | Mimir visibility group per ingest source (JSON) |
 | `GraphicsTemplatePrefix` | `graphics-overlay` | Reframe + Graphics template name; see [Choosing the template](#choosing-the-template) |
-| `SourceMediaBucketArns` | blank | Customer media buckets that Summarize, Chapterize, Embed Video Content and Rough Cut read the Mimir proxy, else the original, from in place; list the proxy and the original buckets (comma-separated bucket ARNs, no spaces, `*` and `?` allowed); see [Customer-owned S3 media](#customer-owned-s3-media) |
+| `SourceMediaBucketArns` | blank | Customer media buckets that Summarize, Chapterize, Embed Video Content and Rough Cut read the Mimir proxy, else the original, from in place, and that the Reframe actions read the original from in place; list the proxy and the original buckets (comma-separated bucket ARNs, no spaces, `*` and `?` allowed); see [Customer-owned S3 media](#customer-owned-s3-media) |
+| `AgentModelId` | `us.anthropic.claude-sonnet-4-6` | Bedrock model the Rough Cut agent plans with (Generate VO, VOSOT, AI VO, Package): `us.anthropic.claude-sonnet-4-6` (Claude Sonnet 4.6), `us.anthropic.claude-sonnet-5-5` (Claude Sonnet 5.5, lower list price), `us.anthropic.claude-haiku-5-5` (Claude Haiku 5.5, lowest cost) or `us.amazon.ergo-1.0` (Amazon Ergo 1.0, open weights; the account needs Bedrock access to Ergo, see [Agent Model](#agent-model)). With inference profiles on, a model other than the default gets a profile named after it (for example `msai-rough-cut-agent-model-ergo-1-0`) |
 | `VideoModelId` | `us.amazon.nova-pro-v1:0` | Bedrock model for the calls that send video or images (Summarize, Chapterize, Reframe Custom scene analysis): `us.amazon.nova-pro-v1:0` (Amazon Nova Pro) or `us.amazon.nova-2-lite-v1:0` (Amazon Nova 2 Lite, lower cost). Story research, graphics classification and the agents keep their own models. With inference profiles on, each of those workflows gets a profile named after the chosen model (for example `msai-summarize-nova-2-lite`). On a test set of local news clips Nova 2 Lite cost about 37% of Nova Pro per call, but it declined to chapterize some clips of firearms in a gun store, which fails the Chapterize action |
 | `EnableSagaFeeds` | `true` | `false` deploys without the Saga wire feeds (SagaFeedsStack is skipped) |
 | `ManageAccountSettings` | `true` | Set `false` when the account already has Bedrock model invocation logging or X-Ray Transaction Search (for example from your own base infrastructure); the deploy then leaves those settings alone. See [Account-wide settings](#account-wide-settings) |
@@ -224,6 +254,7 @@ Every deploy setting of `parameters.json` is a parameter of the pipeline stack, 
 | `EnableEmbeddingsWebhook` | `true` | Register the Mimir Embed Video Content webhook |
 | `EmbeddingsFilterField`, `EmbeddingsFilterValues` | blank | Embed only matching items, set both or neither; see [Embeddings Filter](#embeddings-filter-optional) |
 | `RoughCutEmbedConcurrency` | `10` | Clips the rough cut embeds at once (1-30) |
+| `StagedMediaRetentionDays` | `3` | Days staged media copies are kept (1 or more): reframe outputs in the reframed-videos bucket, current and noncurrent versions, and staged video copies in the staging bucket; transcripts and embeddings keep 7 days; see [Where reframed outputs go](#where-reframed-outputs-go) |
 | `PollyEngine`, `PollyVoiceId` | `generative`, `Stephen` | AI voice-over voice |
 | `CostAllocationTags` | blank | Your own cost allocation tags, `Key=Value,Key2=Value2` or a JSON object (at most 48); see [Cost allocation](#cost-allocation). Activate the keys in the payer account's Billing console to see them in Cost Explorer |
 | `WorkflowTagKey` | `MimirSagaWorkflow` | Key of the tag naming each resource's workflow; `none` turns it off. See [Cost allocation](#cost-allocation) |
@@ -293,8 +324,12 @@ The same pipeline is also available as Terraform modules (`terraform/modules/art
 
 The rough-cut-agent model is configured via environment variables in `lib/agentcore-stack.ts`:
 
-- `AGENT_MODEL_ID` — Model for source material and timeline assembly (default: Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6`). If it is not accessible, the agent falls back to Amazon Nova Pro (`us.amazon.nova-pro-v1:0`)
-- `SCRIPT_ANALYSIS_MODEL_ID` — Model for script analysis (falls back to `AGENT_MODEL_ID`)
+- `AGENT_MODEL_ID` — Model for every stage of the rough cut, set with `AgentModelId` (Terraform `agent_model_id`; default: Claude Sonnet 4.6, `us.anthropic.claude-sonnet-4-6`). If it is not accessible, the agent falls back to Amazon Nova Pro (`us.amazon.nova-pro-v1:0`) and logs an error
+- `SCRIPT_ANALYSIS_MODEL_ID` — Model for script analysis (falls back to `AGENT_MODEL_ID`; the stack does not set it)
+
+The agent sets the request per model: 16,000 max tokens for Claude and 32,000 for Amazon Ergo (it always reasons, and reasoning counts as output), temperature 0.3 except for Claude 5.x models (which refuse a temperature) and Ergo (which takes its default). The agent sends text only (transcripts, embedding matches, stability maps), so every offered model is a text model with Converse tool use.
+
+**Amazon Ergo.** `us.amazon.ergo-1.0` runs only through the US or global cross-Region inference profile (no in-Region inference; `amazon.ergo-1.0` on its own returns "on-demand throughput isn't supported"). Its US profile can route to us-east-1, us-east-2, us-west-1 and us-west-2, one more Region (us-west-1) than the US profiles of the other offered models (us-east-1, us-east-2, us-west-2). If an AWS Organizations service control policy denies any of those Regions, every Ergo call fails with `AccessDeniedException ... with an explicit deny in a service control policy`; allow Bedrock invocation in all of the profile's destination Regions (for example, exempt calls made through US inference profiles with the `bedrock:InferenceProfileArn` condition) before you select Ergo. Check the Regions with `aws bedrock get-inference-profile --region us-east-1 --inference-profile-identifier us.amazon.ergo-1.0 --query 'models[].modelArn'`. Its terms are the AWS Customer Agreement, with no AWS Marketplace subscription. The account must be able to invoke Ergo: check with `aws bedrock-runtime converse --region us-east-1 --model-id us.amazon.ergo-1.0 --messages '[{"role":"user","content":[{"text":"Say OK."}]}]' --inference-config '{"maxTokens":1024}'` before you select it. An account without Ergo access gets `ValidationException: The provided model identifier is invalid` on every Ergo call (and `amazon.ergo-1.0` is missing from `aws bedrock list-foundation-models`); creating the `msai-rough-cut-agent-model-ergo-1-0` inference profile is then likely to fail the deploy (`GetInferenceProfile` already answers "not found" for `us.amazon.ergo-1.0` in such an account), and with inference profiles off every rough cut falls back to Nova Pro. No client upgrade is needed: the model ID is a plain string to Converse, and the agent image installs the current `boto3` and `strands-agents` at build time.
 - `POLLY_VOICE_ID` — Amazon Polly voice for VO synthesis (default: `Stephen`, set with `PollyVoiceId`)
 - `POLLY_ENGINE` — Amazon Polly engine (default: `generative`, set with `PollyEngine`). Matthew on the neural engine costs about half as much ($16 vs $30 per 1M characters): set `PollyVoiceId` to `Matthew` and `PollyEngine` to `neural` in `parameters.json` and redeploy. Matthew generative is also available.
 
@@ -351,11 +386,13 @@ Deployer steps:
 
 If the issuer lookup fails at deploy time, `./deploy.sh` prints a warning and deploys with the issuer blank: every custom action is then rejected with `401` until you set `MimirAllowedIssuer` (the `clientConfig.cognitoEndpoint` value at that URL) and redeploy. Deploying with plain `cdk deploy` skips the lookup, so set both values yourself.
 
+Troubleshooting: the one-click pipeline's build ends with a Mimir smoke test (`scripts/mimir-smoke-test.sh`), so a build that fails with `Mimir smoke test FAILED` names the cause: HTTP 401 means the Mimir API key was rejected, HTTP 403 that the key lacks permissions, `could not resolve the host` a wrong `MimirInstance`, and `MimirAllowedIssuer is blank` the failed issuer lookup above. The config is saved to SSM before the check, so fix the key secret or the saved value and re-run the build.
+
 ### Customer-owned S3 media
 
-When Mimir stores media in your own S3 buckets, the AI steps can read it straight from S3 instead of downloading Mimir's proxy and staging a copy. They prefer the **proxy** in place: Mimir's proxy is a small H.264 MP4, so it is within every service's size limit and in a format every service reads, and it is cheaper for Nova to process than a full-resolution original. They use the **original** in place only when there is no usable proxy (for example, Mimir has not made it yet), and stage the proxy as before when neither can be read. Rendering does not change: Reframe and Reframe + Graphics still render the high-resolution original through MediaConvert.
+When Mimir stores media in your own S3 buckets, the AI steps can read it straight from S3 instead of downloading Mimir's proxy and staging a copy. They prefer the **proxy** in place: Mimir's proxy is a small H.264 MP4, so it is within every service's size limit and in a format every service reads, and it is cheaper for Nova to process than a full-resolution original. They use the **original** in place only when there is no usable proxy (for example, Mimir has not made it yet), and stage the proxy as before when neither can be read. Reframe, Reframe + Graphics and Reframe Custom render the high-resolution original, and now read it in place too (see [Reframe](#reframe-reading-the-original-in-place) below).
 
-- **Proxy:** Mimir's pre-signed proxy URL is a plain S3 URL in your bucket (for example `https://mimir-kelda-<station>-<n>-us-east-1.s3.us-east-1.amazonaws.com/<itemId>/proxy_1.mp4?X-Amz-…`). The pipeline takes the bucket and key from it (virtual-hosted, legacy `<bucket>.s3.amazonaws.com` and path-style URLs; the key is URL-decoded and the query string ignored). A proxy URL on any other host, such as CloudFront or a Mimir host, is not read in place.
+- **Proxy:** Mimir's pre-signed proxy URL is a plain S3 URL in your bucket (for example `https://example-proxy-<station>-<n>-us-east-1.s3.us-east-1.amazonaws.com/<itemId>/proxy_1.mp4?X-Amz-…`). The pipeline takes the bucket and key from it (virtual-hosted, legacy `<bucket>.s3.amazonaws.com` and path-style URLs; the key is URL-decoded and the query string ignored). A proxy URL on any other host, such as CloudFront or a Mimir host, is not read in place.
 - **Original:** Mimir reports its location in the item's ingest source fields (`ingestSourceS3Bucket`, `ingestSourceFullPath`).
 
 These steps can read the proxy or the original in place:
@@ -367,19 +404,22 @@ These steps can read the proxy or the original in place:
 | Embed Video Content | `StageVideoToS3`, then `TriggerEmbedding` | video-to-s3-handler (`HeadObject`), then the embedding-trigger-handler role (Bedrock reads the input as the caller) |
 | Rough Cut (Generate VO, VOSOT, AI VO, Package) | `TranscribeAssets`: `DownloadVideo`, then `StartTranscribeJob` | video-to-s3-handler (`HeadObject`), then the transcribe-handler role |
 | Rough Cut | `EnsureEmbeddings`: `CheckSourceAccess`, then `StartEmbedding` | the embedding-trigger-handler role |
+| Summarize, Chapterize (live recording without a flat file) | `PlanLiveWindows*`, `FlattenLiveWindows*` (MPEG-TS segments, GetObject only) | the live-flatten-handler role |
+| Reframe, Reframe + Graphics | `StartVerticalReframe` / `StartSmartCrop` (MediaConvert smart crop) | vertical-reframe-handler (`HeadObject`), then the MediaConvert service role (MediaConvert reads `FileInput` as that role) |
+| Reframe Custom | `RCStartRekognition` (check), then each `RCStartSceneEncode` (MediaConvert crop) | reframe-custom-cmaf-handler (`HeadObject`), then the MediaConvert service role |
 
 The camera-stability analysis in Embed Video Content and the rough-cut agent do not get this grant. The stability Lambda already had `s3:GetObject` on every bucket (an older grant this setting does not change), so it reads the video Embed read in place (proxy or original) when the bucket policy lets it and otherwise uses the Mimir proxy URL; the agent reads only transcripts and stability maps from the staging bucket.
 
 **Parameter.** Set `SourceMediaBucketArns` (Terraform: `source_media_bucket_arns`, a list) to the buckets, as comma-separated S3 bucket ARNs with no key part and no spaces. List the proxy buckets as well as the original buckets: a proxy in a bucket that matches no entry is not read in place. The IAM wildcards `*` and `?` are allowed in the bucket name, so one entry can cover many buckets:
 
 ```
-arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*
-arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*,arn:aws:s3:::media-archive
+arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*
+arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*,arn:aws:s3:::media-archive
 ```
 
 Prefer wildcards to one ARN per bucket: the deploy keeps its whole configuration in one SSM parameter of at most 4096 characters. Blank (the default) grants nothing. Embed and the Rough Cut `TranscribeAssets` step then always stage the proxy with no `HeadObject`; Summarize, Chapterize and the Rough Cut `EnsureEmbeddings` step keep their earlier behaviour (a plain `HeadObject`, which only succeeds when the original is readable another way, for example in the same account).
 
-**Permissions.** The deploy grants five Lambda roles `s3:GetObject` on `<arn>/*` for each entry, and nothing else: no `s3:ListBucket`, no writes, no tagging, no deletes. Other roles get no access to these buckets. The roles have fixed names (`msai-…` with the default product name):
+**Permissions.** The deploy grants eight Lambda roles and the MediaConvert service role `s3:GetObject` on `<arn>/*` for each entry, and nothing else: no `s3:ListBucket`, no writes, no tagging, no deletes. Other roles get no access to these buckets. The roles have fixed names (`msai-…` with the default product name):
 
 | Role name | CDK output (CoreStack) | Terraform output |
 |---|---|---|
@@ -388,8 +428,14 @@ Prefer wildcards to one ARN per bucket: the deploy keeps its whole configuration
 | `<prefix>-video-to-s3-handler` | `VideoToS3HandlerRoleArn` | `video_to_s3_handler_role_arn` |
 | `<prefix>-transcribe-handler` | `TranscribeHandlerRoleArn` | `transcribe_handler_role_arn` |
 | `<prefix>-embedding-trigger-handler` | `EmbeddingTriggerHandlerRoleArn` | `embedding_trigger_handler_role_arn` |
+| `<prefix>-live-flatten-handler` | `LiveFlattenHandlerRoleArn` | `live_flatten_handler_role_arn` |
+| `<prefix>-vertical-reframe-handler` | `VerticalReframeHandlerRoleArn` | `vertical_reframe_handler_role_arn` |
+| `<prefix>-reframe-custom-cmaf-handler` | `ReframeCustomCmafHandlerRoleArn` | `reframe_custom_cmaf_handler_role_arn` |
+| `<prefix>-media-convert-role` (MediaConvert service role) | `MediaConvertRoleArn` | `media_convert_role_arn` |
 
-**Bucket policies (buckets in other accounts).** A bucket in another account, proxy or original, must also allow the read in its own bucket policy. A policy that already grants the deploy account (`arn:aws:iam::<deploy account>:root`) `s3:GetObject` needs no change. A policy that grants specific roles must add the five role ARNs, for example:
+The first update after this change replaces the three new fixed-name roles (vertical-reframe-handler, reframe-custom-cmaf-handler, MediaConvert); a reframe running at that moment can fail once.
+
+**Bucket policies (buckets in other accounts).** A bucket in another account, proxy or original, must also allow the read in its own bucket policy. A policy that already grants the deploy account (`arn:aws:iam::<deploy account>:root`) `s3:GetObject` needs no change. A policy that grants specific roles must add the nine role ARNs, for example:
 
 ```json
 {
@@ -400,7 +446,11 @@ Prefer wildcards to one ARN per bucket: the deploy keeps its whole configuration
     "arn:aws:iam::<deploy account>:role/msai-chapterize-handler",
     "arn:aws:iam::<deploy account>:role/msai-video-to-s3-handler",
     "arn:aws:iam::<deploy account>:role/msai-transcribe-handler",
-    "arn:aws:iam::<deploy account>:role/msai-embedding-trigger-handler"
+    "arn:aws:iam::<deploy account>:role/msai-embedding-trigger-handler",
+    "arn:aws:iam::<deploy account>:role/msai-live-flatten-handler",
+    "arn:aws:iam::<deploy account>:role/msai-vertical-reframe-handler",
+    "arn:aws:iam::<deploy account>:role/msai-reframe-custom-cmaf-handler",
+    "arn:aws:iam::<deploy account>:role/msai-media-convert-role"
   ] },
   "Action": "s3:GetObject",
   "Resource": "arn:aws:s3:::<bucket>/*"
@@ -428,7 +478,81 @@ In Summarize and Chapterize (the Transcribe fallback) and in the Rough Cut `Ensu
 
 **Which video a run used.** The Lambda logs say so on every path, for example `Using the proxy in place for nova-embeddings: s3://… (source: proxy-in-place)`, `Not reading in place for transcribe: proxy: HeadObject failed (AccessDenied); original: format 'mov' is not one transcribe reads; staging the Mimir proxy`, `Video staged to s3://… (source: staged-from-proxy)`, and for Summarize and Chapterize `Using video at: s3://… (source: proxy-in-place | direct-s3 | staged-from-proxy)`. Logs name a proxy as `s3://bucket/key` and never print a pre-signed URL's query string (its signature); event and Mimir-response dumps show URLs with `?<query omitted>`. In the executions: Summarize and Chapterize record `transcribeVideo.source` and `videoSource`; Embed records `stageResult.Payload.source`; Rough Cut records `videoSource` in each `TranscribeAssets` and `EnsureEmbeddings` result (`proxy-in-place`, `direct-s3`, `staged-cache` for a copy already in the staging bucket, or `staged-from-proxy`).
 
-**Nothing is written next to the proxy or the original.** Staged proxies go to `videos/<itemId>/` in the staging bucket, transcripts to `transcripts/<itemId>/` and embeddings to `embeddings/<itemId>/` there. The staged-copy checks (`CheckExistingVideo`, `CheckStagedVideo`, `CheckVideoFor*`) list only that staging prefix, so a video in a customer bucket is never taken for a staged copy, and only the staging bucket's lifecycle rule removes staged videos.
+**Nothing is written next to the proxy or the original.** Staged proxies go to `videos/<itemId>/` in the staging bucket, transcripts to `transcripts/<itemId>/` and embeddings to `embeddings/<itemId>/` there. The staged-copy checks (`CheckExistingVideo`, `CheckStagedVideo`, `CheckVideoFor*`) list only that staging prefix, so a video in a customer bucket is never taken for a staged copy, and only the staging bucket's lifecycle rules remove staged videos.
+
+#### Reframe: reading the original in place
+
+Reframe (Vertical Reframe), Reframe + Graphics and Reframe Custom render the rendition Mimir gives them: the high-res original, or the proxy when there is no high-res yet. With `SourceMediaBucketArns` set, they hand that object to MediaConvert as `s3://bucket/key` instead of downloading it through the Lambda first:
+
+- **Which object.** The rendition's pre-signed URL is parsed like the proxy URL above. The proxy is used only when there is no high-res; an existing high-res is never swapped for the proxy.
+- **Checks.** The bucket matches an entry, the extension is one MediaConvert reads (MP4, M4V, MOV, MXF, MKV, WebM, AVI, FLV, F4V, 3GP, 3G2, MPG, MPEG, TS, M2TS, MTS, WMV, ASF), and `HeadObject` succeeds. There is no size limit. Otherwise the rendition is downloaded and staged as before (`staged-from-highres`, or `staged-from-proxy`).
+- **Reframe and Reframe + Graphics.** The smart-crop job reads the original in place (`videoSource: direct-s3`). The graphics overlay render and the composite pass read only the pipeline's own buckets, as before.
+- **Reframe Custom.** Rekognition shot detection, the CMAF conversion for Elemental Inference, the scene analysis and the TILE scenes keep the staged copy: Rekognition's documentation does not say whether it reads an object in another account's bucket, and Elemental Inference takes the CMAF segments the pipeline uploads to it (`PutMedia`), not an S3 or HTTPS location. Each MediaConvert scene encode reads the original in place; the staged copy is the same file, so the crop geometry probed from it applies.
+- **Fallback.** A MediaConvert job that read the original in place and ended `ERROR` is retried once with the downloaded copy (`RetryReframeStaged`, `RetrySmartCropStaged`, `RCRetrySceneEncodeStaged`). The retry's source is a staged copy, so a second `ERROR` fails the item, aspect ratio or scene as before. `CANCELED` is not retried.
+- **Logs.** `Reading the highRes in place at s3://… (source: direct-s3)`, `Not reading the highRes in place: …`, `Video staged to s3://… (source: staged-from-highres)`; Reframe Custom logs `encode-source` with `direct-s3` or `staged`, and each scene encode logs `source` and `fileInput`. No pre-signed query string is logged.
+- **Blank `SourceMediaBucketArns`.** Nothing changes: no `HeadObject`, the rendition is downloaded and staged as before.
+- **Live recordings** that have neither a high-res nor a proxy URL fail with `Mimir item … has no video file to reframe (no highRes or proxy URL, …)` (Reframe, Reframe + Graphics) or `Mimir item … has no highRes or proxy URL yet` (Reframe Custom).
+
+#### Where reframed outputs go
+
+Reframe outputs are rendered into the pipeline's reframed-videos bucket and uploaded to Mimir as a new item, related to the original, which Mimir stores in one of its upload locations. The pipeline never writes to a customer bucket. The new item is created in the original's folders (`folderParents`). Its upload lock request (`PUT /api/v1/items/<id>/upload`) carries `fileName`, `fileSize`, `contentType` (`video/mp4`, or the `video/*` type of the S3 object) and an `uploadLocationId` for the original's station. Mimir items have no `uploadLocationId` of their own, and an item's `ingestSourceStorageId` can name an upload location or another ingest configuration, so the handler checks it before using it.
+
+The handler reads the original's bucket (`ingestSourceS3Bucket`, with the object key from `ingestSourceKey` or `ingestSourceFullPath`; for a live recording, the bucket of `generatedContentLocation.generatedMediaLocationId`) and Mimir's upload location list (`GET /config/api/v1/config/uploadLocations`). It then picks the first rule that applies and logs `Upload location rule: <rule> …`:
+
+| Rule | Upload location | When nothing fits |
+|---|---|---|
+| `ingest-source-storage` | the location whose `id` is the original's `ingestSourceStorageId`, if it is enabled, its `sourceBucket` is the original's bucket (or has the same station key), and its non-empty `sourceKeyPrefix` starts the original's object key | next rule |
+| `station-bucket` | the enabled location whose `sourceBucket` is the original's bucket | next rule if none; **fail** if several remain |
+| `station-key` | the enabled location whose `sourceBucket` has the original's station key (below) | **fail** (none or several) |
+| `default` (warning) | none: Mimir's default upload location, as before | used when the original or its bucket is unknown, the list cannot be read (the HTTP status is logged; the Mimir key may not be allowed to read tenant config), or the bucket has no exact match and no station key |
+
+- **Tie-break.** When several locations match in `station-bucket` or `station-key`, the one whose `sourceKeyPrefix` starts the original's object key wins (the longest such prefix).
+- **Station key.** It is inferred from `SourceMediaBucketArns`. For an entry `arn:aws:s3:::<prefix>*` (one trailing `*`, no other wildcard), a bucket that matches it has the station key `<bucket name minus prefix>`; the longest matching prefix wins. For example, with `arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*`, the live bucket `example-proxy-stna-1234-us-east-1` and the upload location bucket `example-upload-stna-1234-us-east-1` both have the key `stna-1234-us-east-1`, so they belong to one station. Mimir doesn't choose these bucket names; your own infrastructure does. The rule only works if your naming gives each station's buckets the same name after the family prefix. If it doesn't, give each bucket that originals come from its own enabled upload location in Mimir, so the exact-bucket rule matches; otherwise the station-key rule finds no match and the upload fails. An entry with a wildcard elsewhere, or a blank `SourceMediaBucketArns`, gives no key; the first two rules still apply.
+- **Fail.** When a station was identified (an exact bucket match, or a station key) but zero or several enabled locations fit, the upload step fails with `No unambiguous Mimir upload location for <bucket or station> (matches: N); configure one enabled upload location for <bucket> …`. It fails before it creates the Mimir item, and the staged output stays in the reframed-videos bucket for `StagedMediaRetentionDays`, so after the Mimir configuration is fixed, a retry of the upload step (the handler's `upload` action with the same `outputUri`) can reuse it.
+- **Logs.** The list response carries storage access keys, so it is never logged; the handler keeps only `id`, `sourceBucket`, `sourceKeyPrefix` and `isDisabled`. The signed upload URL is never logged.
+
+**Retention.** Mimir keeps the uploaded copy, so the reframed-videos bucket expires every object after `StagedMediaRetentionDays` (default 3), current and noncurrent versions (the bucket is versioned). In the staging bucket the staged video copies (`videos/`, `summarizer/`, `chapterize/`, `vertical-reframe/`, `reframe-custom/`, `live-flat/`) expire after the same number of days; transcripts, embeddings and everything else there keep the 7-day rule, because Rough Cut reuses them. A run after expiry downloads the video again (Rough Cut re-stages a clip whose `videos/` copy expired), and a reframe output can no longer be fetched from S3 after expiry, only from Mimir.
+
+### Mimir metadata field IDs (Optional)
+
+These four settings are optional. They matter only if your Mimir item metadata form has a content type field, a clip type field, or both. If it has neither, leave them blank: nothing else in the pipeline depends on them.
+
+| Setting | Default | What the pipeline does with it |
+|---|---|---|
+| `MimirContentTypeFieldId` | blank | ID of a dropdown field that says what kind of asset an item is (for example raw footage, package, SOT, social post). Used twice: (1) the Rough Cut actions' ClassifyAssets step (`state-machines/rough-cut-timeline.asl.json`, which calls `lambda/classify-clip-handler`) labels only clips whose value equals `MimirRawContentTypeValue`; (2) Reframe, Reframe + Graphics and Reframe Custom set it to `MimirSocialPostContentTypeValue` on each new reframed item, so producers can find the social versions in Mimir. |
+| `MimirClipTypeFieldId` | blank | ID of a multi-value field that classify-clip-handler adds `interview`, `b_roll` or `camera` to. It appends the label and never removes values already there. |
+| `MimirRawContentTypeValue` | `raw` | The content type value of the clips to label, compared case-insensitively. |
+| `MimirSocialPostContentTypeValue` | `02_social_post` | The content type value Reframe writes on its outputs. |
+
+**How a clip is labelled.** classify-clip-handler reads the clip's generated transcript from the staging bucket. Fewer than 50 words (or no transcript), or under 0.5 words per second on a clip over 5 seconds, is `b_roll`. More than 200 words with two or more questions or signs of several speakers (three or more pauses over 2 seconds between sentences), or over 1.5 words per second with more than 50 words, is `interview`. Anything else is `camera`.
+
+**Who reads the label.** It is written to Mimir for people browsing and searching there. No part of this sample reads it back: no later step of the state machine reads the ClassifyAssets output, and the Rough Cut agent picks B-roll cover from transcript word counts itself (`_broll_eligible_item_ids` in `agents/rough-cut-agent/rough_cut_agent.py`).
+
+**Values must be dropdown options.** The two value settings must match an option of your content type dropdown exactly, as stored (the option's value, not its display label). Mimir accepts any string, but its UI shows the field blank when the value is not an option. A tenant's options may be capitalized (for example `Raw`); the raw value is compared case-insensitively, so `raw` matches `Raw`, but the social-post value is written exactly as given.
+
+**When they are blank.** No errors. The Rough Cut actions still run the ClassifyAssets step, but each clip is skipped with a log line (`Skipping clip classification for <item>: MimirContentTypeFieldId not set ...`) and the cut is unaffected. With only `MimirClipTypeFieldId` blank, clips are skipped the same way, because the label would have nowhere to go. Reframe outputs get no content type value from the pipeline (they keep any value copied from the original item) and the Reframe log says `Skipping the social-post content type tag`.
+
+**If you want the labels but have no such fields**, a Mimir administrator can add them to the item metadata form first (a dropdown for the content type, a multi-value field for the clip type), then put their IDs here.
+
+**Finding a field ID.** Field IDs are unique per Mimir tenant, so copy yours from your own tenant. `node scripts/get-mimir-metadata-fields.js` (reads `MimirApiKey` and `MimirInstance` from `parameters.json`) prints every field of the default metadata form with its label and, for choice fields, its `Field UUID`: that UUID is the ID to use. It reads `GET https://<MimirInstance>.mjoll.no/api/v1/mdfs/default`; in that response the ID is the field's `id`, not its `fieldId` name, and the field's allowed values are listed with it. Your Mimir administrator can also tell you the IDs. An ID looks like `11111111-aaaa-4bbb-8ccc-000000000001`.
+
+On a new pipeline stack, set them as stack parameters. On a deployment that already saved its config, start a build with an override file (the value holds a comma, so it cannot go in the `name=...,value=...` form; see [Pipeline stack parameters](#pipeline-stack-parameters)):
+
+```bash
+cat > overrides.json <<'EOF'
+[
+  {
+    "name": "MSAI_PARAM_OVERRIDES",
+    "type": "PLAINTEXT",
+    "value": "{\"MimirContentTypeFieldId\":\"11111111-aaaa-4bbb-8ccc-000000000001\",\"MimirClipTypeFieldId\":\"22222222-aaaa-4bbb-8ccc-000000000002\"}"
+  }
+]
+EOF
+aws codebuild start-build --project-name <name> \
+  --environment-variables-override file://overrides.json
+```
+
+Terraform: `mimir_content_type_field_id`, `mimir_clip_type_field_id`, `mimir_raw_content_type_value`, `mimir_social_post_content_type_value`. CDK context: `mimirContentTypeFieldId` and so on, or the same keys in `parameters.json`.
 
 ### Embeddings Filter (Optional)
 
@@ -599,6 +723,7 @@ Two constraints worth knowing before you design anything:
 | `create-mimir-webhook.sh` | Interactive webhook creation |
 | `derive-mimir-auth.js` | Called by `deploy.sh`: reads the Mimir token issuer and audience from `https://<MimirInstance>.mjoll.no/api/v1` when `parameters.json` leaves them blank |
 | `saga-smoke-test.sh` | Called by the one-click pipeline after `deploy.sh` and the config save: `GET <SagaApiUrl>/stories/msai-smoke-check` with the key must answer 2xx or a JSON "not found" (404, or Saga's 400 "Entity ... not found") |
+| `mimir-smoke-test.sh` | Called by the one-click pipeline after the Saga smoke test: `GET <Mimir base URL>/api/v1/mdfs/default` with the Mimir key must answer 2xx or a JSON "not found", and the Mimir token issuer must be set or derivable (`derive-mimir-auth.js`) |
 | `clear-timed-metadata.js` | Clear chapter/marker data from a Mimir item (for testing) |
 | `test-vector-search.js` | Test embedding search queries |
 | `get-mimir-item-details.js` | Fetch item details from Mimir API |

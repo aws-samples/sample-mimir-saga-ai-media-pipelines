@@ -48,19 +48,21 @@
     var MAX_LIST = 25;
 
     // Case-insensitive substrings treated as customer / brand identifiers.
-    // Add the outgoing customer's names, station callsigns, staff names and
-    // your own OS username here before running.
+    // The 'your-…' entries are placeholders: replace them with the outgoing
+    // customer's company and station names, station callsigns, staff names,
+    // your own OS username and any branded segment names before running.
     var BRAND_KEYWORDS = [
-        // networks / stations
-        'cnn', 'sinclair', 'wbff', 'whp', 'fox45', 'fox 45', 'fox',
-        'nbc', 'abc', 'cbs', 'espn', 'bbc', 'sky', 'globo',
+        // networks (generic examples)
+        'cnn', 'fox', 'nbc', 'abc', 'cbs', 'espn', 'bbc', 'sky', 'globo',
+        // company / stations / callsigns  (replace these)
+        'your-company-name', 'your-station-name', 'your-callsign',
         // proprietary fonts
         'proxima', 'walsheim', 'gtwalsheim', 'cnnsans',
-        // people / machines / internal jargon  (edit these)
-        'wildesmj', 'kalin', 'cuttingroom',
+        // people / machines / internal jargon  (replace these)
+        'your-os-username', 'your-staff-name', 'your-internal-tool',
         // editorial franchises / branded segments — easy to miss because they
-        // carry no callsign
-        'crisis-in-the-classroom', 'world series'
+        // carry no callsign  (replace these)
+        'your-branded-segment'
     ];
 
     // Fonts considered safe to redistribute (open licence).

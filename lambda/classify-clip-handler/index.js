@@ -86,6 +86,17 @@ function detectMultipleSpeakers(sentences) {
   return gapCount >= 3;
 }
 
+// Mimir metadata field IDs are unique per Mimir tenant, so they come from the
+// stack (MimirContentTypeFieldId, MimirClipTypeFieldId); the raw value from
+// MimirRawContentTypeValue. Read per call so tests can set them.
+function fieldConfig() {
+  return {
+    contentTypeFieldId: (process.env.MIMIR_CONTENT_TYPE_FIELD_ID || '').trim(),
+    clipTypeFieldId: (process.env.MIMIR_CLIP_TYPE_FIELD_ID || '').trim(),
+    rawValue: (process.env.MIMIR_RAW_CONTENT_TYPE_VALUE || '').trim() || 'raw',
+  };
+}
+
 exports.handler = async (event) => {
   const { itemId, title } = event;
   const bucket = process.env.TRANSCRIPT_STAGING_BUCKET;
@@ -94,10 +105,23 @@ exports.handler = async (event) => {
     throw new Error('itemId is required');
   }
 
+  // The classification is only written to Mimir (the rough cut discards the
+  // result), so without both field IDs there is nothing to do.
+  const { contentTypeFieldId, clipTypeFieldId, rawValue } = fieldConfig();
+  const missing = [
+    !contentTypeFieldId && 'MimirContentTypeFieldId',
+    !clipTypeFieldId && 'MimirClipTypeFieldId',
+  ].filter(Boolean);
+  if (missing.length) {
+    const reason = `${missing.join(' and ')} not set`;
+    console.log(`Skipping clip classification for ${itemId}: ${reason} (set the Mimir field IDs on the stack to turn it on)`);
+    return { itemId, clipType: 'skipped', title: title || '', reason };
+  }
+
   console.log(`Classifying clip: ${itemId} (${title || 'untitled'})`);
 
-  // Check if the item's content type is "raw" — skip classification for other types
-  // (e.g. wire feeds, packages, etc.)
+  // Classify only items whose content type is the raw value (case-insensitive);
+  // skip other types (e.g. wire feeds, packages, etc.)
   const apiKey = await getMimirApiKey();
   let itemData;
   try {
@@ -113,10 +137,9 @@ exports.handler = async (event) => {
     return { itemId, clipType: 'unknown', title: title || '', skipped: true };
   }
 
-  const contentTypeFieldId = 'b6cf1a25-f765-4284-bcac-1823b9c5ea0f';
   const contentType = itemData?.metadata?.formData?.[contentTypeFieldId] || '';
-  if (contentType !== 'raw') {
-    console.log(`Skipping classification — content type is "${contentType}", not "raw"`);
+  if (String(contentType).toLowerCase() !== rawValue.toLowerCase()) {
+    console.log(`Skipping classification — content type is "${contentType}", not "${rawValue}"`);
     return { itemId, clipType: 'skipped', title: title || '', contentType };
   }
 
@@ -144,11 +167,9 @@ exports.handler = async (event) => {
   const clipType = classifyFromTranscript(transcript, durationSeconds);
 
   // Write classification to Mimir metadata
-  const typeFieldId = '5f8419b0-8930-43f2-95c9-429f1dab2098';
-
   try {
     // Use the item data we already fetched to get current type values
-    const currentTypes = itemData?.metadata?.formData?.[typeFieldId] || [];
+    const currentTypes = itemData?.metadata?.formData?.[clipTypeFieldId] || [];
 
     // Add our classification if not already present
     const newTypes = Array.isArray(currentTypes) ? [...currentTypes] : [];
@@ -169,7 +190,7 @@ exports.handler = async (event) => {
         metadataDelta: {
           formId: currentFormId,
           formData: {
-            [typeFieldId]: newTypes,
+            [clipTypeFieldId]: newTypes,
           },
         },
       }),

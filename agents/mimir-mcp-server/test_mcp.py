@@ -10,10 +10,11 @@ from mimir_mcp import (
     get_story_assets, get_story_notes, add_story_note,
 )
 
-FOLDER_ID = "949c065c-c6f3-434a-9a05-8cdb4fc7a040"
-VIDEO_WITH_TRANSCRIPT = "ff00dce6-6986-4190-ac6c-faa3425f3f2b"
-VIDEO_ID = "e56882c5-603a-46dd-b17d-1e5992695e37"
-STORY_ID = "STR-3BsIHO6HQHB5GpraGUgB4UcuQOw"
+# Placeholders: replace with a folder, items and a story from your own tenant.
+FOLDER_ID = "00000000-0000-4000-8000-000000000001"
+VIDEO_WITH_TRANSCRIPT = "00000000-0000-4000-8000-000000000002"
+VIDEO_ID = "00000000-0000-4000-8000-000000000003"
+STORY_ID = "STR-000000000000000000000000000"
 
 PASSED = 0
 FAILED = 0

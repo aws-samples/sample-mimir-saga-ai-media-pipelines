@@ -2,7 +2,7 @@
 // and Rough Cut Lambdas may read the Mimir proxy (first) or the original from in
 // place (s3:GetObject on <arn>/* only). Comma-separated S3 bucket ARNs; the IAM
 // wildcards '*' and '?' are allowed in the bucket name, e.g.
-// arn:aws:s3:::mimir-upload-*. Blank = no grant: the Lambdas stage the Mimir
+// arn:aws:s3:::example-upload-*. Blank = no grant: the Lambdas stage the Mimir
 // proxy unless the original is readable another way.
 
 // A bucket ARN with no key part: lowercase letters, digits, '.', '-', and the
@@ -18,7 +18,7 @@ export function resolveSourceMediaBucketArns(raw: unknown): string[] {
       throw new Error(
         `SourceMediaBucketArns entry ${JSON.stringify(arn)} is not an S3 bucket ARN. ` +
         'Use comma-separated bucket ARNs with no key part, e.g. ' +
-        '"arn:aws:s3:::mimir-upload-*,arn:aws:s3:::media-archive"; "*" and "?" are allowed in the bucket name.');
+        '"arn:aws:s3:::example-upload-*,arn:aws:s3:::media-archive"; "*" and "?" are allowed in the bucket name.');
     }
   }
   return arns;

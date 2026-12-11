@@ -64,3 +64,33 @@ class TestModelCheck:
     def test_retired_model_falls_back(self, monkeypatch):
         kwargs = self._model_for(_client_error("ResourceNotFoundException"), monkeypatch)
         assert kwargs["model_id"] == rca._DEFAULT_MODEL_ID
+        assert kwargs["max_tokens"] == rca._DEFAULT_MAX_TOKENS
+        assert kwargs["temperature"] == 0.3
+
+
+class TestModelSettings:
+    """AgentModelId values (lib/agent-model.ts): Sonnet 4.6 and Nova Pro keep
+    temperature 0.3; Claude 5.x refuses a temperature and Ergo always reasons."""
+
+    def test_sonnet_4_6_unchanged(self):
+        assert rca._model_settings("us.anthropic.claude-sonnet-4-6") == {"max_tokens": 16000, "temperature": 0.3}
+
+    def test_nova_pro_unchanged(self):
+        assert rca._model_settings("us.amazon.nova-pro-v1:0") == {"max_tokens": 10000, "temperature": 0.3}
+
+    def test_claude_5_has_no_temperature(self):
+        assert rca._model_settings("us.anthropic.claude-sonnet-5-5") == {"max_tokens": 16000}
+        assert rca._model_settings("us.anthropic.claude-haiku-5-5") == {"max_tokens": 16000}
+
+    def test_ergo_has_room_for_reasoning_and_no_temperature(self):
+        assert rca._model_settings("us.amazon.ergo-1.0") == {"max_tokens": 32000}
+
+    def test_settings_follow_the_chosen_model_id(self, monkeypatch):
+        monkeypatch.setenv("AGENT_MODEL_ID", "us.amazon.ergo-1.0")
+        with patch.object(rca.boto3, "client", return_value=MagicMock()), \
+                patch.object(rca, "BedrockModel") as model_cls:
+            rca._get_bedrock_model()
+        kwargs = model_cls.call_args.kwargs
+        assert kwargs["model_id"] == "us.amazon.ergo-1.0"
+        assert kwargs["max_tokens"] == 32000
+        assert "temperature" not in kwargs
