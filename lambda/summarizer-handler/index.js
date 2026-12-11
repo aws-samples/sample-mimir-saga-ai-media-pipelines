@@ -10,7 +10,7 @@ const STAGING_BUCKET = process.env.VIDEO_STAGING_BUCKET;
 const AWS_ACCOUNT_ID = process.env.AWS_ACCOUNT_ID || '';
 const MODEL_ID = process.env.SUMMARIZER_MODEL_ID || 'us.amazon.nova-pro-v1:0';
 const { bedrockModelId, costWorkflow } = require('./cost-allocation');
-const { NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, bucketAllowed, converseWithProxyFallback } = require('./source-media');
+const { NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, bucketAllowed, checkProxyInPlace, converseWithProxyFallback, stripUrlQueries } = require('./source-media');
 const SOURCE_MEDIA_BUCKETS = sourceMediaBucketPatterns();
 
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
@@ -119,11 +119,25 @@ function videoFormatFromKey(key) {
 }
 
 async function resolveVideoLocation(itemDetails) {
-  // Prefer the customer's original object in S3. Mimir reports it via the ingest
+  // 1. The Mimir proxy in place, when SourceMediaBucketArns is set and the
+  //    pre-signed proxy URL is an S3 URL in a listed bucket (source-media.js).
+  const proxy = await checkProxyInPlace({
+    proxyUrl: itemDetails.proxyUrl,
+    consumer: 'nova-video',
+    patterns: SOURCE_MEDIA_BUCKETS,
+    head: (Bucket, Key) => s3Client.send(new HeadObjectCommand({ Bucket, Key })),
+  });
+  if (proxy.inPlace) {
+    console.log(`Proxy readable in place at s3://${proxy.bucket}/${proxy.key}`);
+    return { bucket: proxy.bucket, key: proxy.key, source: 'proxy-in-place', format: videoFormatFromKey(proxy.key) };
+  }
+  if (SOURCE_MEDIA_BUCKETS.length > 0) console.log(`Not reading the proxy in place: ${proxy.reason}`);
+
+  // 2. The customer's original object in S3. Mimir reports it via the ingest
   // source fields (surfaced by mimir-details-handler). The original is read in
   // place when its bucket matches SourceMediaBucketArns (or no list is set),
   // HeadObject succeeds (this role can read it) and it is within Nova's 1 GB S3
-  // limit. Otherwise we stage the pre-signed Mimir proxy.
+  // limit. 3. Otherwise we stage the pre-signed Mimir proxy.
   const bucket = itemDetails.ingestSourceS3Bucket || itemDetails.mimirDetails?.ingestSourceS3Bucket;
   const key = itemDetails.ingestSourceFullPath || itemDetails.mimirDetails?.ingestSourceFullPath;
 
@@ -179,7 +193,7 @@ async function stageProxy(itemDetails) {
 }
 
 exports.handler = async (event) => {
-  console.log('Summarizer handler received:', JSON.stringify(event, null, 2));
+  console.log('Summarizer handler received:', JSON.stringify(event, stripUrlQueries, 2));
   
   try {
     const { itemDetails, mimirApiKey } = event;

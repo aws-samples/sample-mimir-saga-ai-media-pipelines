@@ -307,7 +307,7 @@
               "videoSource": "{% $states.result.Payload.source %}"
             },
             "Next": "StartTranscribeJob",
-            "Comment": "video-to-s3-handler returns the original in place (source direct-s3) when its bucket is in SourceMediaBucketArns and it is within the Amazon Transcribe limits; else it stages the Mimir proxy"
+            "Comment": "video-to-s3-handler returns the Mimir proxy in place (source proxy-in-place), else the original (source direct-s3), when its bucket is in SourceMediaBucketArns and it is within the Amazon Transcribe limits; else it stages the Mimir proxy"
           },
           "StartTranscribeJob": {
             "Type": "Task",
@@ -362,11 +362,11 @@
           },
           "OriginalFailedForTranscribe": {
             "Type": "Choice",
-            "Comment": "StartTranscribeJob failed on an original read in place (not throttling): retry once with the staged Mimir proxy",
+            "Comment": "StartTranscribeJob failed on a video read in place, proxy or original (not throttling): retry once with the staged Mimir proxy",
             "Choices": [
               {
                 "Next": "StageProxyForTranscribe",
-                "Condition": "{% $videoSource = 'direct-s3' %}"
+                "Condition": "{% $videoSource in ['proxy-in-place', 'direct-s3'] %}"
               }
             ],
             "Default": "SkipFailedAsset"
@@ -465,8 +465,8 @@
               },
               {
                 "Next": "StageProxyForTranscribe",
-                "Condition": "{% $transcribeStatus = 'FAILED' and $videoSource = 'direct-s3' %}",
-                "Comment": "Amazon Transcribe could not use the original: retry once with the staged Mimir proxy"
+                "Condition": "{% $transcribeStatus = 'FAILED' and $videoSource in ['proxy-in-place', 'direct-s3'] %}",
+                "Comment": "Amazon Transcribe could not use the video read in place: retry once with the staged Mimir proxy"
               },
               {
                 "Next": "TranscribeComplete",
@@ -643,6 +643,7 @@
               "mimirItemId": "{% $states.input.mimirItemId %}",
               "title": "{% $states.input.title %}",
               "proxyUrl": "{% $states.result.Payload.proxyUrl ? $states.result.Payload.proxyUrl : ($states.result.Payload.highRes ? $states.result.Payload.highRes : '') %}",
+              "mimirProxyUrl": "{% $states.result.Payload.proxyUrl ? $states.result.Payload.proxyUrl : '' %}",
               "sourceS3Uri": "{% $states.result.Payload.ingestSourceS3Bucket ? 's3://' & $states.result.Payload.ingestSourceS3Bucket & '/' & $states.result.Payload.ingestSourceFullPath : '' %}",
               "embedSource": "",
               "sourceFormat": "mp4"
@@ -666,7 +667,8 @@
               "FunctionName": "${EmbeddingTriggerHandlerArn}",
               "Payload": {
                 "action": "check-access",
-                "s3Uri": "{% $sourceS3Uri %}"
+                "s3Uri": "{% $sourceS3Uri %}",
+                "proxyUrl": "{% $mimirProxyUrl %}"
               }
             },
             "Retry": [
@@ -693,10 +695,12 @@
             ],
             "Assign": {
               "sourceAccessible": "{% $states.result.Payload.accessible %}",
+              "sourceS3Uri": "{% $states.result.Payload.accessible = true ? $states.result.Payload.s3Uri : $sourceS3Uri %}",
               "embedSource": "{% $states.result.Payload.source ? $states.result.Payload.source : '' %}",
               "sourceFormat": "{% $states.result.Payload.format ? $states.result.Payload.format : 'mp4' %}"
             },
-            "Next": "SourceAccessChoice"
+            "Next": "SourceAccessChoice",
+            "Comment": "embedding-trigger-handler check-access: with SourceMediaBucketArns set, the Mimir proxy in place (source proxy-in-place, its s3Uri returned), else the original (source direct-s3); blank: HeadObject on the original"
           },
           "SourceAccessChoice": {
             "Type": "Choice",
@@ -864,11 +868,11 @@
           },
           "OriginalFailedForEmbed": {
             "Type": "Choice",
-            "Comment": "StartEmbedding failed on an original read in place (not throttling): retry once with the staged Mimir proxy",
+            "Comment": "StartEmbedding failed on a video read in place, proxy or original (not throttling): retry once with the staged Mimir proxy",
             "Choices": [
               {
                 "Next": "DownloadVideoForEmbed",
-                "Condition": "{% $embedSource = 'direct-s3' %}"
+                "Condition": "{% $embedSource in ['proxy-in-place', 'direct-s3'] %}"
               }
             ],
             "Default": "EmbedFailed"
@@ -937,8 +941,8 @@
             "Choices": [
               {
                 "Next": "DownloadVideoForEmbed",
-                "Condition": "{% $embedStatus = 'Failed' and $embedSource = 'direct-s3' %}",
-                "Comment": "The embedding of an original read in place failed: retry once with the staged Mimir proxy"
+                "Condition": "{% $embedStatus = 'Failed' and $embedSource in ['proxy-in-place', 'direct-s3'] %}",
+                "Comment": "The embedding of a video read in place failed: retry once with the staged Mimir proxy"
               },
               {
                 "Next": "StoreNewEmbeddings",

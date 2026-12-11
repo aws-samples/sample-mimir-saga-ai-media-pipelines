@@ -1,5 +1,6 @@
-// Reading the original video in place from a customer media bucket
-// (SourceMediaBucketArns). The source-media.js files in
+// Reading the video in place from a customer media bucket
+// (SourceMediaBucketArns): the Mimir proxy first, then the original. The
+// source-media.js files in
 // lambda/{summarizer,chapterize,video-to-s3,transcribe,embedding-trigger}-handler
 // are identical copies (test/source-media-buckets.test.js checks it).
 //
@@ -43,8 +44,13 @@ function bucketAllowed(bucket, patterns) {
 // quota errors would fail the same way (the SDK has already retried them).
 const NOT_RETRIED_WITH_PROXY = new Set(['ThrottlingException', 'ServiceQuotaExceededException']);
 
+// The sources read in place from a customer bucket. A failed read of either is
+// retried once with the staged proxy ('staged-from-proxy'), which is not
+// retried again.
+const IN_PLACE_SOURCES = new Set(['proxy-in-place', 'direct-s3']);
+
 /**
- * Sends the Converse request for `location`. When Bedrock rejects an original
+ * Sends the Converse request for `location`. When Bedrock rejects a video
  * read in place (format, access, size...), logs why and sends it once more
  * with the staged Mimir proxy. Returns { response, location } with the
  * location that was used. Without a proxy to stage, Bedrock's error is thrown.
@@ -53,8 +59,9 @@ async function converseWithProxyFallback({ send, inputFor, location, stageProxy 
   try {
     return { response: await send(inputFor(location)), location };
   } catch (err) {
-    if (location.source !== 'direct-s3' || NOT_RETRIED_WITH_PROXY.has(err.name)) throw err;
-    console.warn(`Bedrock rejected the original at s3://${location.bucket}/${location.key} (${err.name}: ${err.message}); retrying once with the staged Mimir proxy`);
+    if (!IN_PLACE_SOURCES.has(location.source) || NOT_RETRIED_WITH_PROXY.has(err.name)) throw err;
+    const what = location.source === 'proxy-in-place' ? 'proxy' : 'original';
+    console.warn(`Bedrock rejected the ${what} at s3://${location.bucket}/${location.key} (${err.name}: ${err.message}); retrying once with the staged Mimir proxy`);
     let proxy;
     try {
       proxy = await stageProxy();
@@ -75,9 +82,12 @@ async function converseWithProxyFallback({ send, inputFor, location, stageProxy 
 //                    Ogg, WebM, WAV.
 //   nova-embeddings  Nova 2 Multimodal Embeddings async, video from S3: 2 GB;
 //                    MP4, MOV, MKV, WEBM, FLV, MPEG, MPG, WMV, 3GP.
+//   nova-video       Bedrock Converse video from S3 (Summarize, Chapterize;
+//                    used for the proxy only): 1 GB; the same formats.
 const IN_PLACE_LIMITS = {
   transcribe: { maxBytes: 2 * 1000 * 1000 * 1000, formats: ['amr', 'flac', 'm4a', 'mp3', 'mp4', 'ogg', 'webm', 'wav'] },
   'nova-embeddings': { maxBytes: 2 * 1000 * 1000 * 1000, formats: ['mp4', 'mov', 'mkv', 'webm', 'flv', 'mpeg', 'mpg', 'wmv', '3gp'] },
+  'nova-video': { maxBytes: NOVA_S3_VIDEO_MAX_BYTES, formats: ['mp4', 'mov', 'mkv', 'webm', 'flv', 'mpeg', 'mpg', 'wmv', '3gp'] },
 };
 
 function extensionOf(key) {
@@ -114,12 +124,85 @@ async function checkInPlace({ bucket, key, consumer, patterns, head }) {
   return { inPlace: true, format, bytes };
 }
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*).
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
+// S3 REST endpoint hosts: <bucket>.s3.<region>.amazonaws.com,
+// <bucket>.s3-<region>.amazonaws.com, <bucket>.s3.amazonaws.com (virtual-hosted)
+// and the same without a bucket (path-style). The region shape keeps
+// s3-website-*, s3-accesspoint and dualstack hosts out.
+const S3_HOST = /^(?:(.+)\.)?s3(?:[.-][a-z]{2}(?:-[a-z]+)+-\d+)?\.amazonaws\.com$/;
+const BUCKET_NAME = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+
+/**
+ * Returns { bucket, key } of an S3 object from its HTTPS URL (a pre-signed
+ * Mimir proxy URL), or null for any other host (CloudFront, Mimir...). The
+ * query string, which holds the signature, is dropped; the key is URL-decoded.
+ */
+function parseS3HttpUrl(url) {
+  const m = /^https?:\/\/([^/?#]+)(\/[^?#]*)?/i.exec(typeof url === 'string' ? url : '');
+  if (!m) return null;
+  const host = S3_HOST.exec(m[1].toLowerCase());
+  if (!host) return null;
+  let bucket = host[1];
+  let rawKey = (m[2] || '/').slice(1);
+  if (!bucket) {
+    const slash = rawKey.indexOf('/');
+    if (slash < 0) return null;
+    bucket = rawKey.slice(0, slash);
+    rawKey = rawKey.slice(slash + 1);
+  }
+  if (!BUCKET_NAME.test(bucket) || !rawKey) return null;
+  try {
+    return { bucket, key: decodeURIComponent(rawKey) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The video `consumer` reads in place, in order of preference:
+ *   1. the Mimir proxy (`proxyUrl`, a pre-signed S3 URL), source 'proxy-in-place':
+ *      a small H.264 MP4, so no size or codec risk;
+ *   2. the original s3://bucket/key, source 'direct-s3', when there is no
+ *      usable proxy (none yet, not an S3 URL, or it fails a check).
+ * Each passes checkInPlace. A blank pattern list reads nothing in place and
+ * makes no HeadObject call. Returns { inPlace: true, bucket, key, format,
+ * source } or { inPlace: false, reason }; the caller then stages the proxy.
+ */
+async function resolveInPlace({ proxyUrl, bucket, key, consumer, patterns, head }) {
+  if (!IN_PLACE_LIMITS[consumer]) throw new Error(`Unknown in-place consumer: ${consumer}`);
+  if (patterns.length === 0) return { inPlace: false, reason: 'SourceMediaBucketArns is blank' };
+  const proxy = await checkProxyInPlace({ proxyUrl, consumer, patterns, head });
+  if (proxy.inPlace) return proxy;
+  const original = await checkInPlace({ bucket, key, consumer, patterns, head });
+  if (original.inPlace) return { ...original, bucket, key, source: 'direct-s3' };
+  return { inPlace: false, reason: `proxy: ${proxy.reason}; original: ${original.reason}` };
+}
+
+// Step 1 of resolveInPlace on its own: the proxy object, through checkInPlace.
+async function checkProxyInPlace({ proxyUrl, consumer, patterns, head }) {
+  if (!proxyUrl) return { inPlace: false, reason: 'no Mimir proxy yet' };
+  const proxy = parseS3HttpUrl(proxyUrl);
+  if (!proxy) return { inPlace: false, reason: 'the proxy URL is not an S3 URL' };
+  const check = await checkInPlace({ ...proxy, consumer, patterns, head });
+  return check.inPlace ? { ...check, ...proxy, source: 'proxy-in-place' } : check;
+}
+
 module.exports = {
   NOVA_S3_VIDEO_MAX_BYTES,
   IN_PLACE_LIMITS,
+  IN_PLACE_SOURCES,
   sourceMediaBucketPatterns,
   globMatch,
   bucketAllowed,
   checkInPlace,
+  parseS3HttpUrl,
+  stripUrlQueries,
+  checkProxyInPlace,
+  resolveInPlace,
   converseWithProxyFallback,
 };

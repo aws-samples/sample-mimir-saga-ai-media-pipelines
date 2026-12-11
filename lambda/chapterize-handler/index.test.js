@@ -145,4 +145,39 @@ describe('chapterize-handler video source (SourceMediaBucketArns)', () => {
     assert.equal(out.chapters.length, 1);
     assert.deepEqual(sentCommands.map(uriOf).map((u) => u.split('/')[2]), ['src-bucket', 'staging-bucket']);
   });
+
+  it('reads the proxy in place first; a Bedrock rejection is retried once with the staged proxy; no signature is logged', async () => {
+    const S3_PROXY = 'https://src-proxy.s3.us-east-1.amazonaws.com/item-2/proxy_1.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc';
+    const lines = [];
+    for (const k of ['log', 'warn', 'error']) console[k] = (...a) => { lines.push(a.map(String).join(' ')); };
+    global.fetch = async (url) => (String(url) === S3_PROXY
+      ? { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) }
+      : { ok: false, status: 404, statusText: 'Not Found', json: async () => ({}) });
+    try {
+      converse = reply(CHAPTERS);
+      const e = withSource('src-bucket', 'clips/a.mov');
+      e.itemDetails.proxyUrl = S3_PROXY;
+      const first = await handler(e);
+      assert.equal(first.videoSource, 'proxy-in-place');
+      assert.equal(uriOf(sentCommands[0]), 's3://src-proxy/item-2/proxy_1.mp4');
+      assert.deepEqual(heads().map((c) => c.input.Bucket), ['src-proxy']);
+
+      sentCommands = [];
+      s3Commands = [];
+      let calls = 0;
+      converse = () => {
+        calls++;
+        if (calls === 1) throw Object.assign(new Error('Unable to read'), { name: 'ValidationException' });
+        return { output: { message: { content: [{ text: CHAPTERS }] } } };
+      };
+      const retried = await handler(e);
+      assert.equal(retried.videoSource, 'staged-from-proxy');
+      assert.deepEqual(sentCommands.map(uriOf).map((u) => u.split('/')[2]), ['src-proxy', 'staging-bucket']);
+      assert.deepEqual(heads().map((c) => c.input.Bucket), ['src-proxy'], 'the retry never tries the original');
+      assert.deepEqual(s3Commands.filter((c) => c.constructor.name === 'PutObjectCommand').map((c) => c.input.Bucket), ['staging-bucket']);
+      assert.ok(lines.length > 0 && lines.every((l) => !l.includes('X-Amz-')), lines.join('\n'));
+    } finally {
+      for (const k of ['log', 'warn', 'error']) console[k] = () => {};
+    }
+  });
 });

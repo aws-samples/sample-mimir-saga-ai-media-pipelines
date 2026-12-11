@@ -449,18 +449,28 @@ describe('check-access action', () => {
   const { HeadObjectCommand } = require('@aws-sdk/client-s3');
   let heads;
   let headResult;
-  async function check(s3Uri) {
+  let logs;
+  async function check(s3Uri, proxyUrl) {
     heads = [];
+    logs = [];
     mockSendFn = (command) => {
       assert.ok(command instanceof HeadObjectCommand);
       heads.push(command.input);
-      if (headResult instanceof Error) throw headResult;
-      return headResult;
+      const r = typeof headResult === 'function' ? headResult(command.input) : headResult;
+      if (r instanceof Error) throw r;
+      return r;
     };
     delete require.cache[require.resolve('./index')];
     const { handler } = require('./index');
-    return handler({ action: 'check-access', s3Uri });
+    const log = console.log;
+    console.log = (...a) => { logs.push(a.join(' ')); };
+    try {
+      return await handler({ action: 'check-access', s3Uri, proxyUrl });
+    } finally {
+      console.log = log;
+    }
   }
+  const PROXY = 'https://mimir-kelda-wwmt-2456-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc';
   beforeEach(() => { headResult = { ContentLength: 5e8 }; });
   afterEach(() => { delete process.env.SOURCE_MEDIA_BUCKETS; });
 
@@ -469,6 +479,34 @@ describe('check-access action', () => {
     headResult = { ContentLength: 3e9 };
     assert.deepStrictEqual(await check('s3://any-bucket/a/clip.mov'), { accessible: true, s3Uri: 's3://any-bucket/a/clip.mov' });
     assert.deepStrictEqual(heads, [{ Bucket: 'any-bucket', Key: 'a/clip.mov' }]);
+  });
+
+  it('blank: a proxy URL is ignored (HeadObject on the original only, no source)', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = '[]';
+    assert.deepStrictEqual(await check('s3://any-bucket/a/clip.mp4', PROXY), { accessible: true, s3Uri: 's3://any-bucket/a/clip.mp4' });
+    assert.deepStrictEqual(heads, [{ Bucket: 'any-bucket', Key: 'a/clip.mp4' }]);
+  });
+
+  it('set: the proxy in a listed bucket is read in place first, and the log has no signature', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*","mimir-kelda-*"]';
+    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4', PROXY),
+      { accessible: true, s3Uri: 's3://mimir-kelda-wwmt-2456-us-east-1/item-1/proxy_1.mp4', source: 'proxy-in-place' });
+    assert.deepStrictEqual(heads, [{ Bucket: 'mimir-kelda-wwmt-2456-us-east-1', Key: 'item-1/proxy_1.mp4' }]);
+    assert.ok(logs.length > 0);
+    assert.ok(logs.every((l) => !l.includes('X-Amz-')), logs.join('\n'));
+  });
+
+  it('set: an unusable proxy (unlisted, not S3, HeadObject fails) falls back to the original', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*","mimir-kelda-*"]';
+    const original = { accessible: true, s3Uri: 's3://mimir-upload-a/clip.mp4', source: 'direct-s3' };
+    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4', 'https://other.s3.us-east-1.amazonaws.com/p.mp4?X-Amz-Signature=x'), original);
+    assert.deepStrictEqual(heads, [{ Bucket: 'mimir-upload-a', Key: 'clip.mp4' }]);
+    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4', 'https://d111.cloudfront.net/p.mp4?Signature=x'), original);
+    assert.equal(heads.length, 1);
+    headResult = ({ Bucket }) => (Bucket.startsWith('mimir-kelda') ? Object.assign(new Error('denied'), { name: 'Forbidden' }) : { ContentLength: 5e8 });
+    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4', PROXY), original);
+    assert.deepStrictEqual(heads.map((h) => h.Bucket), ['mimir-kelda-wwmt-2456-us-east-1', 'mimir-upload-a']);
+    assert.ok(logs.every((l) => !l.includes('X-Amz-')), logs.join('\n'));
   });
 
   it('set: a listed .mp4 within 2 GB is read in place', async () => {
@@ -486,6 +524,7 @@ describe('check-access action', () => {
     headResult = { ContentLength: 2e9 + 1 };
     assert.equal((await check('s3://mimir-upload-a/clip.mp4')).accessible, false);
     headResult = Object.assign(new Error('denied'), { name: 'Forbidden' });
-    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4'), { accessible: false, reason: 'HeadObject failed (Forbidden)' });
+    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4'),
+      { accessible: false, reason: 'proxy: no Mimir proxy yet; original: HeadObject failed (Forbidden)' });
   });
 });

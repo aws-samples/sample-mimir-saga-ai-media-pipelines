@@ -1,7 +1,7 @@
 const { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const { TranscribeClient, StartTranscriptionJobCommand, GetTranscriptionJobCommand } = require('@aws-sdk/client-transcribe');
 const { costWorkflow, jobTags } = require('./cost-allocation');
-const { sourceMediaBucketPatterns, checkInPlace } = require('./source-media');
+const { sourceMediaBucketPatterns, resolveInPlace } = require('./source-media');
 const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
 
 const s3Client = new S3Client();
@@ -110,27 +110,35 @@ function parseS3Uri(s3Uri) {
  * or must first stage the proxy into our own bucket (cross-account testing).
  */
 //
-// With SOURCE_MEDIA_BUCKETS set, the object must also be in a listed bucket
-// and within Amazon Transcribe's format and size limits (source-media.js);
-// a bucket outside the list gets no HeadObject. Blank: HeadObject only, as
-// before that setting.
+// With SOURCE_MEDIA_BUCKETS set, the Mimir proxy object named by `proxyUrl`
+// is tried first (source 'proxy-in-place', its s3Uri returned), then the
+// original (source 'direct-s3'); each must be in a listed bucket and within
+// Amazon Transcribe's format and size limits (source-media.js resolveInPlace),
+// and a bucket outside the list gets no HeadObject. Blank: HeadObject on the
+// original only, as before that setting.
 async function handleCheckAccess(event) {
-  const { s3Uri } = event;
+  const { s3Uri, proxyUrl } = event;
   const parsed = parseS3Uri(s3Uri);
   if (!parsed) {
     return { accessible: false, reason: 'invalid or empty s3Uri' };
   }
   const patterns = sourceMediaBucketPatterns();
   if (patterns.length > 0) {
-    const check = await checkInPlace({
+    const check = await resolveInPlace({
+      proxyUrl,
       bucket: parsed.bucket,
       key: parsed.key,
       consumer: 'transcribe',
       patterns,
       head: (Bucket, Key) => s3Client.send(new HeadObjectCommand({ Bucket, Key })),
     });
-    console.log(check.inPlace ? `S3 access confirmed: ${s3Uri} (source: direct-s3)` : `Not reading ${s3Uri} in place: ${check.reason}`);
-    return check.inPlace ? { accessible: true, s3Uri, source: 'direct-s3' } : { accessible: false, reason: check.reason };
+    if (!check.inPlace) {
+      console.log(`Not reading in place: ${check.reason}`);
+      return { accessible: false, reason: check.reason };
+    }
+    const inPlaceUri = `s3://${check.bucket}/${check.key}`;
+    console.log(`S3 access confirmed: ${inPlaceUri} (source: ${check.source})`);
+    return { accessible: true, s3Uri: inPlaceUri, source: check.source };
   }
   try {
     await s3Client.send(new HeadObjectCommand({ Bucket: parsed.bucket, Key: parsed.key }));

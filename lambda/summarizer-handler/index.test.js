@@ -8,7 +8,7 @@
 // Bedrock, S3 and Secrets Manager are in-process fakes and fetch is stubbed,
 // so nothing touches AWS or Mimir. The stub also records every request, which
 // proves the handler itself never writes to Mimir.
-const { describe, it, before, beforeEach, after } = require('node:test');
+const { describe, it, before, beforeEach, after, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('node:module');
 
@@ -204,6 +204,104 @@ describe('summarizer-handler video source (SourceMediaBucketArns)', () => {
     assert.equal(videoOf(sentCommands[0]).source.s3Location.uri, 's3://src-bucket/clips/a.mov');
     assert.match(videoOf(sentCommands[1]).source.s3Location.uri, /^s3:\/\/staging-bucket\/summarizer\//);
     assertNoMimirWrite();
+  });
+});
+
+describe('summarizer-handler proxy first (SourceMediaBucketArns lists the proxy bucket)', () => {
+  const S3_PROXY = 'https://mimir-kelda-wwmt-2456-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2Fx&X-Amz-Signature=abc';
+  const PROXY_URI = 's3://mimir-kelda-wwmt-2456-us-east-1/item-1/proxy_1.mp4';
+  const ORIGINAL = { ingestSourceS3Bucket: 'mimir-upload-wrgb-7473-us-east-1', ingestSourceFullPath: 'clips/a.mov' };
+  const withProxy = () => {
+    const e = event();
+    Object.assign(e.itemDetails, ORIGINAL, { proxyUrl: S3_PROXY, mimirDetails: { proxy: S3_PROXY } });
+    return e;
+  };
+  const heads = () => s3Commands.filter((c) => c.constructor.name === 'HeadObjectCommand').map((c) => c.input.Bucket);
+  const puts = () => s3Commands.filter((c) => c.constructor.name === 'PutObjectCommand');
+  const videoOf = (cmd) => cmd.input.messages[0].content[0].video;
+  const denyProxy = (cmd) => {
+    if (cmd.input.Bucket.startsWith('mimir-kelda')) throw Object.assign(new Error('Forbidden'), { name: 'Forbidden' });
+    return { ContentLength: 141e6 };
+  };
+  let proxyHandler;
+  let lines;
+  const load = (patterns) => {
+    const saved = process.env.SOURCE_MEDIA_BUCKETS;
+    process.env.SOURCE_MEDIA_BUCKETS = patterns;
+    delete require.cache[require.resolve('./index.js')];
+    const h = require('./index.js').handler;
+    process.env.SOURCE_MEDIA_BUCKETS = saved;
+    delete require.cache[require.resolve('./index.js')];
+    return h;
+  };
+  before(() => { proxyHandler = load('["src-*","mimir-upload-*","mimir-kelda-*"]'); });
+  beforeEach(() => {
+    const serve = global.fetch;
+    global.fetch = async (url, init) => (String(url) === S3_PROXY
+      ? (requests.push({ url: String(url), method: 'GET' }), { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) })
+      : serve(url, init));
+    lines = [];
+    for (const k of ['log', 'warn', 'error']) console[k] = (...a) => { lines.push(a.map(String).join(' ')); };
+  });
+  afterEach(() => { for (const k of ['log', 'warn', 'error']) console[k] = () => {}; });
+  const noSignatureLogged = () => assert.ok(lines.length > 0 && lines.every((l) => !l.includes('X-Amz-')), lines.join('\n'));
+
+  it('reads the proxy in place first: no download, no staging write, the original is not touched', async () => {
+    converse = reply('Summary.');
+    const out = await proxyHandler(withProxy());
+    assert.equal(out.videoSource, 'proxy-in-place');
+    assert.deepEqual(heads(), ['mimir-kelda-wwmt-2456-us-east-1']);
+    assert.equal(puts().length, 0);
+    assert.deepEqual(requests.filter((r) => r.url === S3_PROXY), []);
+    assert.deepEqual(videoOf(sentCommands[0]), { format: 'mp4', source: { s3Location: { uri: PROXY_URI } } });
+    noSignatureLogged();
+  });
+
+  it('falls back to the original when the proxy HeadObject fails', async () => {
+    headObject = denyProxy;
+    converse = reply('Summary.');
+    const out = await proxyHandler(withProxy());
+    assert.equal(out.videoSource, 'direct-s3');
+    assert.deepEqual(heads(), ['mimir-kelda-wwmt-2456-us-east-1', 'mimir-upload-wrgb-7473-us-east-1']);
+    assert.equal(videoOf(sentCommands[0]).source.s3Location.uri, 's3://mimir-upload-wrgb-7473-us-east-1/clips/a.mov');
+    noSignatureLogged();
+  });
+
+  it('stages the proxy when neither is readable', async () => {
+    headObject = () => { throw Object.assign(new Error('Forbidden'), { name: 'Forbidden' }); };
+    converse = reply('Summary.');
+    const out = await proxyHandler(withProxy());
+    assert.equal(out.videoSource, 'staged-from-proxy');
+    assert.equal(puts().length, 1);
+    assert.equal(puts()[0].input.Bucket, 'staging-bucket');
+    noSignatureLogged();
+  });
+
+  it('retries a Bedrock rejection of the proxy in place once with the staged proxy, never the original', async () => {
+    let calls = 0;
+    converse = () => {
+      calls++;
+      if (calls === 1) throw Object.assign(new Error('Unable to read'), { name: 'ValidationException' });
+      return { output: { message: { content: [{ text: 'Summary from staged proxy.' }] } } };
+    };
+    const out = await proxyHandler(withProxy());
+    assert.equal(out.videoSource, 'staged-from-proxy');
+    assert.equal(sentCommands.length, 2);
+    assert.equal(videoOf(sentCommands[0]).source.s3Location.uri, PROXY_URI);
+    assert.match(videoOf(sentCommands[1]).source.s3Location.uri, /^s3:\/\/staging-bucket\/summarizer\//);
+    assert.deepEqual(heads(), ['mimir-kelda-wwmt-2456-us-east-1'], 'no HeadObject on the original');
+    assert.deepEqual(puts().map((c) => c.input.Bucket), ['staging-bucket'], 'the only write is to staging');
+    assertNoMimirWrite();
+    noSignatureLogged();
+  });
+
+  it('blank SourceMediaBucketArns: the S3 proxy URL is ignored and the original gets its HeadObject, as before', async () => {
+    const blankHandler = load('[]');
+    converse = reply('Summary.');
+    const out = await blankHandler(withProxy());
+    assert.equal(out.videoSource, 'direct-s3');
+    assert.deepEqual(heads(), ['mimir-upload-wrgb-7473-us-east-1']);
+    noSignatureLogged();
   });
 });
 

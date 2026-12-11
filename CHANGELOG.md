@@ -18,9 +18,11 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 - `SourceMediaBucketArns` (Terraform `source_media_bucket_arns`): customer
   media buckets that Summarize, Chapterize, Embed Video Content and the Rough
-  Cut actions (Generate VO, VOSOT, AI VO, Package) read the original video
-  from in place, as comma-separated bucket ARNs with IAM wildcards allowed
-  (for example `arn:aws:s3:::mimir-upload-*`). Five Lambda roles get
+  Cut actions (Generate VO, VOSOT, AI VO, Package) read the video from in
+  place, Mimir's proxy first and the original when there is no usable
+  proxy, as comma-separated bucket ARNs with IAM wildcards allowed (for
+  example `arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*`, the
+  original and the proxy buckets). Five Lambda roles get
   `s3:GetObject` on `<arn>/*` only: Summarize and Chapterize (the Nova call),
   `video-to-s3-handler` (the `HeadObject` that decides), `transcribe-handler`
   (Amazon Transcribe reads the media as the caller) and
@@ -63,29 +65,45 @@ upgrade to that version; a version without it needs only a redeploy. The
   Markdown headings, bold and bullets; Nova Pro already answered in plain
   prose.
 
-- With `SourceMediaBucketArns` set, a step reads the original in place only
-  when its bucket matches an entry, its extension is a format the reading
-  service takes, `HeadObject` succeeds and it is within the service's size
-  limit: 1 GB for the Summarize and Chapterize Nova call, 2 GB for Amazon
-  Transcribe (AMR, FLAC, M4A, MP3, MP4, Ogg, WebM, WAV) and for Nova
-  embeddings (MP4, MOV, MKV, WEBM, FLV, MPEG, MPG, WMV, 3GP). Otherwise it
-  stages the Mimir proxy, as before. A bucket that matches no entry gets no
-  `HeadObject`.
+- With `SourceMediaBucketArns` set, a step tries, in order: Mimir's proxy
+  in place (`source: proxy-in-place`), the original in place
+  (`source: direct-s3`) when there is no usable proxy, then the staged
+  proxy (`source: staged-from-proxy`), as before. The proxy is a small
+  H.264 MP4, so it carries no size or codec risk. Its bucket and key come
+  from the pre-signed proxy URL when that is an S3 URL (virtual-hosted,
+  legacy global or path-style; the key URL-decoded, the query string
+  ignored); a CloudFront or Mimir URL is not read in place. Each object is
+  read in place only when its bucket matches an entry, its extension is a
+  format the reading service takes, `HeadObject` succeeds and it is within
+  the service's size limit: 1 GB for the Summarize and Chapterize Nova
+  call, 2 GB for Amazon Transcribe (AMR, FLAC, M4A, MP3, MP4, Ogg, WebM,
+  WAV) and for Nova embeddings (MP4, MOV, MKV, WEBM, FLV, MPEG, MPG, WMV,
+  3GP). A bucket that matches no entry gets no `HeadObject`. Reframe and
+  Reframe + Graphics still render the high-resolution original through
+  MediaConvert.
 - Embed Video Content (`StageVideoToS3`) and the Rough Cut Transcribe step
   (`TranscribeAssets` `DownloadVideo`) ask `video-to-s3-handler` for the
-  video with their service's limits; it returns the original's S3 URI
-  (`source: direct-s3`) and writes nothing, or stages the proxy
-  (`source: staged-from-proxy`). The embedding job is sent the original's
-  format (for example `mov`). In Rough Cut, a readable original no longer
-  needs Mimir's proxy, so an item Mimir is still processing is transcribed
-  instead of failing with `no proxy yet`.
-- When a service cannot use an original read in place (Bedrock rejects it,
-  the embedding job fails, Amazon Transcribe refuses or fails the job), the
-  step retries once with the staged proxy. Throttling and quota errors
-  (`ThrottlingException`, `ServiceQuotaExceededException`, Transcribe
-  `LimitExceededException`) are not retried this way. The executions record
-  which video was used (`videoSource`, `transcribeVideo.source`,
-  `stageResult.Payload.source`).
+  video with their service's limits; it returns the proxy's or the
+  original's S3 URI and writes nothing, or stages the proxy. The
+  `check-access` steps (Summarize and Chapterize Transcribe fallback, Rough
+  Cut `EnsureEmbeddings`) get the proxy URL too and return the S3 URI to
+  use. The embedding job is sent the video's format (for example `mov`). In
+  Rough Cut, a readable original no longer needs Mimir's proxy, so an item
+  Mimir is still processing is transcribed instead of failing with
+  `no proxy yet`.
+- When a service cannot use a video read in place, proxy or original
+  (Bedrock rejects it, the embedding job fails, Amazon Transcribe refuses or
+  fails the job), the step retries once with the staged proxy; after a
+  failed proxy read it does not try the original. Throttling and quota
+  errors (`ThrottlingException`, `ServiceQuotaExceededException`,
+  Transcribe `LimitExceededException`) are not retried this way. The
+  executions record which video was used (`videoSource`,
+  `transcribeVideo.source`, `stageResult.Payload.source`).
+- Logs no longer print the query string (the signature) of a pre-signed
+  Mimir URL: the Summarize, Chapterize and vertical-reframe event dumps and
+  the `mimir-details-handler` response dump show URLs with
+  `?<query omitted>`, and the in-place steps name the proxy as
+  `s3://bucket/key`.
 - With `SourceMediaBucketArns` blank, nothing changes: Embed and the Rough
   Cut Transcribe step stage the proxy with no `HeadObject`, and the existing
   `check-access` steps (Summarize and Chapterize Transcribe fallback, Rough

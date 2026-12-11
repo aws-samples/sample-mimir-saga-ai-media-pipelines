@@ -4,12 +4,17 @@
 // state machines (state-machines/*.asl.json, shared by CDK and Terraform):
 //  - Embed and the Rough Cut TranscribeAssets Map ask video-to-s3-handler for
 //    the video with their consumer's limits ('nova-embeddings',
-//    'transcribe') and the item's ingest source fields; the handler returns
-//    the original (source 'direct-s3') or stages the proxy;
-//  - a job that used an original and failed for a reason other than
-//    throttling or quota is retried once with the staged Mimir proxy: the
-//    retry is reached only while the source is 'direct-s3', and the retry
-//    step stages (forceStage, or no ingest fields), so it cannot loop;
+//    'transcribe'), the Mimir proxy URL and the item's ingest source fields;
+//    the handler returns the proxy in place (source 'proxy-in-place'), else
+//    the original (source 'direct-s3'), or stages the proxy;
+//  - the check-access steps (Rough Cut EnsureEmbeddings, Summarize/Chapterize
+//    Transcribe fallback) get the Mimir proxy URL too and use the s3Uri that
+//    check-access returns;
+//  - a job that read a video in place (either source) and failed for a reason
+//    other than throttling or quota is retried once with the staged Mimir
+//    proxy: the retry is reached only while the source is 'proxy-in-place' or
+//    'direct-s3', and the retry step stages (forceStage, or no ingest fields),
+//    so it cannot loop and never tries the original after the proxy;
 //  - the staged-copy caches (CheckExistingVideo, CheckStagedVideo,
 //    CheckVideoFor*) still ask transcribe-handler check-video, which lists
 //    only the staging bucket's videos/<itemId>/ prefix;
@@ -25,6 +30,8 @@ const read = (f) => JSON.parse(fs.readFileSync(path.join(SM_DIR, f), 'utf-8'));
 const mapStates = (d, name) => (d.States[name].ItemProcessor || d.States[name].Iterator).States;
 const THROTTLE_BEDROCK = ['ThrottlingException', 'ServiceQuotaExceededException'];
 const THROTTLE_TRANSCRIBE = ['LimitExceededException', 'ThrottlingException', 'ServiceQuotaExceededException'];
+const IN_PLACE = "['proxy-in-place', 'direct-s3']";
+const inPlaceOr = (variable) => ({ Or: [{ Variable: variable, StringEquals: 'proxy-in-place' }, { Variable: variable, StringEquals: 'direct-s3' }] });
 
 describe('Embed Video Content', () => {
   for (const f of ['embed-video-content.asl.json', 'embed-video-content.embeddings-filter.asl.json']) {
@@ -46,13 +53,13 @@ describe('Embed Video Content', () => {
         assert.equal(p['source.$'], '$.stageResult.Payload.source');
       });
 
-      it('retries a failed original once with the staged proxy, never on throttling', () => {
+      it('retries a failed in-place read (proxy or original) once with the staged proxy, never on throttling', () => {
         assert.deepEqual(S.TriggerEmbedding.Catch[0].ErrorEquals, THROTTLE_BEDROCK);
         assert.equal(S.TriggerEmbedding.Catch[0].Next, 'EmbeddingFailed');
         assert.equal(S.TriggerEmbedding.Catch[1].Next, 'OriginalFailedChoice');
         assert.equal(S.EmbeddingStatusChoice.Choices.find((c) => c.StringEquals === 'Failed').Next, 'OriginalFailedChoice');
         assert.deepEqual(S.OriginalFailedChoice.Choices,
-          [{ Variable: '$.stageResult.Payload.source', StringEquals: 'direct-s3', Next: 'ForceStageProxy' }]);
+          [{ ...inPlaceOr('$.stageResult.Payload.source'), Next: 'ForceStageProxy' }]);
         assert.equal(S.OriginalFailedChoice.Default, 'EmbeddingFailed');
         assert.equal(S.ForceStageProxy.Result, true);
         assert.equal(S.ForceStageProxy.ResultPath, '$.forceStage');
@@ -93,14 +100,19 @@ describe('Rough Cut (rough-cut-timeline.asl.json)', () => {
       assert.equal(T.DownloadVideo.Assign.videoSource, '{% $states.result.Payload.source %}');
     });
 
-    it('retries a failed original once with the staged proxy, never on throttling', () => {
+    it('DownloadVideo passes the Mimir proxy URL, so video-to-s3 tries the proxy in place first', () => {
+      assert.equal(T.DownloadVideo.Arguments.Payload.proxyUrl, '{% $proxyUrl %}');
+      assert.equal(T.GetMimirDetailsForDownload.Assign.proxyUrl, '{% $states.result.Payload.proxyUrl %}');
+    });
+
+    it('retries a failed in-place read (proxy or original) once with the staged proxy, never on throttling', () => {
       assert.deepEqual(T.StartTranscribeJob.Catch[0].ErrorEquals, THROTTLE_TRANSCRIBE);
       assert.equal(T.StartTranscribeJob.Catch[0].Next, 'SkipFailedAsset');
       assert.equal(T.StartTranscribeJob.Catch[1].Next, 'OriginalFailedForTranscribe');
-      assert.equal(T.OriginalFailedForTranscribe.Choices[0].Condition, "{% $videoSource = 'direct-s3' %}");
+      assert.equal(T.OriginalFailedForTranscribe.Choices[0].Condition, `{% $videoSource in ${IN_PLACE} %}`);
       assert.equal(T.OriginalFailedForTranscribe.Default, 'SkipFailedAsset');
       const retry = T.TranscribeStatusChoice.Choices.find((c) => c.Next === 'StageProxyForTranscribe');
-      assert.equal(retry.Condition, "{% $transcribeStatus = 'FAILED' and $videoSource = 'direct-s3' %}");
+      assert.equal(retry.Condition, `{% $transcribeStatus = 'FAILED' and $videoSource in ${IN_PLACE} %}`);
       const r = T.StageProxyForTranscribe;
       assert.deepEqual(r.Arguments.Payload, { proxyUrl: '{% $proxyUrl %}', id: '{% $mimirItemId %}', forceStage: true });
       assert.equal(r.Assign.videoSource, '{% $states.result.Payload.source %}');
@@ -116,10 +128,18 @@ describe('Rough Cut (rough-cut-timeline.asl.json)', () => {
   describe('EnsureEmbeddings', () => {
     const E = mapStates(d, 'EnsureEmbeddings');
 
-    it('marks an original direct-s3 only when check-access says so (SourceMediaBucketArns set)', () => {
+    it('marks a video read in place only when check-access says so (SourceMediaBucketArns set)', () => {
       assert.equal(E.CheckSourceAccess.Arguments.Payload.action, 'check-access');
       assert.equal(E.CheckSourceAccess.Assign.embedSource, "{% $states.result.Payload.source ? $states.result.Payload.source : '' %}");
       assert.equal(E.CheckVideoInStaging.Assign.embedSource, '');
+    });
+
+    it('check-access gets the Mimir proxy only (never the highRes fallback) and its s3Uri is the one embedded', () => {
+      assert.equal(E.CheckVideoInStaging.Assign.mimirProxyUrl, "{% $states.result.Payload.proxyUrl ? $states.result.Payload.proxyUrl : '' %}");
+      assert.equal(E.CheckSourceAccess.Arguments.Payload.proxyUrl, '{% $mimirProxyUrl %}');
+      assert.equal(E.CheckSourceAccess.Arguments.Payload.s3Uri, '{% $sourceS3Uri %}');
+      assert.equal(E.CheckSourceAccess.Assign.sourceS3Uri, '{% $states.result.Payload.accessible = true ? $states.result.Payload.s3Uri : $sourceS3Uri %}');
+      assert.equal(E.StartEmbedding.Arguments.Payload.s3Uri, '{% $sourceS3Uri %}');
     });
 
     it('the staged-copy cache is check-video, and a staged copy is never treated as the original', () => {
@@ -131,14 +151,14 @@ describe('Rough Cut (rough-cut-timeline.asl.json)', () => {
       assert.deepEqual(Object.keys(E.DownloadVideoForEmbed.Arguments.Payload).sort(), ['id', 'proxyUrl']);
     });
 
-    it('retries a failed original once with the staged proxy, never on throttling', () => {
+    it('retries a failed in-place read (proxy or original) once with the staged proxy, never on throttling', () => {
       assert.deepEqual(E.StartEmbedding.Catch[0].ErrorEquals, THROTTLE_BEDROCK);
       assert.equal(E.StartEmbedding.Catch[0].Next, 'EmbedFailed');
       assert.equal(E.StartEmbedding.Catch[1].Next, 'OriginalFailedForEmbed');
       assert.equal(E.OriginalFailedForEmbed.Choices[0].Next, 'DownloadVideoForEmbed');
-      assert.equal(E.OriginalFailedForEmbed.Choices[0].Condition, "{% $embedSource = 'direct-s3' %}");
+      assert.equal(E.OriginalFailedForEmbed.Choices[0].Condition, `{% $embedSource in ${IN_PLACE} %}`);
       const retry = E.EmbedStatusChoice.Choices.find((c) => c.Next === 'DownloadVideoForEmbed');
-      assert.equal(retry.Condition, "{% $embedStatus = 'Failed' and $embedSource = 'direct-s3' %}");
+      assert.equal(retry.Condition, `{% $embedStatus = 'Failed' and $embedSource in ${IN_PLACE} %}`);
       assert.equal(E.StartEmbedding.Arguments.Payload.format, '{% $sourceFormat %}');
       assert.equal(E.StoreNewEmbeddings.Output.videoSource, '{% $embedSource %}');
     });
@@ -146,27 +166,47 @@ describe('Rough Cut (rough-cut-timeline.asl.json)', () => {
 });
 
 describe('Summarize and Chapterize Transcribe fallback', () => {
-  for (const [f, map, sfx, start, complete, failed, check, src] of [
-    ['summarize-content.asl.json', 'ProcessItemsSummarizer', 'ForTranscript', 'StartTranscribeForSummary', 'TranscribeCompleteChoice', 'SummaryFailed', 'CheckVideoForTranscript', 'UseSourceVideoUri'],
-    ['chapterize-content.asl.json', 'ProcessItemsChapterize', 'ForChapters', 'StartTranscribeForChapters', 'TranscribeCompleteChoiceChapters', 'ChapterizeFailed', 'CheckVideoForChapters', 'UseSourceVideoUriChapters'],
+  for (const [f, map, sfx, start, complete, failed, check, src, proxySrc] of [
+    ['summarize-content.asl.json', 'ProcessItemsSummarizer', 'ForTranscript', 'StartTranscribeForSummary', 'TranscribeCompleteChoice', 'SummaryFailed', 'CheckVideoForTranscript', 'UseSourceVideoUri', 'UseProxyVideoUri'],
+    ['chapterize-content.asl.json', 'ProcessItemsChapterize', 'ForChapters', 'StartTranscribeForChapters', 'TranscribeCompleteChoiceChapters', 'ChapterizeFailed', 'CheckVideoForChapters', 'UseSourceVideoUriChapters', 'UseProxyVideoUriChapters'],
   ]) {
-    it(`${f}: an original Transcribe could not use is retried once through the staged copy or proxy`, () => {
+    it(`${f}: check-access gets the proxy URL ('' when none), and a proxy in place uses the s3Uri it returns`, () => {
+      const P = mapStates(read(f), map);
+      const build = P[`BuildSourceUri${sfx}`];
+      assert.equal(build.QueryLanguage, 'JSONata');
+      assert.match(build.Output, /'proxyUrl': \$states\.input\.proxyUrl \? \$states\.input\.proxyUrl : ''/);
+      assert.equal(P[build.Next].Parameters['proxyUrl.$'], '$.transcribeSource.proxyUrl');
+      assert.equal(P[build.Next].Parameters['s3Uri.$'], '$.transcribeSource.value');
+      const choice = P[P[build.Next].Next];
+      assert.deepEqual(choice.Choices[0], { And: [
+        { Variable: '$.sourceAccess.accessible', BooleanEquals: true },
+        { Variable: '$.sourceAccess.source', IsPresent: true },
+        { Variable: '$.sourceAccess.source', StringEquals: 'proxy-in-place' },
+      ], Next: proxySrc });
+      assert.equal(choice.Choices[1].Next, src, 'a blank-setting result (no source) still takes the original path');
+      assert.deepEqual(P[proxySrc].Parameters, { 'value.$': '$.sourceAccess.s3Uri', source: 'proxy-in-place' });
+      assert.equal(P[proxySrc].Next, start);
+      assert.equal(P[src].Next, start);
+    });
+
+    it(`${f}: a video in place Transcribe could not use is retried once through the staged copy or proxy`, () => {
       const P = mapStates(read(f), map);
       assert.equal(P[src].Parameters.source, 'direct-s3');
       assert.deepEqual(P[start].Catch[0].ErrorEquals, THROTTLE_TRANSCRIBE);
       assert.equal(P[start].Catch[0].Next, failed);
       assert.equal(P[start].Catch[1].Next, `OriginalFailed${sfx}`);
-      assert.deepEqual(P[`OriginalFailed${sfx}`].Choices,
-        [{ Variable: '$.transcribeVideo.source', StringEquals: 'direct-s3', Next: check }]);
+      assert.deepEqual(P[`OriginalFailed${sfx}`].Choices, [{ ...inPlaceOr('$.transcribeVideo.source'), Next: check }]);
       assert.equal(P[`OriginalFailed${sfx}`].Default, failed);
       const retry = P[complete].Choices.find((c) => c.Next === check);
       assert.deepEqual(retry.And, [
         { Variable: '$.transcribeStatus.status', StringEquals: 'FAILED' },
-        { Variable: '$.transcribeVideo.source', StringEquals: 'direct-s3' },
+        inPlaceOr('$.transcribeVideo.source'),
       ]);
       // Every other way into StartTranscribe sets a staged source, so the retry runs once.
       const sources = Object.values(P).filter((s) => s.Type === 'Pass' && s.ResultPath === '$.transcribeVideo').map((s) => s.Parameters.source);
-      assert.deepEqual(sources.sort(), ['direct-s3', 'staged-cache', 'staged-from-proxy']);
+      assert.deepEqual(sources.sort(), ['direct-s3', 'proxy-in-place', 'staged-cache', 'staged-from-proxy']);
+      // The retry target lists the staging bucket, then downloads the proxy: it never checks the original again.
+      assert.equal(P[check].Parameters.action, 'check-video');
     });
   }
 });

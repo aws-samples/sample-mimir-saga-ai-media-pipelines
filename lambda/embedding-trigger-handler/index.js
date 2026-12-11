@@ -1,7 +1,7 @@
 const { BedrockRuntimeClient, StartAsyncInvokeCommand, GetAsyncInvokeCommand } = require('@aws-sdk/client-bedrock-runtime');
 const { S3Client, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const { handleFilter } = require('./filter');
-const { IN_PLACE_LIMITS, sourceMediaBucketPatterns, checkInPlace } = require('./source-media');
+const { IN_PLACE_LIMITS, sourceMediaBucketPatterns, resolveInPlace } = require('./source-media');
 
 const bedrockClient = new BedrockRuntimeClient();
 const s3Client = new S3Client();
@@ -107,13 +107,15 @@ function parseS3Uri(s3Uri) {
  * Checks if we have read access to an S3 URI by performing a HeadObject call.
  * Returns { accessible: true, s3Uri } if accessible, { accessible: false } otherwise.
  *
- * With SOURCE_MEDIA_BUCKETS set, the object must also be in a listed bucket
- * and within the Nova embeddings format and size limits (source-media.js), and
- * the result carries its format; a bucket outside the list gets no HeadObject.
- * Blank: HeadObject only, as before that setting.
+ * With SOURCE_MEDIA_BUCKETS set, the Mimir proxy object named by `proxyUrl`
+ * is tried first (source 'proxy-in-place', its s3Uri returned), then the
+ * original (source 'direct-s3'); each must be in a listed bucket and within
+ * the Nova embeddings format and size limits (source-media.js resolveInPlace),
+ * and the result carries its format; a bucket outside the list gets no
+ * HeadObject. Blank: HeadObject on the original only, as before that setting.
  */
 async function handleCheckAccess(event) {
-  const { s3Uri } = event;
+  const { s3Uri, proxyUrl } = event;
 
   if (!s3Uri) {
     return { accessible: false, reason: 'no s3Uri provided' };
@@ -126,17 +128,21 @@ async function handleCheckAccess(event) {
 
   const patterns = sourceMediaBucketPatterns();
   if (patterns.length > 0) {
-    const check = await checkInPlace({
+    const check = await resolveInPlace({
+      proxyUrl,
       bucket: parsed.bucket,
       key: parsed.key,
       consumer: 'nova-embeddings',
       patterns,
       head: (Bucket, Key) => s3Client.send(new HeadObjectCommand({ Bucket, Key })),
     });
-    console.log(check.inPlace ? `S3 access confirmed: ${s3Uri} (source: direct-s3)` : `Not reading ${s3Uri} in place: ${check.reason}`);
-    return check.inPlace
-      ? { accessible: true, s3Uri, source: 'direct-s3', format: check.format }
-      : { accessible: false, reason: check.reason };
+    if (!check.inPlace) {
+      console.log(`Not reading in place: ${check.reason}`);
+      return { accessible: false, reason: check.reason };
+    }
+    const inPlaceUri = `s3://${check.bucket}/${check.key}`;
+    console.log(`S3 access confirmed: ${inPlaceUri} (source: ${check.source})`);
+    return { accessible: true, s3Uri: inPlaceUri, source: check.source, format: check.format };
   }
 
   try {

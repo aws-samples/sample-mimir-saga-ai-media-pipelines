@@ -400,8 +400,15 @@ async function createCompositedJob(croppedVideoUri, overlayS3Uri, outputBucket, 
   };
 }
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
 exports.handler = async (event) => {
-  console.log('Vertical reframe handler received:', JSON.stringify(event, null, 2));
+  console.log('Vertical reframe handler received:', JSON.stringify(event, stripUrlQueries, 2));
 
   const action = event.action || 'start';
 

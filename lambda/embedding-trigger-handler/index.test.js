@@ -21,8 +21,9 @@ const fakes = {
     S3Client: class {
       async send(cmd) {
         sent.push(cmd);
-        if (headResult instanceof Error) throw headResult;
-        return headResult;
+        const r = typeof headResult === 'function' ? headResult(cmd.input) : headResult;
+        if (r instanceof Error) throw r;
+        return r;
       }
     },
     HeadObjectCommand: class extends Command {},
@@ -77,6 +78,40 @@ describe('check-access', () => {
     assert.equal((await handler({ action: 'check-access', s3Uri: 's3://mimir-upload-a/clip.mov' })).accessible, false);
     headResult = Object.assign(new Error('denied'), { name: 'Forbidden' });
     assert.equal((await handler({ action: 'check-access', s3Uri: 's3://mimir-upload-a/clip.mov' })).accessible, false);
+  });
+
+  const PROXY = 'https://mimir-kelda-wwmt-2456-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc';
+  async function logged(fn) {
+    const lines = [];
+    console.log = (...a) => { lines.push(a.join(' ')); };
+    try { return { result: await fn(), lines }; } finally { console.log = () => {}; }
+  }
+
+  it('blank: a proxy URL is ignored (HeadObject on the original only)', async () => {
+    assert.deepEqual(await handler({ action: 'check-access', s3Uri: 's3://any/clip.mov', proxyUrl: PROXY }), { accessible: true, s3Uri: 's3://any/clip.mov' });
+    assert.deepEqual(sent.map((c) => c.input), [{ Bucket: 'any', Key: 'clip.mov' }]);
+  });
+
+  it('set: the proxy in a listed bucket comes first (mp4), with no signature in the log', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*","mimir-kelda-*"]';
+    const { result, lines } = await logged(() => handler({ action: 'check-access', s3Uri: 's3://mimir-upload-a/x/clip.mov', proxyUrl: PROXY }));
+    assert.deepEqual(result, { accessible: true, s3Uri: 's3://mimir-kelda-wwmt-2456-us-east-1/item-1/proxy_1.mp4', source: 'proxy-in-place', format: 'mp4' });
+    assert.deepEqual(sent.map((c) => c.input), [{ Bucket: 'mimir-kelda-wwmt-2456-us-east-1', Key: 'item-1/proxy_1.mp4' }]);
+    assert.ok(lines.length > 0 && lines.every((l) => !l.includes('X-Amz-')), lines.join('\n'));
+  });
+
+  it('set: a proxy that fails HeadObject or is outside the list falls back to the original', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*","mimir-kelda-*"]';
+    const original = { accessible: true, s3Uri: 's3://mimir-upload-a/x/clip.mov', source: 'direct-s3', format: 'mov' };
+    headResult = ({ Bucket }) => (Bucket.startsWith('mimir-kelda') ? Object.assign(new Error('denied'), { name: 'Forbidden' }) : { ContentLength: 141e6 });
+    const { result, lines } = await logged(() => handler({ action: 'check-access', s3Uri: 's3://mimir-upload-a/x/clip.mov', proxyUrl: PROXY }));
+    assert.deepEqual(result, original);
+    assert.deepEqual(sent.map((c) => c.input.Bucket), ['mimir-kelda-wwmt-2456-us-east-1', 'mimir-upload-a']);
+    assert.ok(lines.every((l) => !l.includes('X-Amz-')), lines.join('\n'));
+    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*"]';
+    sent = [];
+    assert.deepEqual(await handler({ action: 'check-access', s3Uri: 's3://mimir-upload-a/x/clip.mov', proxyUrl: PROXY }), original);
+    assert.deepEqual(sent.map((c) => c.input.Bucket), ['mimir-upload-a']);
   });
 });
 

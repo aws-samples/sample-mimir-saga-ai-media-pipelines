@@ -1,12 +1,14 @@
 // Run with: node --test   (from lambda/summarizer-handler)
 //
-// source-media.js decides whether the original is read in place from a
-// customer media bucket (SourceMediaBucketArns) and retries a rejected
-// original with the Mimir proxy. Pure functions; nothing touches AWS.
+// source-media.js decides whether the Mimir proxy or the original is read in
+// place from a customer media bucket (SourceMediaBucketArns) and retries a
+// rejected in-place read with the staged Mimir proxy. Pure functions; nothing
+// touches AWS.
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, globMatch, bucketAllowed, converseWithProxyFallback, checkInPlace,
+  parseS3HttpUrl, checkProxyInPlace, resolveInPlace, stripUrlQueries,
 } = require('./source-media');
 
 const quiet = ['log', 'warn'].map((k) => [k, console[k]]);
@@ -94,6 +96,24 @@ describe('converseWithProxyFallback', () => {
     });
   }
 
+  it('retries a rejected proxy-in-place read once with the staged proxy (never the original)', async () => {
+    const proxy = { bucket: 'mimir-kelda-x', key: 'i/proxy_1.mp4', source: 'proxy-in-place', format: 'mp4' };
+    const sent = [];
+    let staging = 0;
+    const out = await converseWithProxyFallback({
+      send: async (i) => { sent.push(i); if (sent.length === 1) throw named('ValidationException'); return 'ok'; },
+      inputFor, location: proxy, stageProxy: async () => { staging++; return staged; },
+    });
+    assert.equal(staging, 1);
+    assert.equal(out.location, staged);
+    assert.deepEqual(sent.map((i) => i.uri), ['s3://mimir-kelda-x/i/proxy_1.mp4', 's3://staging/summarizer/1/2.mp4']);
+    let calls = 0;
+    await assert.rejects(converseWithProxyFallback({
+      send: async () => { calls++; throw named('ValidationException'); }, inputFor, location: proxy, stageProxy: async () => staged,
+    }), { name: 'ValidationException' });
+    assert.equal(calls, 2, 'a rejected staged proxy is not retried again');
+  });
+
   it('does not retry a second time when the proxy is rejected too', async () => {
     let calls = 0;
     await assert.rejects(converseWithProxyFallback({
@@ -172,5 +192,148 @@ describe('checkInPlace (Embed and Rough Cut)', () => {
 
   it('refuses an unknown consumer', async () => {
     await assert.rejects(run({ consumer: 'nova-converse' }), /Unknown in-place consumer/);
+  });
+});
+
+describe('parseS3HttpUrl', () => {
+  const Q = '?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20261210%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=abc';
+  it('virtual-hosted with a region (dot and dash forms) and legacy global', () => {
+    const want = { bucket: 'mimir-kelda-wwmt-2456-us-east-1', key: 'item-1/proxy_1.mp4' };
+    assert.deepEqual(parseS3HttpUrl(`https://mimir-kelda-wwmt-2456-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4${Q}`), want);
+    assert.deepEqual(parseS3HttpUrl(`https://mimir-kelda-wwmt-2456-us-east-1.s3-us-east-1.amazonaws.com/item-1/proxy_1.mp4${Q}`), want);
+    assert.deepEqual(parseS3HttpUrl(`https://mimir-kelda-wwmt-2456-us-east-1.s3.amazonaws.com/item-1/proxy_1.mp4${Q}`), want);
+    assert.deepEqual(parseS3HttpUrl('https://my.dotted.bucket.s3.eu-west-2.amazonaws.com/a.mp4'), { bucket: 'my.dotted.bucket', key: 'a.mp4' });
+    assert.deepEqual(parseS3HttpUrl('https://b-1.s3.us-gov-west-1.amazonaws.com/a.mp4'), { bucket: 'b-1', key: 'a.mp4' });
+    assert.deepEqual(parseS3HttpUrl('https://B-1.S3.US-EAST-1.AMAZONAWS.COM/A.mp4'), { bucket: 'b-1', key: 'A.mp4' }, 'host is case-insensitive, key is not');
+  });
+  it('path-style with a region (dot and dash forms) and global', () => {
+    const want = { bucket: 'mimir-kelda-x', key: 'item-1/proxy_1.mp4' };
+    assert.deepEqual(parseS3HttpUrl(`https://s3.us-east-1.amazonaws.com/mimir-kelda-x/item-1/proxy_1.mp4${Q}`), want);
+    assert.deepEqual(parseS3HttpUrl(`https://s3-us-west-2.amazonaws.com/mimir-kelda-x/item-1/proxy_1.mp4${Q}`), want);
+    assert.deepEqual(parseS3HttpUrl(`https://s3.amazonaws.com/mimir-kelda-x/item-1/proxy_1.mp4${Q}`), want);
+  });
+  it('URL-decodes the key (spaces, brackets, plus, unicode) and drops the query and fragment', () => {
+    assert.deepEqual(parseS3HttpUrl(`https://b-1.s3.us-east-1.amazonaws.com/News%20Clips/%5B2026%5D%20Storm%20(1).mp4${Q}`),
+      { bucket: 'b-1', key: 'News Clips/[2026] Storm (1).mp4' });
+    assert.deepEqual(parseS3HttpUrl('https://b-1.s3.us-east-1.amazonaws.com/a+b%2Bc.mp4'), { bucket: 'b-1', key: 'a+b+c.mp4' });
+    assert.deepEqual(parseS3HttpUrl('https://s3.us-east-1.amazonaws.com/b-1/caf%C3%A9/x.mp4#t=1'), { bucket: 'b-1', key: 'café/x.mp4' });
+    assert.deepEqual(parseS3HttpUrl('https://b-1.s3.us-east-1.amazonaws.com/a/../b.mp4'), { bucket: 'b-1', key: 'a/../b.mp4' }, 'no path normalising');
+    for (const u of [`https://b-1.s3.us-east-1.amazonaws.com/a.mp4${Q}`]) assert.ok(!JSON.stringify(parseS3HttpUrl(u)).includes('X-Amz-'));
+  });
+  it('rejects non-S3 hosts and S3 endpoints that are not object URLs', () => {
+    for (const u of [
+      'https://d111111abcdef8.cloudfront.net/item-1/proxy_1.mp4?Signature=x',
+      'https://us.mjoll.no/api/v1/items/1/proxy.mp4',
+      'https://media.example.com/p.mp4',
+      'https://b-1.s3.us-east-1.amazonaws.com.evil.example/a.mp4',
+      'https://evil.example/?x=.s3.amazonaws.com/b/a.mp4',
+      'https://b-1.s3-website-us-east-1.amazonaws.com/a.mp4',
+      'https://ap-123456789012.s3-accesspoint.us-east-1.amazonaws.com/a.mp4',
+      'https://b-1.s3.dualstack.us-east-1.amazonaws.com/a.mp4',
+      'https://b-1.s3.us-east-1.amazonaws.com:8443/a.mp4',
+      'https://user@b-1.s3.us-east-1.amazonaws.com/a.mp4',
+      'https://b-1.s3.us-east-1.amazonaws.com/',
+      'https://b-1.s3.us-east-1.amazonaws.com',
+      'https://s3.us-east-1.amazonaws.com/b-1',
+      'https://s3.us-east-1.amazonaws.com/b-1/',
+      'https://s3.us-east-1.amazonaws.com/Bad_Bucket/a.mp4',
+      'https://b-1.s3.us-east-1.amazonaws.com/bad%E0%A4%A.mp4',
+      's3://b-1/a.mp4',
+      'ftp://b-1.s3.amazonaws.com/a.mp4',
+      '', null, undefined, 42,
+    ]) assert.equal(parseS3HttpUrl(u), null, String(u));
+  });
+});
+
+describe('stripUrlQueries (log replacer)', () => {
+  it('drops every URL query string, also nested and inside text, and keeps the rest', () => {
+    const event = {
+      itemDetails: {
+        proxyUrl: 'https://b-1.s3.us-east-1.amazonaws.com/i/proxy_1.mp4?X-Amz-Signature=abc&X-Amz-Credential=k',
+        mimirDetails: { highRes: 'https://u.s3.amazonaws.com/o.mov?X-Amz-Security-Token=t', title: 'Storm? Yes' },
+        note: 'see https://x.example/a?X-Amz-Signature=s for details',
+      },
+    };
+    const line = JSON.stringify(event, stripUrlQueries, 2);
+    assert.ok(!line.includes('X-Amz-'), line);
+    assert.match(line, /proxy_1\.mp4\?<query omitted>/);
+    assert.match(line, /Storm\? Yes/);
+  });
+});
+
+describe('resolveInPlace (proxy first, then the original)', () => {
+  const PROXY = 'https://mimir-kelda-wwmt-2456-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?X-Amz-Signature=abc';
+  const PROXY_OBJ = ['mimir-kelda-wwmt-2456-us-east-1', 'item-1/proxy_1.mp4'];
+  const run = async (over = {}, headFor = () => ({ ContentLength: 1e8 })) => {
+    const heads = [];
+    const out = await resolveInPlace({
+      proxyUrl: PROXY, bucket: 'mimir-upload-a', key: 'x/clip.mov', consumer: 'nova-embeddings',
+      patterns: ['mimir-upload-*', 'mimir-kelda-*'],
+      head: async (b, k) => { heads.push([b, k]); const r = headFor(b); if (r instanceof Error) throw r; return r; },
+      ...over,
+    });
+    return { out, heads };
+  };
+  const deny = (bucket) => (b) => (b === bucket ? Object.assign(new Error('x'), { name: 'Forbidden' }) : { ContentLength: 1e8 });
+
+  it('1. the proxy in place when it passes the checks; the original is not touched', async () => {
+    const { out, heads } = await run();
+    assert.deepEqual(out, { inPlace: true, format: 'mp4', bytes: 1e8, bucket: PROXY_OBJ[0], key: PROXY_OBJ[1], source: 'proxy-in-place' });
+    assert.deepEqual(heads, [PROXY_OBJ]);
+  });
+
+  it('2. the original when there is no usable proxy', async () => {
+    const original = { inPlace: true, format: 'mov', bytes: 1e8, bucket: 'mimir-upload-a', key: 'x/clip.mov', source: 'direct-s3' };
+    for (const proxyUrl of [undefined, '', 'https://d1.cloudfront.net/p.mp4?Signature=x']) {
+      const { out, heads } = await run({ proxyUrl });
+      assert.deepEqual(out, original);
+      assert.deepEqual(heads, [['mimir-upload-a', 'x/clip.mov']]);
+    }
+    const unlisted = await run({ patterns: ['mimir-upload-*'] });
+    assert.deepEqual(unlisted.out, original);
+    assert.deepEqual(unlisted.heads, [['mimir-upload-a', 'x/clip.mov']]);
+    const denied = await run({}, deny(PROXY_OBJ[0]));
+    assert.deepEqual(denied.out, original);
+    assert.deepEqual(denied.heads, [PROXY_OBJ, ['mimir-upload-a', 'x/clip.mov']]);
+    const big = await run({}, (b) => ({ ContentLength: b === PROXY_OBJ[0] ? 2e9 + 1 : 1e8 }));
+    assert.equal(big.out.source, 'direct-s3');
+  });
+
+  it('3. not in place (the caller stages the proxy) when neither passes; the reason has no URL', async () => {
+    const { out } = await run({ bucket: 'other' }, deny(PROXY_OBJ[0]));
+    assert.deepEqual(out, { inPlace: false, reason: 'proxy: HeadObject failed (Forbidden); original: s3://other matches no SourceMediaBucketArns pattern' });
+    const none = await run({ proxyUrl: 'https://media.example.com/p.mp4?X-Amz-Signature=s', bucket: '', key: '' });
+    assert.deepEqual(none.out, { inPlace: false, reason: 'proxy: the proxy URL is not an S3 URL; original: no ingest source object' });
+    assert.deepEqual(none.heads, []);
+  });
+
+  it('blank pattern list: nothing in place and no HeadObject, even for an S3 proxy URL', async () => {
+    const { out, heads } = await run({ patterns: [] });
+    assert.deepEqual(out, { inPlace: false, reason: 'SourceMediaBucketArns is blank' });
+    assert.deepEqual(heads, []);
+  });
+
+  it('applies the consumer limits to the proxy too', async () => {
+    const { out, heads } = await run({ consumer: 'transcribe', key: 'x/clip.mp4', proxyUrl: PROXY.replace('proxy_1.mp4', 'proxy_1.mxf') });
+    assert.equal(out.source, 'direct-s3');
+    assert.deepEqual(heads, [['mimir-upload-a', 'x/clip.mp4']], 'the .mxf proxy gets no HeadObject');
+  });
+
+  it('refuses an unknown consumer', async () => {
+    await assert.rejects(run({ consumer: 'nova-converse' }), /Unknown in-place consumer/);
+  });
+});
+
+describe('checkProxyInPlace (Summarize, Chapterize: consumer nova-video)', () => {
+  const PROXY = 'https://mimir-kelda-x.s3.us-east-1.amazonaws.com/i/proxy_1.mp4?X-Amz-Signature=abc';
+  const head = (r) => async () => r;
+  it('in place within 1 GB; over 1 GB or blank is not, blank with no HeadObject', async () => {
+    assert.deepEqual(await checkProxyInPlace({ proxyUrl: PROXY, consumer: 'nova-video', patterns: ['mimir-kelda-*'], head: head({ ContentLength: 1e9 }) }),
+      { inPlace: true, format: 'mp4', bytes: 1e9, bucket: 'mimir-kelda-x', key: 'i/proxy_1.mp4', source: 'proxy-in-place' });
+    assert.equal((await checkProxyInPlace({ proxyUrl: PROXY, consumer: 'nova-video', patterns: ['mimir-kelda-*'], head: head({ ContentLength: 1e9 + 1 }) })).inPlace, false);
+    let called = false;
+    const blank = await checkProxyInPlace({ proxyUrl: PROXY, consumer: 'nova-video', patterns: [], head: async () => { called = true; } });
+    assert.equal(blank.inPlace, false);
+    assert.equal(called, false);
   });
 });

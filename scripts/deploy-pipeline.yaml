@@ -308,9 +308,10 @@ Parameters:
     ConstraintDescription: 'Must be blank or comma-separated S3 bucket ARNs with no key part and no spaces'
     Description: >
       Optional. Customer media buckets that Summarize, Chapterize, Embed and
-      Rough Cut read originals from in place (comma-separated bucket ARNs, no
-      spaces; '*' and '?' allowed in the bucket name, e.g.
-      arn:aws:s3:::mimir-upload-*). Five roles get s3:GetObject on <arn>/* only. Blank = no grant: they
+      Rough Cut read the Mimir proxy, else the original, from in place
+      (comma-separated bucket ARNs, no spaces; '*' and '?' allowed in the
+      bucket name, e.g. arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*).
+      Five roles get s3:GetObject on <arn>/* only. Blank = no grant: they
       stage the Mimir proxy. Seeds SSM on the first build only; later, change
       it with MSAI_PARAM_OVERRIDES.
 
