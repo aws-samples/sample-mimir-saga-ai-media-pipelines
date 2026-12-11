@@ -343,70 +343,111 @@ describe('vertical-reframe-handler start: reading the original in place', () => 
 });
 
 describe('vertical-reframe-handler upload: folder and upload location of the original', () => {
-  const LOC_WXYZ = { id: '11111111-1111-4111-8111-111111111111', sourceBucket: 'mimir-upload-wxyz-1234-us-east-1', isDisabled: false, accessKey: 'AKIA-NEVER-LOGGED' };
-  const LOC_WABC = { id: '22222222-2222-4222-8222-222222222222', sourceBucket: 'mimir-upload-wabc-5678-us-east-1', isDisabled: false };
+  // Made-up buckets and ids. The list entries carry a fake accessKey, as
+  // Mimir's do, to prove it is never logged.
+  const UP_A = 'mimir-upload-stna-1234-us-east-1';
+  const LIVE_A = 'mimir-kelda-stna-1234-us-east-1';
+  const LOC_A = { id: '11111111-1111-4111-8111-111111111111', sourceBucket: UP_A, sourceKeyPrefix: 'upload/', isDisabled: false, accessKey: 'AKIA-NEVER-LOGGED' };
+  const LOC_B = { id: '22222222-2222-4222-8222-222222222222', sourceBucket: 'mimir-upload-stnb-5678-us-east-1', sourceKeyPrefix: 'upload/', isDisabled: false };
   const lock = () => sent.lock[0];
   const create = () => sent.create[0];
+  const saved = {};
+  beforeEach(() => {
+    saved.b = process.env.SOURCE_MEDIA_BUCKETS;
+    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['mimir-upload-*', 'mimir-kelda-*']);
+  });
+  after(() => { if (saved.b === undefined) delete process.env.SOURCE_MEDIA_BUCKETS; else process.env.SOURCE_MEDIA_BUCKETS = saved.b; });
+  const capture = async (kind, fn) => {
+    const lines = [];
+    console[kind] = (...a) => { lines.push(a.map(String).join(' ')); };
+    try { await fn(); } finally { console[kind] = () => {}; }
+    return lines;
+  };
 
-  it("uses the original's own uploadLocationId and does not list upload locations", async () => {
-    originalItem = { ...originalItem, uploadLocationId: LOC_WABC.id, folderParents: ['folder-1'] };
+  it('uses a valid ingestSourceStorageId and the original folders; never sends a non-existent uploadLocationId', async () => {
+    originalItem = { ...originalItem, ingestSourceS3Bucket: UP_A, ingestSourceKey: 'upload/x.mp4', ingestSourceStorageId: LOC_A.id, uploadLocationId: LOC_B.id, folderParents: ['folder-1'] };
+    uploadLocations = [LOC_B, LOC_A];
     const out = await handler(upload());
-    assert.equal(lock().uploadLocationId, LOC_WABC.id);
-    assert.equal(sent.locations, undefined);
+    assert.equal(lock().uploadLocationId, LOC_A.id);
     assert.deepEqual(create().folderParents, ['folder-1']);
-    assert.equal(out.uploadLocationRule, 'original-upload-location');
+    assert.equal(create().uploadLocationId, undefined, 'not in the create-item body');
+    assert.equal(out.uploadLocationRule, 'ingest-source-storage');
     assert.equal(sent.relation.length, 1, 'still related to the original');
   });
 
-  it("matches the station of the original's bucket (rule 2)", async () => {
-    originalItem = { ...originalItem, ingestSourceS3Bucket: 'mimir-upload-wxyz-1234-us-east-1' };
-    uploadLocations = [LOC_WABC, LOC_WXYZ];
+  it('sends contentType in the lock body: video/mp4, or the video type S3 has', async () => {
+    await handler(upload());
+    assert.equal(lock().contentType, 'video/mp4');
+    assert.equal(lock().fileName, 'clip_9-16.mp4');
+    assert.equal(lock().fileSize, 1234);
+    sent = {};
+    s3Send = () => ({ ContentLength: 1234, ContentType: 'video/quicktime', Body: 'BYTES' });
+    await handler(upload());
+    assert.equal(lock().contentType, 'video/quicktime');
+    sent = {};
+    s3Send = () => ({ ContentLength: 1234, ContentType: 'binary/octet-stream', Body: 'BYTES' });
+    await handler(upload());
+    assert.equal(lock().contentType, 'video/mp4');
+  });
+
+  it("matches the original's bucket exactly (rule 2)", async () => {
+    originalItem = { ...originalItem, ingestSourceS3Bucket: UP_A };
+    uploadLocations = [LOC_B, LOC_A];
     const out = await handler(upload());
-    assert.equal(lock().uploadLocationId, LOC_WXYZ.id);
-    assert.equal(out.uploadLocationRule, 'station-match');
+    assert.equal(lock().uploadLocationId, LOC_A.id);
+    assert.equal(out.uploadLocationRule, 'station-bucket');
     assert.equal(create().folderParents, undefined, 'no folders on the original: none sent');
   });
 
-  it('a live recording matches by its generated media location (rule 2)', async () => {
-    originalItem = { ...originalItem, generatedContentLocation: { generatedMediaLocationId: 'mimir-kelda-wxyz-1234-us-east-1/feeds/' } };
-    uploadLocations = [LOC_WXYZ, LOC_WABC];
+  it('a live recording matches the upload location of its station by the inferred key (rule 3)', async () => {
+    originalItem = { ...originalItem, generatedContentLocation: { generatedMediaLocationId: `${LIVE_A}/feeds/` } };
+    uploadLocations = [LOC_B, LOC_A];
     const out = await handler(upload());
-    assert.equal(lock().uploadLocationId, LOC_WXYZ.id);
-    assert.equal(out.uploadLocationRule, 'station-match');
+    assert.equal(lock().uploadLocationId, LOC_A.id);
+    assert.equal(out.uploadLocationRule, 'station-key');
   });
 
-  it("falls back to Mimir's default when nothing matches, the list fails, or the original cannot be read (rule 3)", async () => {
-    originalItem = { ...originalItem, ingestSourceS3Bucket: 'mimir-upload-wnop-1-us-east-1' };
-    uploadLocations = [LOC_WXYZ];
-    let out = await handler(upload());
-    assert.equal(lock().uploadLocationId, undefined);
-    assert.equal(out.uploadLocationRule, 'default');
-
-    sent = {};
-    status.locations = 403;
-    originalItem = { ...originalItem, ingestSourceS3Bucket: 'mimir-upload-wxyz-1234-us-east-1' };
-    out = await handler(upload());
-    assert.equal(lock().uploadLocationId, undefined);
-    assert.equal(out.uploadLocationRule, 'default');
-
-    sent = {};
-    status.original = 404;
-    out = await handler(upload());
-    assert.equal(lock().uploadLocationId, undefined);
-    assert.equal(out.uploadLocationRule, 'default');
-  });
-
-  it('logs the rule but never the upload location credentials or the signed upload URL', async () => {
-    originalItem = { ...originalItem, ingestSourceS3Bucket: 'mimir-upload-wxyz-1234-us-east-1' };
-    uploadLocations = [LOC_WXYZ];
-    const lines = [];
-    console.log = (...a) => { lines.push(a.map(String).join(' ')); };
-    try {
-      await handler(upload());
-    } finally {
-      console.log = () => {};
+  it('a station with zero or several upload locations fails before the item is created, keeping the staged output', async () => {
+    originalItem = { ...originalItem, generatedContentLocation: { generatedMediaLocationId: `${LIVE_A}/feeds/` } };
+    for (const list of [[LOC_B], [LOC_A, { ...LOC_A, id: '33333333-3333-4333-8333-333333333333' }]]) {
+      sent = {};
+      s3Calls = [];
+      uploadLocations = list;
+      await assert.rejects(handler(upload()), (e) => e.name === 'UploadLocationError'
+        && /^No unambiguous Mimir upload location for station stna-1234-us-east-1 \(matches: [02]\)/.test(e.message));
+      assert.equal(sent.create, undefined, 'no Mimir item');
+      assert.equal(sent.lock, undefined);
+      assert.deepEqual(s3Calls, [], 'the staged output is not touched');
     }
-    assert.ok(lines.some((l) => l.includes('Upload location rule: station-match')), lines.join('\n'));
+  });
+
+  it("default with a warning: unknown bucket naming, blank SOURCE_MEDIA_BUCKETS, list 403, no bucket, unreadable original", async () => {
+    const cases = [
+      ['no station key', () => { originalItem = { ...originalItem, ingestSourceS3Bucket: 'media-archive' }; uploadLocations = [LOC_A]; }, /gives the bucket no station key/],
+      ['blank setting', () => { process.env.SOURCE_MEDIA_BUCKETS = '[]'; originalItem = { ...originalItem, ingestSourceS3Bucket: LIVE_A }; uploadLocations = [LOC_A]; }, /no station key/],
+      ['list 403', () => { status.locations = 403; originalItem = { ...originalItem, ingestSourceS3Bucket: UP_A }; }, /could not be read \(HTTP 403\)/],
+      ['no bucket', () => {}, /no ingestSourceS3Bucket or generatedContentLocation/],
+      ['original 404', () => { status.original = 404; }, /original item could not be read/],
+    ];
+    const base = originalItem;
+    for (const [name, setup, why] of cases) {
+      sent = {};
+      status = {};
+      originalItem = base;
+      setup();
+      let out;
+      const warns = await capture('warn', async () => { out = await handler(upload()); });
+      assert.equal(lock().uploadLocationId, undefined, name);
+      assert.equal(out.uploadLocationRule, 'default', name);
+      assert.ok(warns.some((l) => l.startsWith('Upload location rule: default') && why.test(l) && l.includes("Mimir's default upload location is used")), `${name}: ${warns.join('\n')}`);
+    }
+  });
+
+  it('logs the rule but never the upload location list (access keys) or the signed upload URL', async () => {
+    originalItem = { ...originalItem, ingestSourceS3Bucket: UP_A };
+    uploadLocations = [LOC_A];
+    const lines = await capture('log', () => handler(upload()));
+    assert.ok(lines.some((l) => l.includes('Upload location rule: station-bucket')), lines.join('\n'));
     assert.ok(lines.every((l) => !l.includes('AKIA') && !l.includes('signed.example')), lines.join('\n'));
   });
 });

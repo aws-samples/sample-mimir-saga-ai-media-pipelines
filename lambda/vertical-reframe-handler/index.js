@@ -12,7 +12,7 @@ const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client
 const { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand, CopyObjectCommand } = require('@aws-sdk/client-s3');
 const { costWorkflow, jobTags } = require('./cost-allocation');
 const { sourceMediaBucketPatterns, checkInPlace, parseS3HttpUrl } = require('./source-media');
-const { chooseUploadLocation, folderParentsOf, fetchUploadLocations } = require('./upload-location');
+const { chooseUploadLocation, folderParentsOf, fetchUploadLocations, sourceOf } = require('./upload-location');
 
 // MediaConvert must run in us-west-2 for Smart Cropping
 const MEDIACONVERT_REGION = 'us-west-2';
@@ -599,15 +599,19 @@ exports.handler = async (event) => {
       console.log(`Reframed item title: "${reframedTitle}" (original: "${originalTitle}")`);
 
       // Put the reframed item where the original is: its folders, and its
-      // upload location, so Mimir's upload stores the file next to the
-      // original in the station's storage (upload-location.js). Without them
-      // Mimir uses its defaults, as before.
+      // station's upload location (upload-location.js). This runs before the
+      // item is created, so an unresolvable station upload location fails the
+      // step with no new Mimir item, and the staged output stays for a retry.
+      // The list response carries storage access keys: never log it.
       const folderParents = folderParentsOf(originalItem);
-      const locations = originalItem && !originalItem.uploadLocationId
+      const sourceMediaBuckets = sourceMediaBucketPatterns();
+      const list = sourceOf(originalItem)
         ? await fetchUploadLocations(mimirBaseUrl, apiKey)
-        : null;
-      const placement = chooseUploadLocation(originalItem, locations);
-      console.log(`Upload location rule: ${placement.rule}${placement.uploadLocationId ? ` (${placement.uploadLocationId})` : ''}: ${placement.detail}; folders: ${folderParents.length}`);
+        : { locations: null };
+      const placement = chooseUploadLocation(originalItem, list.locations, { sourceMediaBuckets, listStatus: list.status });
+      const placementLine = `Upload location rule: ${placement.rule}${placement.uploadLocationId ? ` (${placement.uploadLocationId})` : ''}: ${placement.detail}; folders: ${folderParents.length}`;
+      if (placement.uploadLocationId) console.log(placementLine);
+      else console.warn(`${placementLine}; Mimir's default upload location is used`);
 
       // Step 1: Create new Mimir item
       const createResponse = await fetch(`${mimirBaseUrl}/api/v1/items`, {
@@ -632,6 +636,8 @@ exports.handler = async (event) => {
       // Step 2: Get file size from S3
       const headResponse = await s3Client.send(new HeadObjectCommand({ Bucket: outputBucket, Key: outputKey }));
       const fileSize = headResponse.ContentLength;
+      // Reframe outputs are MP4; keep a more specific video type if S3 has one.
+      const contentType = /^video\//.test(headResponse.ContentType || '') ? headResponse.ContentType : 'video/mp4';
 
       // Step 3: Get upload lock
       const lockResponse = await fetch(`${mimirBaseUrl}/api/v1/items/${newItem.id}/upload`, {
@@ -645,6 +651,7 @@ exports.handler = async (event) => {
           lockOwnerInstanceId: crypto.randomUUID(),
           fileSize,
           fileName: outputFilename,
+          contentType,
           ...(placement.uploadLocationId ? { uploadLocationId: placement.uploadLocationId } : {}),
         })
       });

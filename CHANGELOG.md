@@ -28,10 +28,21 @@ upgrade to that version; a version without it needs only a redeploy. The
   analysis and TILE scenes; only its scene encodes read in place. With
   `SourceMediaBucketArns` blank nothing changes. See the README,
   [Reframe: reading the original in place](README.md#reframe-reading-the-original-in-place).
-- The reframed Mimir item is created in the original's folders and its
-  upload asks for the original's upload location (`uploadLocationId`: the
-  original's own, else the upload location of the same station, else
-  Mimir's default), so Mimir stores it next to the original. See
+- The reframed Mimir item is created in the original's folders, and its
+  upload lock (`PUT /api/v1/items/<id>/upload`) sends `contentType`
+  (`video/mp4`) and the `uploadLocationId` of the original's station, so
+  Mimir stores it with the original's station media. The location is, in
+  order: the original's `ingestSourceStorageId` when it is an enabled
+  upload location of the same bucket or station; the enabled location whose
+  `sourceBucket` is the original's bucket; the one whose bucket has the same
+  station key, inferred from the `<prefix>*` entries of
+  `SourceMediaBucketArns` (for example `mimir-kelda-<key>` and
+  `mimir-upload-<key>`). `sourceKeyPrefix` breaks ties. When a station was
+  identified but zero or several locations fit, the upload fails with
+  `No unambiguous Mimir upload location for …` before it creates the Mimir
+  item. Mimir's default upload location (with a warning) is used only when
+  the original or its bucket is unknown, the upload location list cannot be
+  read, or no station can be identified. See
   [Where reframed outputs go](README.md#where-reframed-outputs-go).
 - `StagedMediaRetentionDays` (Terraform `staged_media_retention_days`, CDK
   context `stagedMediaRetentionDays`; default 3, 1 or more): reframe
@@ -210,7 +221,8 @@ upgrade to that version; a version without it needs only a redeploy. The
 - In-place and live-window logs print `s3://bucket/key`, never a pre-signed
   URL. The Reframe upload never logs the signed upload URL or the Mimir
   upload-location list, whose response carries storage access keys; the
-  handler keeps only each location's `id`, `sourceBucket` and `isDisabled`.
+  handler keeps only each location's `id`, `sourceBucket`,
+  `sourceKeyPrefix` and `isDisabled`.
 
 ### Upgrade steps
 
@@ -243,6 +255,14 @@ upgrade to that version; a version without it needs only a redeploy. The
   reframed-videos bucket after the update, and staged video copies and live
   windows from the staging bucket. Mimir keeps the uploaded copies. Set a
   larger value first if you rely on the S3 copies.
+- **Check the Mimir upload locations.** A Reframe upload now fails when the
+  original's bucket or station has no enabled Mimir upload location, or
+  several that `sourceKeyPrefix` cannot tell apart. Before the update, make
+  sure each station has exactly one enabled upload location for its upload
+  bucket, and that the Mimir API key can read
+  `/config/api/v1/config/uploadLocations` (otherwise the default upload
+  location is used, with a warning). See
+  [docs/UPGRADING.md](docs/UPGRADING.md#v140).
 
 ## [1.3.4] - 2026-12-11
 

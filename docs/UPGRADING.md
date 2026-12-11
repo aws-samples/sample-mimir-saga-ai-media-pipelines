@@ -188,6 +188,112 @@ issuer).
    order. Use it rather than a plain `cdk deploy`: it also derives the Mimir
    token issuer and audience and writes the API keys into Secrets Manager.
 
+## Release notes
+
+### v1.4.0
+
+Pipeline template changed: **yes**. These steps cover an upgrade from v1.3.4;
+from an earlier release, also read the v1.3.4 steps in the
+[CHANGELOG](../CHANGELOG.md).
+
+**Parameters.**
+
+| Stack parameter | Since | Terraform | CDK context | Default |
+|---|---|---|---|---|
+| `AgentModelId` | v1.4.0 | `agent_model_id` | `agentModelId` | `us.anthropic.claude-sonnet-4-6` (the model before) |
+| `StagedMediaRetentionDays` | v1.4.0 | `staged_media_retention_days` | `stagedMediaRetentionDays` | `3` (whole number, 1 or more) |
+| `SourceMediaBucketArns` | v1.3.4 | `source_media_bucket_arns` | `sourceMediaBucketArns` | blank (nothing read in place) |
+| `VideoModelId` | v1.3.4 | `video_model_id` | `videoModelId` | `us.amazon.nova-pro-v1:0` |
+
+With none of them set, a build deploys these defaults. Live recordings use
+no new parameter: `SourceMediaBucketArns` must list the segment bucket (for
+example `arn:aws:s3:::mimir-kelda-*`), or those items use the transcript
+alone.
+
+**Setting them.**
+
+- **New template.** The v1.4.0 template needs `GitBranch` at `v1.4.0` or
+  later, because its build steps are in `scripts/pipeline/`; a build on an
+  older branch stops with a message. Update the stack as in
+  [Pipeline template changed: yes](#pipeline-template-changed-yes) and set
+  the new parameters there. Each build adds a key the saved config lacks
+  (`Adding parameter (stack, new key): <key>`); a key already saved is
+  changed only with an override.
+- **Keeping the v1.3.4 template.** It applies stack parameters on the first
+  build only and has no `AgentModelId` or `StagedMediaRetentionDays`. Start
+  a build of the new release with the branch and the values in one override
+  file (values may contain commas):
+  ```bash
+  cat > overrides.json <<'EOF'
+  [
+    { "name": "GIT_BRANCH", "type": "PLAINTEXT", "value": "v1.4.0" },
+    {
+      "name": "MSAI_PARAM_OVERRIDES",
+      "type": "PLAINTEXT",
+      "value": "{\"AgentModelId\":\"us.anthropic.claude-sonnet-4-6\",\"StagedMediaRetentionDays\":\"7\",\"SourceMediaBucketArns\":\"arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*\",\"VideoModelId\":\"us.amazon.nova-pro-v1:0\"}"
+    }
+  ]
+  EOF
+  aws codebuild start-build --project-name "$PROJECT" \
+    --environment-variables-override file://overrides.json
+  ```
+  The build saves the values to SSM, so later builds keep them. `GIT_BRANCH`
+  applies to this build only: a later build, or one a stack update starts,
+  clones the stack's `GitBranch` again, so set `GitBranch` to `v1.4.0` on
+  the stack too. Never put API keys in a `PLAINTEXT` override.
+
+**IAM permissions for the stack update.** The pipeline template creates IAM
+roles with custom names (`CAPABILITY_NAMED_IAM`), and the build's CoreStack
+update replaces and creates roles. `PowerUserAccess` has no `iam:*`, so a
+stack update run with it fails. Run the update as an administrator, or pass
+a CloudFormation service role that has the IAM permissions
+(`aws cloudformation update-stack … --role-arn <service-role-arn>`).
+
+**Roles.** The first CoreStack update:
+
+- replaces three roles that now have fixed names:
+  `<prefix>-vertical-reframe-handler`, `<prefix>-reframe-custom-cmaf-handler`
+  and `<prefix>-media-convert-role`. A Reframe, Reframe + Graphics or Reframe
+  Custom run in flight during the update can fail once; rerun it. Terraform
+  already used these names, so Terraform roles do not change.
+- creates the `<prefix>-live-flatten-handler` Lambda and role.
+
+**Bucket policies that name roles** must add the four new role ARNs for live
+recordings and Reframe to read in place: outputs `LiveFlattenHandlerRoleArn`,
+`VerticalReframeHandlerRoleArn`, `ReframeCustomCmafHandlerRoleArn` and
+`MediaConvertRoleArn` (Terraform `live_flatten_handler_role_arn`,
+`vertical_reframe_handler_role_arn`, `reframe_custom_cmaf_handler_role_arn`,
+`media_convert_role_arn`). A policy that grants the deploy account root needs
+no change.
+
+**Retention deletes older staged copies when the update lands.** Reframe
+outputs older than `StagedMediaRetentionDays` are deleted from the
+reframed-videos bucket (current and noncurrent versions), and staged copies
+under `videos/`, `summarizer/`, `chapterize/`, `vertical-reframe/`,
+`reframe-custom/` and `live-flat/` in the staging bucket expire after the
+same number of days. Mimir keeps the uploaded copies. Set a larger value
+before the update if you rely on the S3 copies; a value above 7 does not
+extend the staging copies, which keep the bucket's 7-day rule.
+
+**Reframe upload location.** The reframed item now goes to the upload
+location of the original's station
+([Where reframed outputs go](../README.md#where-reframed-outputs-go)). A
+Reframe upload fails with `No unambiguous Mimir upload location for …` when
+the original's bucket or station has no enabled upload location, or several
+that `sourceKeyPrefix` cannot tell apart. Before the update, check in Mimir
+that each station has exactly one enabled upload location for its bucket.
+The station key comes from the `<prefix>*` entries of
+`SourceMediaBucketArns`, so list each bucket family by its prefix. If the
+Mimir API key cannot read the upload location list, Reframe uses Mimir's
+default upload location, as before, and logs a warning with the HTTP status.
+
+**Rotate the Mimir webhook token** if you have not since v1.3.4: releases
+before v1.3.4 logged the `x-mimir-webhook-token` header in the
+`<prefix>-item-change-webhook` log group. Put a new value in the
+`MimirWebhookToken` secret and redeploy
+([Webhook authentication](../README.md#webhook-authentication)), or delete
+the old log streams.
+
 ## Verify
 
 Run a Mimir custom action (for example **Summarize**) and a Saga custom

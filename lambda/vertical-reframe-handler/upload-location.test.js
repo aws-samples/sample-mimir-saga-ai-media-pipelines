@@ -1,44 +1,105 @@
 // Run with: node --test (from lambda/vertical-reframe-handler)
-// The upload location rules of upload-location.js, without Mimir.
+// The upload location rules of upload-location.js, without Mimir. All bucket
+// names and ids are made up.
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { stationToken, chooseUploadLocation, folderParentsOf } = require('./upload-location');
+const { stationKey, sourceOf, chooseUploadLocation, folderParentsOf, UploadLocationError } = require('./upload-location');
 
-const WXYZ = { id: 'loc-wxyz', sourceBucket: 'mimir-upload-wxyz-1234-us-east-1', isDisabled: false };
-const WXYZ2 = { id: 'loc-wxyz-2', sourceBucket: 'mimir-kelda-wxyz-1234-us-east-1', isDisabled: false };
-const OFF = { id: 'loc-off', sourceBucket: 'mimir-upload-wabc-5678-us-east-1', isDisabled: true };
+const PATTERNS = ['mimir-upload-*', 'mimir-kelda-*'];
+const UP_A = 'mimir-upload-stna-1234-us-east-1';
+const LIVE_A = 'mimir-kelda-stna-1234-us-east-1';
+const UP_B = 'mimir-upload-stnb-5678-us-east-1';
+const loc = (id, sourceBucket, extra = {}) => ({ id, sourceBucket, sourceKeyPrefix: '', isDisabled: false, ...extra });
+const A = loc('loc-a', UP_A, { sourceKeyPrefix: 'upload/' });
+const B = loc('loc-b', UP_B);
+const choose = (original, locations, sourceMediaBuckets = PATTERNS) => chooseUploadLocation(original, locations, { sourceMediaBuckets, listStatus: 200 });
+const pick = (r) => [r.uploadLocationId, r.rule];
 
-describe('stationToken', () => {
-  it('reads <station>-<n> from Mimir station buckets and locations', () => {
-    assert.equal(stationToken('mimir-upload-wxyz-1234-us-east-1'), 'wxyz-1234');
-    assert.equal(stationToken('mimir-kelda-wxyz-1234-us-east-1/feeds/'), 'wxyz-1234');
-    assert.equal(stationToken('mimir-upload-kxyz-12-us-gov-west-1'), 'kxyz-12');
+describe('stationKey', () => {
+  it('is the bucket minus the literal prefix of a trailing-* pattern', () => {
+    assert.equal(stationKey(LIVE_A, ['mimir-kelda-*']), 'stna-1234-us-east-1');
+    assert.equal(stationKey(UP_A, PATTERNS), 'stna-1234-us-east-1');
   });
-  it('returns null for anything else', () => {
-    for (const v of ['my-bucket', 'mimir-upload-wxyz-us-east-1', '', null, undefined, 42]) assert.equal(stationToken(v), null, String(v));
+  it('uses the longest matching literal prefix', () => {
+    assert.equal(stationKey(UP_A, ['mimir-*', 'mimir-upload-*']), 'stna-1234-us-east-1');
+    assert.equal(stationKey(UP_A, ['mimir-upload-*', 'mimir-*']), 'stna-1234-us-east-1');
+  });
+  it('gives no key for a wildcard elsewhere, "?", an exact name, no match, or no patterns', () => {
+    for (const p of [['mimir-*-stna-*'], ['mimir-upload-stna-?234-*'], [UP_A], ['media-archive-*'], ['*'], []]) {
+      assert.equal(stationKey(UP_A, p), null, JSON.stringify(p));
+    }
+    assert.equal(stationKey('mimir-upload-', ['mimir-upload-*']), null, 'nothing after the prefix');
+    assert.equal(stationKey(undefined, PATTERNS), null);
+  });
+});
+
+describe('sourceOf', () => {
+  it('reads the ingest bucket and object key, else the live bucket', () => {
+    assert.deepEqual(sourceOf({ ingestSourceS3Bucket: UP_A, ingestSourceKey: 'upload/x.mp4' }), { bucket: UP_A, key: 'upload/x.mp4' });
+    assert.deepEqual(sourceOf({ ingestSourceS3Bucket: UP_A, ingestSourceFullPath: `s3://${UP_A}/upload/x.mp4` }), { bucket: UP_A, key: 'upload/x.mp4' });
+    assert.deepEqual(sourceOf({ generatedContentLocation: { generatedMediaLocationId: `${LIVE_A}/feeds/` } }), { bucket: LIVE_A, key: null });
+    assert.equal(sourceOf({}), null);
+    assert.equal(sourceOf(null), null);
   });
 });
 
 describe('chooseUploadLocation', () => {
-  it('rule 1: the original uploadLocationId wins, even without a list', () => {
-    assert.deepEqual(chooseUploadLocation({ uploadLocationId: 'x', ingestSourceS3Bucket: WXYZ.sourceBucket }, null).uploadLocationId, 'x');
+  const orig = (extra = {}) => ({ ingestSourceS3Bucket: UP_A, ingestSourceKey: 'upload/news/x.mp4', ...extra });
+
+  it('1: a valid ingestSourceStorageId is used', () => {
+    const own = loc('loc-own', UP_A);
+    assert.deepEqual(pick(choose(orig({ ingestSourceStorageId: 'loc-own' }), [A, own])), ['loc-own', 'ingest-source-storage']);
+    // Same station through the key (a live bucket's storage id names the upload bucket).
+    assert.deepEqual(pick(choose({ ingestSourceS3Bucket: LIVE_A, ingestSourceStorageId: 'loc-a' }, [A])), ['loc-a', 'ingest-source-storage']);
   });
-  it('rule 1: the upload location whose id is the ingestSourceStorageId', () => {
-    const r = chooseUploadLocation({ ingestSourceStorageId: 'loc-wxyz-2', ingestSourceS3Bucket: WXYZ.sourceBucket }, [WXYZ, WXYZ2]);
-    assert.deepEqual([r.uploadLocationId, r.rule], ['loc-wxyz-2', 'original-upload-location']);
+  it('1: a disabled, wrong-bucket, wrong-prefix or unknown storage id falls through to rule 2', () => {
+    for (const own of [loc('loc-own', UP_A, { isDisabled: true }), loc('loc-own', UP_B), loc('loc-own', UP_A, { sourceKeyPrefix: 'other/' })]) {
+      const r = choose(orig({ ingestSourceStorageId: 'loc-own' }), [A, B, own]);
+      assert.deepEqual(pick(r), ['loc-a', 'station-bucket'], JSON.stringify(own));
+      assert.match(r.detail, /ingestSourceStorageId upload location (is disabled|is for another bucket|has another sourceKeyPrefix)/);
+    }
+    assert.match(choose(orig({ ingestSourceStorageId: 'nope' }), [A]).detail, /is not an upload location/);
   });
-  it('rule 2: station token match; an exact bucket wins a tie; disabled ones are skipped', () => {
-    let r = chooseUploadLocation({ ingestSourceS3Bucket: WXYZ.sourceBucket }, [WXYZ, WXYZ2]);
-    assert.deepEqual([r.uploadLocationId, r.rule], ['loc-wxyz', 'station-match']);
-    r = chooseUploadLocation({ generatedContentLocation: { generatedMediaLocationId: 'mimir-kelda-wabc-5678-us-east-1/feeds/' } }, [WXYZ, OFF]);
+  it('2: exact sourceBucket; disabled ones are skipped', () => {
+    assert.deepEqual(pick(choose(orig(), [B, A, loc('off', UP_A, { isDisabled: true })])), ['loc-a', 'station-bucket']);
+  });
+  it('2: sourceKeyPrefix breaks a tie, the longest prefix wins', () => {
+    const news = loc('loc-news', UP_A, { sourceKeyPrefix: 'upload/news/' });
+    const r = choose(orig(), [A, news, loc('loc-bare', UP_A)]);
+    assert.deepEqual(pick(r), ['loc-news', 'station-bucket']);
+    assert.match(r.detail, /chose 1 of 3/);
+  });
+  it('2: several exact matches the prefix cannot split fail', () => {
+    assert.throws(() => choose(orig(), [loc('x', UP_A), loc('y', UP_A)]),
+      (e) => e instanceof UploadLocationError && /No unambiguous Mimir upload location for bucket mimir-upload-stna-1234-us-east-1 \(matches: 2\)/.test(e.message));
+  });
+  it('3: a live item (kelda bucket) matches the upload location of its station', () => {
+    const r = choose({ generatedContentLocation: { generatedMediaLocationId: `${LIVE_A}/feeds/` } }, [B, A]);
+    assert.deepEqual(pick(r), ['loc-a', 'station-key']);
+  });
+  it('3: zero or several station matches fail', () => {
+    const live = { generatedContentLocation: { generatedMediaLocationId: `${LIVE_A}/feeds/` } };
+    assert.throws(() => choose(live, [B]), /for station stna-1234-us-east-1 \(matches: 0\); configure one enabled upload location for mimir-kelda-stna-1234-us-east-1 or another bucket of station/);
+    assert.throws(() => choose(live, [A, loc('loc-a2', UP_A)]), /\(matches: 2\)/);
+  });
+  it('4: no exact match and no station key: default with a reason', () => {
+    let r = choose({ ingestSourceS3Bucket: 'media-archive', ingestSourceKey: 'x.mp4' }, [A, B]);
+    assert.deepEqual(pick(r), [undefined, 'default']);
+    assert.match(r.detail, /gives the bucket no station key/);
+    // A wildcard in the middle gives no key either.
+    r = choose({ ingestSourceS3Bucket: LIVE_A }, [A], ['mimir-*-stna-*']);
     assert.equal(r.rule, 'default');
   });
-  it('rule 3: default when two locations share the token with no exact bucket, or nothing is known', () => {
-    const r = chooseUploadLocation({ generatedContentLocation: { generatedMediaLocationId: 'mimir-live-wxyz-1234-us-east-1/x/' } }, [WXYZ, WXYZ2]);
-    assert.equal(r.rule, 'default');
-    assert.match(r.detail, /matches 2 upload locations/);
-    assert.equal(chooseUploadLocation(null, [WXYZ]).rule, 'default');
-    assert.equal(chooseUploadLocation({ ingestSourceS3Bucket: WXYZ.sourceBucket }, null).rule, 'default');
+  it('blank SOURCE_MEDIA_BUCKETS: rules 1 and 2 still apply, rule 3 is off', () => {
+    assert.deepEqual(pick(choose(orig(), [A], [])), ['loc-a', 'station-bucket']);
+    assert.equal(choose({ ingestSourceS3Bucket: LIVE_A }, [A], []).rule, 'default');
+  });
+  it('default when the original, its bucket or the list is missing', () => {
+    assert.equal(choose(null, [A]).rule, 'default');
+    assert.equal(choose({}, [A]).rule, 'default');
+    const r = chooseUploadLocation(orig(), null, { sourceMediaBuckets: PATTERNS, listStatus: 403 });
+    assert.deepEqual(pick(r), [undefined, 'default']);
+    assert.match(r.detail, /could not be read \(HTTP 403\)/);
   });
 });
 
