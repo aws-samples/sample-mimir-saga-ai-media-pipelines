@@ -199,9 +199,21 @@ the v1.4.1 steps below.
 **New parameter `HeadlineModelId`** (Terraform `headline_model_id`, CDK
 context `headlineModelId`): the model that writes the Reframe + Graphics
 overlay lines. Its default, `us.amazon.nova-pro-v1:0`, is the model used
-before, so nothing changes until you pick another. The first build adds the
-key to the saved config from the stack parameter. A stack left on an older
-template keeps Nova Pro.
+before, so nothing changes until you pick another.
+
+- **Pipeline stack updated to this template:** its first build adds the key
+  to the saved config from the stack parameter.
+- **Pipeline stack left on an older template:** it keeps working. Its builds
+  have no `HeadlineModelId` value, so the key stays out of the saved config
+  and the app uses Nova Pro. To pick another model without a stack update,
+  set it on one build with `MSAI_PARAM_OVERRIDES`, for example
+  `{"HeadlineModelId":"us.openai.gpt-6.2-sol"}`; the build saves it, so
+  later builds keep it.
+
+A build role that cannot read `parameters` now fails the build with the AWS
+error, before anything is applied or saved, instead of re-seeding the saved
+config from the stack. Keep `ssm:GetParameter` and `ssm:PutParameter` on
+both `parameters` and `parameters-2`.
 
 ### v1.4.1
 
