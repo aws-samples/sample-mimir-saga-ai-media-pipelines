@@ -89,6 +89,8 @@ exports.handler = async (event) => {
       highResUrl: details.highRes,
       thumbnailUrl: details.thumbnail,
       sourceVideoUri,
+      // Which rendition sourceVideoUri is: 'highRes', 'proxy' or 'none'.
+      sourceRendition: rendition,
       ingestSourceS3Bucket: details.ingestSourceS3Bucket || '',
       ingestSourceFullPath: details.ingestSourceFullPath || '',
       sourceFileLocation: details.sourceFileLocation || details.source?.scheme || '',

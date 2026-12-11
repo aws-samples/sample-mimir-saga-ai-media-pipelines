@@ -29,18 +29,63 @@ resource "aws_s3_bucket_versioning" "this" {
   }
 }
 
+# Staging bucket prefixes that hold staged video copies (CDK
+# STAGED_MEDIA_PREFIXES): they expire after var.staged_media_retention_days.
+# transcripts/, embeddings/ and other derived data keep the 7-day rule (S3
+# honours the shorter of two overlapping expirations).
+locals {
+  staged_media_prefixes = ["videos/", "summarizer/", "chapterize/", "vertical-reframe/", "reframe-custom/"]
+}
+
 resource "aws_s3_bucket_lifecycle_configuration" "this" {
-  for_each = { for k, b in local.bucket_definitions : k => b if b.expiration_days != null }
+  for_each = { for k, b in local.bucket_definitions : k => b if b.expiration_days != null || k == "reframed-videos" }
 
   bucket = aws_s3_bucket.this[each.key].id
-  rule {
-    id     = "expire-objects"
-    status = "Enabled"
-    filter {}
-    expiration {
-      days = each.value.expiration_days
+
+  dynamic "rule" {
+    for_each = each.value.expiration_days != null ? [each.value.expiration_days] : []
+    content {
+      id     = "expire-objects"
+      status = "Enabled"
+      filter {}
+      expiration {
+        days = rule.value
+      }
     }
   }
+
+  dynamic "rule" {
+    for_each = each.key == "video-embedding-staging" ? local.staged_media_prefixes : []
+    content {
+      id     = "expire-staged-media-${trimsuffix(rule.value, "/")}"
+      status = "Enabled"
+      filter {
+        prefix = rule.value
+      }
+      expiration {
+        days = var.staged_media_retention_days
+      }
+    }
+  }
+
+  # reframed-videos holds only reframe outputs; Mimir keeps the uploaded copy.
+  # Versioned, so noncurrent versions expire too.
+  dynamic "rule" {
+    for_each = each.key == "reframed-videos" ? [var.staged_media_retention_days] : []
+    content {
+      id     = "expire-staged-reframe-outputs"
+      status = "Enabled"
+      filter {}
+      expiration {
+        days = rule.value
+      }
+      noncurrent_version_expiration {
+        noncurrent_days = rule.value
+      }
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.this]
 }
 
 resource "aws_s3_bucket_policy" "this" {

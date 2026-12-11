@@ -68,9 +68,10 @@ descriptions and validation):
 | `register_mimir_integrations`, `mimir_action_suffix` | Mimir custom actions and webhooks |
 | `enable_mcp_gateway`, `mcp_gateway_target_name`, `alarm_sns_topic_arn`, `force_destroy` | MCP gateway (the target name prefixes every tool name; the default matches CDK), the failure alarms' SNS topic (null creates one, as CDK does), teardown |
 | `summary_field_name`, `graphics_template_prefix`, `embeddings_filter_*`, `visibility_group_map` | the same options as the CDK context keys |
-| `source_media_bucket_arns` | customer media bucket ARNs (IAM wildcards allowed, e.g. `arn:aws:s3:::mimir-upload-*`) that Summarize, Chapterize, Embed and Rough Cut read the Mimir proxy, else the original, from in place (list both buckets): `s3:GetObject` on `<arn>/*` for five Lambda roles only (CDK `sourceMediaBucketArns`; default `[]`, no grant). See the main README, [Customer-owned S3 media](../README.md#customer-owned-s3-media) |
+| `source_media_bucket_arns` | customer media bucket ARNs (IAM wildcards allowed, e.g. `arn:aws:s3:::mimir-upload-*`) that Summarize, Chapterize, Embed and Rough Cut read the Mimir proxy, else the original, from in place (list both buckets), and that the Reframe actions read the original from in place: `s3:GetObject` on `<arn>/*` for seven Lambda roles and the MediaConvert service role only (CDK `sourceMediaBucketArns`; default `[]`, no grant). See the main README, [Customer-owned S3 media](../README.md#customer-owned-s3-media) |
 | `video_model_id` | Bedrock model for Summarize, Chapterize and the Reframe Custom scene analysis (CDK `videoModelId`): `us.amazon.nova-pro-v1:0` (default) or `us.amazon.nova-2-lite-v1:0`; any other value is refused. The text-only calls stay on Nova Pro. With inference profiles on, those workflows get `<prefix>-<workflow>-nova-pro` or `-nova-2-lite` profiles |
 | `agent_model_id` | Bedrock model the Rough Cut agent plans with (CDK `agentModelId`): `us.anthropic.claude-sonnet-4-6` (default), `us.anthropic.claude-sonnet-5-5`, `us.anthropic.claude-haiku-5-5` or `us.amazon.ergo-1.0` (the account needs Bedrock access to Ergo); any other value is refused. With inference profiles on, a model other than the default gets a `<prefix>-rough-cut-agent-model-<model>` profile |
+| `staged_media_retention_days` | days staged media copies are kept (CDK `stagedMediaRetentionDays`; whole number, 1 or more, default 3): reframe outputs in the reframed-videos bucket, current and noncurrent versions, and the staged video copies under `videos/`, `summarizer/`, `chapterize/`, `vertical-reframe/` and `reframe-custom/` in the staging bucket. Transcripts, embeddings and other derived data keep 7 days |
 | `rough_cut_embed_concurrency` | how many clips the rough cut embeds at once when a story has clips with no embeddings (CDK `roughCutEmbedConcurrency`; integer 1-30, default 10). Each clip holds one Nova 2 Multimodal Embeddings async job for about 31 s, and Bedrock allows 30 such jobs per account and Region, shared with the `embed-video-content` state machine, so keep it well under 30 |
 | `lambda_insights_layer_arn` | optional CloudWatch Lambda Insights layer for every zip-packaged app Lambda of the layer's architecture, plus `CloudWatchLambdaInsightsExecutionRolePolicy` on its role (the container-image Lambda is skipped) |
 | `log_bucket_id`, `log_prefix` | optional S3 server access logging for every pipeline bucket, under `<log_prefix><bucket key>/` (S3 Vectors buckets have no access logging) |
@@ -78,7 +79,9 @@ descriptions and validation):
 Outputs include `api_urls`, `lambda_function_names`, `lambda_function_arns`,
 `summarizer_handler_role_arn`, `chapterize_handler_role_arn`,
 `video_to_s3_handler_role_arn`, `transcribe_handler_role_arn`,
-`embedding_trigger_handler_role_arn` (for media bucket policies),
+`embedding_trigger_handler_role_arn`, `vertical_reframe_handler_role_arn`,
+`reframe_custom_cmaf_handler_role_arn`, `media_convert_role_arn` (for media
+bucket policies),
 `bucket_names`, `table_names`, `secret_arns`, `ssm_parameter_names`,
 `state_machine_arns`, `agent_runtime_arns`, the MCP gateway URL and Cognito
 client id, and `mimir_registration_result`.

@@ -947,6 +947,98 @@ run "agent_model_other_value_is_refused" {
   expect_failures = [var.agent_model_id]
 }
 
+# ---------------------------------------------------------------- Staged media retention
+
+run "staged_media_retention_defaults_to_3_days" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      length(aws_s3_bucket_lifecycle_configuration.this["reframed-videos"].rule) == 1
+      && one(aws_s3_bucket_lifecycle_configuration.this["reframed-videos"].rule).id == "expire-staged-reframe-outputs"
+      && one(one(aws_s3_bucket_lifecycle_configuration.this["reframed-videos"].rule).expiration).days == 3
+      && one(one(aws_s3_bucket_lifecycle_configuration.this["reframed-videos"].rule).noncurrent_version_expiration).noncurrent_days == 3
+    )
+    error_message = "reframed-videos must expire current and noncurrent versions after 3 days by default."
+  }
+
+  assert {
+    condition = (
+      length([for r in aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule : r if r.id == "expire-objects" && one(r.expiration).days == 7]) == 1
+      && toset([for r in aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule : one(r.filter).prefix if r.id != "expire-objects" && one(r.expiration).days == 3]) == toset(["videos/", "summarizer/", "chapterize/", "vertical-reframe/", "reframe-custom/"])
+      && length(aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule) == 6
+    )
+    error_message = "The staging bucket keeps its 7-day rule and expires only the staged video copy prefixes after 3 days (not transcripts/, embeddings/ or stability/)."
+  }
+}
+
+run "staged_media_retention_is_passed_through" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    staged_media_retention_days = 1
+  }
+
+  assert {
+    condition = (
+      one(one(aws_s3_bucket_lifecycle_configuration.this["reframed-videos"].rule).expiration).days == 1
+      && alltrue([for r in aws_s3_bucket_lifecycle_configuration.this["video-embedding-staging"].rule : one(r.expiration).days == (r.id == "expire-objects" ? 7 : 1)])
+    )
+    error_message = "The staged media rules must follow staged_media_retention_days; the 7-day staging rule must not."
+  }
+}
+
+run "staged_media_retention_zero_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    staged_media_retention_days = 0
+  }
+
+  expect_failures = [var.staged_media_retention_days]
+}
+
+run "staged_media_retention_fraction_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    staged_media_retention_days = 1.5
+  }
+
+  expect_failures = [var.staged_media_retention_days]
+}
+
 # ---------------------------------------------------------------- Customer media buckets
 
 run "source_media_no_grant_by_default" {
@@ -965,11 +1057,18 @@ run "source_media_no_grant_by_default" {
   # transcribe-handler and embedding-trigger-handler already read the staging
   # bucket (an Action list); the media grant is the lone "s3:GetObject" string.
   assert {
-    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"] : (
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler", "vertical-reframe-handler", "reframe-custom-cmaf-handler"] : (
       aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS == "[]"
       && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s if s.Action == "s3:GetObject"]) == 0
     )])
     error_message = "Without source_media_bucket_arns there must be no s3:GetObject grant and SOURCE_MEDIA_BUCKETS must be []."
+  }
+
+  # MediaConvert's own s3:GetObject is the Action list on the staging and
+  # output buckets; the media grant would be a lone "s3:GetObject" string.
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.service["media-convert-role/S3Access"].policy).Statement : s if s.Action == "s3:GetObject"]) == 0
+    error_message = "Without source_media_bucket_arns the MediaConvert role must have no media bucket grant."
   }
 
   assert {
@@ -979,13 +1078,19 @@ run "source_media_no_grant_by_default" {
       && aws_iam_role.lambda["video-to-s3-handler"].name == "msaitest-video-to-s3-handler"
       && aws_iam_role.lambda["transcribe-handler"].name == "msaitest-transcribe-handler"
       && aws_iam_role.lambda["embedding-trigger-handler"].name == "msaitest-embedding-trigger-handler"
+      && aws_iam_role.lambda["vertical-reframe-handler"].name == "msaitest-vertical-reframe-handler"
+      && aws_iam_role.lambda["reframe-custom-cmaf-handler"].name == "msaitest-reframe-custom-cmaf-handler"
+      && aws_iam_role.service["media-convert-role"].name == "msaitest-media-convert-role"
       && output.summarizer_handler_role_arn == aws_iam_role.lambda["summarizer-handler-infra"].arn
       && output.chapterize_handler_role_arn == aws_iam_role.lambda["chapterize-handler"].arn
       && output.video_to_s3_handler_role_arn == aws_iam_role.lambda["video-to-s3-handler"].arn
       && output.transcribe_handler_role_arn == aws_iam_role.lambda["transcribe-handler"].arn
       && output.embedding_trigger_handler_role_arn == aws_iam_role.lambda["embedding-trigger-handler"].arn
+      && output.vertical_reframe_handler_role_arn == aws_iam_role.lambda["vertical-reframe-handler"].arn
+      && output.reframe_custom_cmaf_handler_role_arn == aws_iam_role.lambda["reframe-custom-cmaf-handler"].arn
+      && output.media_convert_role_arn == aws_iam_role.service["media-convert-role"].arn
     )
-    error_message = "The five media-reading roles must have fixed <name_prefix> names and be output."
+    error_message = "The eight media-reading roles must have fixed <name_prefix> names and be output."
   }
 }
 
@@ -1004,23 +1109,29 @@ run "source_media_grant_is_get_object_only" {
   }
 
   assert {
-    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"] : (
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler", "vertical-reframe-handler", "reframe-custom-cmaf-handler"] : (
       jsondecode(aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS) == ["mimir-upload-*", "media-archive"]
       && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s
       if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::mimir-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
     )])
-    error_message = "The five media-reading roles must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
+    error_message = "The seven media-reading Lambda roles must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
+  }
+
+  assert {
+    condition = length([for s in jsondecode(aws_iam_role_policy.service["media-convert-role/S3Access"].policy).Statement : s
+    if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::mimir-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
+    error_message = "The MediaConvert role must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry (Reframe reads the original in place)."
   }
 
   assert {
     condition = alltrue([for k, p in aws_iam_role_policy.lambda : !strcontains(p.policy, "mimir-upload-")
-    if !contains(["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"], k)])
-    error_message = "Only the five media-reading roles get the media bucket grant (not stability-analysis-handler, not any other)."
+    if !contains(["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler", "vertical-reframe-handler", "reframe-custom-cmaf-handler"], k)])
+    error_message = "Only the seven media-reading Lambda roles get the media bucket grant (not stability-analysis-handler, not reframe-custom-mediaconvert-handler, not any other)."
   }
 
   assert {
-    condition     = alltrue([for k, p in aws_iam_role_policy.service : !strcontains(p.policy, "mimir-upload-")])
-    error_message = "No service role (Step Functions, AgentCore, ...) gets the media bucket grant."
+    condition     = alltrue([for k, p in aws_iam_role_policy.service : !strcontains(p.policy, "mimir-upload-") if k != "media-convert-role/S3Access"])
+    error_message = "No other service role (Step Functions, AgentCore, ...) and no other MediaConvert policy gets the media bucket grant."
   }
 }
 

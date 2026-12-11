@@ -196,6 +196,13 @@ exports.handler = async (event) => {
 
   // action === 'start'
   const { decision, baseFilename, executionTimestamp } = event;
+  // inPlaceVideoUri: the Mimir original in a customer media bucket, set by
+  // start-rekognition when it can be read in place (SourceMediaBucketArns).
+  // Empty or absent: encode the staged copy (sourceVideoUri), as before. The
+  // state machine retries an in-place job that ends ERROR once without it.
+  const inPlace = typeof event.inPlaceVideoUri === 'string' && event.inPlaceVideoUri.startsWith('s3://');
+  const videoSource = inPlace ? 'direct-s3' : 'staged-copy';
+  const jobInput = inPlace ? { ...event, sourceVideoUri: event.inPlaceVideoUri } : event;
   const ts = executionTimestamp || Date.now();
   const scenePad = String(sceneIndex).padStart(3, '0');
   const outputStem = `s3://${OUTPUT_BUCKET}/${itemId}/reframe-custom/scenes/scene_${scenePad}`;
@@ -212,12 +219,14 @@ exports.handler = async (event) => {
     representativeY: event.representativeY,
     sourceWidth: event.sourceWidth,
     sourceHeight: event.sourceHeight,
+    source: videoSource,
+    fileInput: jobInput.sourceVideoUri,
     timestamp: new Date().toISOString(),
   }));
 
   const jobSettings = decision === 'TILE'
-    ? buildTileJob(event, outputStem)
-    : buildCropJob(event, outputStem);
+    ? buildTileJob(jobInput, outputStem)
+    : buildCropJob(jobInput, outputStem);
 
   // Log the VideoSelector to verify crop is being applied
   console.log(JSON.stringify({
@@ -252,5 +261,6 @@ exports.handler = async (event) => {
     status: resp.Job.Status,
     sceneIndex,
     expectedOutputUri,
+    videoSource,
   };
 };

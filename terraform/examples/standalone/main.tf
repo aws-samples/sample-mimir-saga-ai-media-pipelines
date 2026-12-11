@@ -49,6 +49,7 @@ module "pipeline" {
   enable_embeddings_webhook   = var.enable_embeddings_webhook
   enable_saga_feeds           = var.enable_saga_feeds
   rough_cut_embed_concurrency = var.rough_cut_embed_concurrency
+  staged_media_retention_days = var.staged_media_retention_days
   source_media_bucket_arns    = var.source_media_bucket_arns
   video_model_id              = var.video_model_id
   agent_model_id              = var.agent_model_id

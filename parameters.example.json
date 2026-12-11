@@ -90,6 +90,11 @@
     "Description": "How many clips the rough cut (Generate VO / VOSOT / AI VO / Package) embeds at once when a story has clips with no embeddings yet. Integer 1-30. Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region (quota L-44704E61, not adjustable), shared with the Embed Video Content pipeline and any other rough cut running at the same time; the default 10 leaves 20 for those. Throttled jobs are retried with backoff."
   },
   {
+    "ParameterKey": "StagedMediaRetentionDays",
+    "ParameterValue": "3",
+    "Description": "Days staged media copies are kept, a whole number, 1 or more (default 3): reframe outputs in the reframed-videos bucket, current and noncurrent versions (Mimir keeps its own copy after the upload), and the staged video copies in the staging bucket (videos/, summarizer/, chapterize/, vertical-reframe/, reframe-custom/). Transcripts, embeddings and other derived data keep 7 days. A run after expiry downloads the video again."
+  },
+  {
     "ParameterKey": "EnableEmbeddingsWebhook",
     "ParameterValue": "true",
     "Description": "When 'true', the deploy registers the Mimir 'Embed Video Content' webhook so new video items are embedded automatically. Set to 'false' to register no embeddings webhook (an existing one is removed on deploy)."

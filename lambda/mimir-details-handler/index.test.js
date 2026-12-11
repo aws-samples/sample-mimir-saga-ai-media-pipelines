@@ -88,6 +88,7 @@ describe('mimir-details-handler', () => {
     respond(200, { id: ITEM_ID, highRes: '', proxy: PROXY });
     const out = await handler(rcEvent);
     assert.equal(out.sourceVideoUri, PROXY);
+    assert.equal(out.sourceRendition, 'proxy');
     assert.equal(out.proxyUrl, PROXY);
     assert.ok(logs.some((l) => l.includes(ITEM_ID) && l.includes('source rendition proxy')));
   });
@@ -96,6 +97,7 @@ describe('mimir-details-handler', () => {
     respond(200, { id: ITEM_ID, highRes: HIGH_RES, proxy: PROXY });
     const out = await handler(rcEvent);
     assert.equal(out.sourceVideoUri, HIGH_RES);
+    assert.equal(out.sourceRendition, 'highRes');
     assert.equal(out.highRes, HIGH_RES);
     assert.ok(logs.some((l) => l.includes(ITEM_ID) && l.includes('source rendition highRes')));
   });

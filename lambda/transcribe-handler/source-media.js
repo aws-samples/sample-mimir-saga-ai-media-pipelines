@@ -1,8 +1,9 @@
 // Reading the video in place from a customer media bucket
-// (SourceMediaBucketArns): the Mimir proxy first, then the original. The
-// source-media.js files in
-// lambda/{summarizer,chapterize,video-to-s3,transcribe,embedding-trigger}-handler
-// are identical copies (test/source-media-buckets.test.js checks it).
+// (SourceMediaBucketArns): the Mimir proxy first, then the original (Reframe:
+// the rendition it renders, highRes first). The source-media.js files in
+// lambda/{summarizer,chapterize,video-to-s3,transcribe,embedding-trigger,
+// vertical-reframe,reframe-custom-cmaf}-handler are identical copies
+// (test/source-media-buckets.test.js checks it).
 //
 //   SOURCE_MEDIA_BUCKETS  JSON array of bucket name patterns, from the bucket
 //                         ARNs in SourceMediaBucketArns ('*' and '?' are the
@@ -84,10 +85,14 @@ async function converseWithProxyFallback({ send, inputFor, location, stageProxy 
 //                    MP4, MOV, MKV, WEBM, FLV, MPEG, MPG, WMV, 3GP.
 //   nova-video       Bedrock Converse video from S3 (Summarize, Chapterize;
 //                    used for the proxy only): 1 GB; the same formats.
+//   mediaconvert     MediaConvert FileInput (Reframe, Reframe + Graphics,
+//                    Reframe Custom scene encodes): no size limit; the
+//                    extensions of its supported input containers.
 const IN_PLACE_LIMITS = {
   transcribe: { maxBytes: 2 * 1000 * 1000 * 1000, formats: ['amr', 'flac', 'm4a', 'mp3', 'mp4', 'ogg', 'webm', 'wav'] },
   'nova-embeddings': { maxBytes: 2 * 1000 * 1000 * 1000, formats: ['mp4', 'mov', 'mkv', 'webm', 'flv', 'mpeg', 'mpg', 'wmv', '3gp'] },
   'nova-video': { maxBytes: NOVA_S3_VIDEO_MAX_BYTES, formats: ['mp4', 'mov', 'mkv', 'webm', 'flv', 'mpeg', 'mpg', 'wmv', '3gp'] },
+  mediaconvert: { maxBytes: Infinity, formats: ['mp4', 'm4v', 'mov', 'mxf', 'mkv', 'webm', 'avi', 'flv', 'f4v', '3gp', '3g2', 'mpg', 'mpeg', 'ts', 'm2ts', 'mts', 'wmv', 'asf'] },
 };
 
 function extensionOf(key) {

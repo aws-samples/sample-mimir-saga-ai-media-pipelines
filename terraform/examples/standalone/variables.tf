@@ -194,6 +194,12 @@ variable "rough_cut_embed_concurrency" {
   default     = 10
 }
 
+variable "staged_media_retention_days" {
+  description = "Days staged media copies (reframe outputs, staged video copies) are kept, 1 or more (default 3). Transcripts and embeddings keep 7 days."
+  type        = number
+  default     = 3
+}
+
 variable "video_model_id" {
   description = "Bedrock model for Summarize, Chapterize and the Reframe Custom scene analysis: us.amazon.nova-pro-v1:0 (default) or us.amazon.nova-2-lite-v1:0."
   type        = string

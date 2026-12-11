@@ -8,8 +8,9 @@
  *   prepare-scenes    — Extract scene list from Rekognition results
  */
 
-const { S3Client, GetObjectCommand, PutObjectCommand, DeleteObjectsCommand, ListObjectsV2Command } = require('@aws-sdk/client-s3');
+const { S3Client, GetObjectCommand, PutObjectCommand, DeleteObjectsCommand, ListObjectsV2Command, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const { RekognitionClient, StartSegmentDetectionCommand, GetSegmentDetectionCommand } = require('@aws-sdk/client-rekognition');
+const { sourceMediaBucketPatterns, checkInPlace, parseS3HttpUrl } = require('./source-media');
 const { execSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -62,27 +63,64 @@ exports.handler = async (event) => {
   return convertToCmaf(event);
 };
 
-async function startRekognition({ itemId, sourceVideoUri, executionTimestamp }) {
+/**
+ * The Mimir rendition (sourceVideoUri, a pre-signed S3 URL) read in place from
+ * a customer media bucket (SourceMediaBucketArns) by the per-scene MediaConvert
+ * encodes, as an s3:// URI, or '' to encode the staged copy. Only MediaConvert
+ * reads it there: Rekognition, the CMAF, scene-analysis and tile steps keep the
+ * staged copy (README "Customer-owned S3 media"). The staged copy is the same
+ * file, so the crop geometry probed from it applies. A blank pattern list
+ * returns '' with no HeadObject.
+ */
+async function encodeInPlaceUri(sourceVideoUri, itemId) {
+  const patterns = sourceMediaBucketPatterns();
+  if (patterns.length === 0) return '';
+  const parsed = parseS3HttpUrl(sourceVideoUri);
+  if (!parsed) {
+    console.log(JSON.stringify({ action: 'encode-source', itemId, source: 'staged', reason: 'the source URL is not an S3 URL' }));
+    return '';
+  }
+  const check = await checkInPlace({
+    ...parsed,
+    consumer: 'mediaconvert',
+    patterns,
+    head: (Bucket, Key) => s3.send(new HeadObjectCommand({ Bucket, Key })),
+  });
+  if (!check.inPlace) {
+    console.log(JSON.stringify({ action: 'encode-source', itemId, source: 'staged', reason: check.reason }));
+    return '';
+  }
+  const uri = `s3://${parsed.bucket}/${parsed.key}`;
+  console.log(JSON.stringify({ action: 'encode-source', itemId, source: 'direct-s3', uri }));
+  return uri;
+}
+
+async function startRekognition({ itemId, sourceVideoUri, executionTimestamp, sourceRendition }) {
   // sourceVideoUri may be a pre-signed HTTPS URL (from Mimir proxy) or an s3:// URI.
   // Rekognition requires a proper S3 bucket/key — stage the video first if needed.
   let bucket, key;
+  let inPlaceVideoUri = '';
 
   if (sourceVideoUri.startsWith('s3://')) {
     const parts = sourceVideoUri.replace('s3://', '').split('/');
     bucket = parts[0];
     key = parts.slice(1).join('/');
   } else {
-    // Pre-signed URL — download and stage to our bucket
+    // Pre-signed URL — download and stage to our bucket. Rekognition reads the
+    // staged copy: whether it can read an object in another account's bucket
+    // is not documented (README "Customer-owned S3 media").
     const ts = executionTimestamp || Date.now();
     key = `reframe-custom/${itemId}/${ts}/source.mp4`;
     bucket = STAGING_BUCKET;
+    const source = sourceRendition === 'proxy' ? 'staged-from-proxy' : 'staged-from-highres';
 
-    console.log(JSON.stringify({ action: 'rekognition-stage-video', itemId, key }));
+    console.log(JSON.stringify({ action: 'rekognition-stage-video', itemId, key, source }));
     const resp = await fetch(sourceVideoUri);
     if (!resp.ok) throw new Error(`Failed to download source video: ${resp.status}`);
     const buf = Buffer.from(await resp.arrayBuffer());
     await s3.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: buf, ContentType: 'video/mp4' }));
     console.log(JSON.stringify({ action: 'rekognition-stage-done', itemId, bucket, key, sizeBytes: buf.length }));
+    inPlaceVideoUri = await encodeInPlaceUri(sourceVideoUri, itemId);
   }
 
   console.log(JSON.stringify({ action: 'rekognition-start', itemId, bucket, key }));
@@ -90,7 +128,7 @@ async function startRekognition({ itemId, sourceVideoUri, executionTimestamp }) 
     Video: { S3Object: { Bucket: bucket, Name: key } },
     SegmentTypes: ['SHOT'],
   }));
-  return { jobId: resp.JobId, status: 'IN_PROGRESS', stagedVideoUri: `s3://${bucket}/${key}` };
+  return { jobId: resp.JobId, status: 'IN_PROGRESS', stagedVideoUri: `s3://${bucket}/${key}`, inPlaceVideoUri };
 }
 
 async function pollRekognition({ jobId }) {

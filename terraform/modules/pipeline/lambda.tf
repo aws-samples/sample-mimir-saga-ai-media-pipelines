@@ -427,6 +427,7 @@ locals {
         OUTPUT_BUCKET            = aws_s3_bucket.this["reframed-videos"].id
         MEDIACONVERT_ROLE_ARN    = aws_iam_role.service["media-convert-role"].arn
         MIMIR_API_BASE           = local.mimir_api_base
+        SOURCE_MEDIA_BUCKETS     = local.source_media_buckets
       }
     }
     classify-category-handler = {
@@ -468,9 +469,10 @@ locals {
       architectures     = ["x86_64"]
       layers            = [aws_lambda_layer_version.this["ffmpeg-layer"].arn]
       environment = {
-        STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
-        OUTPUT_BUCKET  = aws_s3_bucket.this["reframed-videos"].id
-        FFMPEG_PATH    = "/opt/bin/ffmpeg"
+        STAGING_BUCKET       = aws_s3_bucket.this["video-embedding-staging"].id
+        OUTPUT_BUCKET        = aws_s3_bucket.this["reframed-videos"].id
+        FFMPEG_PATH          = "/opt/bin/ffmpeg"
+        SOURCE_MEDIA_BUCKETS = local.source_media_buckets
       }
     }
     reframe-custom-ei-handler = {

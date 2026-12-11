@@ -71,6 +71,8 @@ jobs:
           - lambda/mimir-handler
           - lambda/mimir-logging-handler
           - lambda/mimir-update-handler
+          - lambda/reframe-custom-cmaf-handler
+          - lambda/reframe-custom-mediaconvert-handler
           - lambda/saga-action-handler
           - lambda/saga-feed-handler
           - lambda/story-context-handler
@@ -164,6 +166,13 @@ jobs:
         env:
           CDK_OUT: cdk.out.agent-model
           EXPECT_AGENT_MODEL_ID: 'us.amazon.ergo-1.0'
+      # An eighth synth with StagedMediaRetentionDays 1, read by
+      # test/staged-media-retention.test.js: the lifecycle rules follow it.
+      - run: npx cdk synth --quiet -o cdk.out.retention -c stagedMediaRetentionDays=1
+      - run: node --test test/staged-media-retention.test.js
+        env:
+          CDK_OUT: cdk.out.retention
+          EXPECT_STAGED_MEDIA_RETENTION_DAYS: '1'
       # test/*.test.js read the templates synth just wrote to cdk.out. The two
       # lambda directories have no package.json and use the root node_modules.
       # scripts/ is listed by glob because a bare `node --test` there would also

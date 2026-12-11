@@ -61,8 +61,11 @@ locals {
   # objects only (CDK sourceMediaBucketArns, grantSourceMediaRead), for the
   # Summarize and Chapterize Lambdas, video-to-s3-handler (HeadObject),
   # transcribe-handler (Amazon Transcribe reads as the caller) and
-  # embedding-trigger-handler (Bedrock reads as the caller). The Lambdas get
-  # the bucket name patterns in SOURCE_MEDIA_BUCKETS and skip the HeadObject
+  # embedding-trigger-handler (Bedrock reads as the caller). Reframe, Reframe +
+  # Graphics and Reframe Custom read the rendition they render from in place:
+  # vertical-reframe-handler and reframe-custom-cmaf-handler (HeadObject) and
+  # media-convert-role (MediaConvert reads FileInput as this role). The Lambdas
+  # get the bucket name patterns in SOURCE_MEDIA_BUCKETS and skip the HeadObject
   # for any other bucket.
   source_media_buckets = jsonencode([for a in var.source_media_bucket_arns : split(":::", a)[1]])
   source_media_read = length(var.source_media_bucket_arns) > 0 ? [{
@@ -76,7 +79,7 @@ locals {
       Statement = concat(local.lambda_policy_documents["embedding-trigger-handler"].Statement, local.embedding_trigger_mimir_read, local.source_media_read)
     })
     }, {
-    for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler"] : k => merge(local.lambda_policy_documents[k], {
+    for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "vertical-reframe-handler", "reframe-custom-cmaf-handler"] : k => merge(local.lambda_policy_documents[k], {
       Statement = concat(local.lambda_policy_documents[k].Statement, local.source_media_read)
     })
   })
@@ -1187,7 +1190,7 @@ locals {
       managed_policies = []
       policies = {
         S3Access = {
-          Statement = [
+          Statement = concat([
             {
               Action = ["s3:GetObject", "s3:PutObject"]
               Effect = "Allow"
@@ -1206,7 +1209,7 @@ locals {
               Effect   = "Allow"
               Resource = [aws_s3_bucket.this["video-embedding-staging"].arn, aws_s3_bucket.this["reframed-videos"].arn]
             },
-          ]
+          ], local.source_media_read)
           Version = "2012-10-17"
         }
         ElementalInference = {

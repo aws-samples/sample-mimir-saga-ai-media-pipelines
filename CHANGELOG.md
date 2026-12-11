@@ -16,6 +16,35 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ### Added
 
+- Reframe, Reframe + Graphics and Reframe Custom read the Mimir high-res
+  original (or the proxy, when there is no high-res yet) in place from a
+  customer bucket listed in `SourceMediaBucketArns`: MediaConvert gets
+  `s3://bucket/key` instead of a copy the Lambda downloaded and staged.
+  The bucket must match an entry, the extension must be a MediaConvert input
+  format, and `HeadObject` must succeed; otherwise the rendition is staged as
+  before. A MediaConvert job on the original that ends `ERROR` is retried
+  once with the staged copy. Reframe Custom keeps the staged copy for
+  Rekognition, the CMAF conversion for Elemental Inference, the scene
+  analysis and TILE scenes; only its scene encodes read in place. With
+  `SourceMediaBucketArns` blank nothing changes. See the README,
+  [Reframe: reading the original in place](README.md#reframe-reading-the-original-in-place).
+- The reframed Mimir item is created in the original's folders and its
+  upload asks for the original's upload location (`uploadLocationId`: the
+  original's own, else the upload location of the same station, else
+  Mimir's default), so Mimir stores it next to the original. See
+  [Where reframed outputs go](README.md#where-reframed-outputs-go).
+- `StagedMediaRetentionDays` (Terraform `staged_media_retention_days`, CDK
+  context `stagedMediaRetentionDays`; default 3, 1 or more): reframe
+  outputs in the reframed-videos bucket (current and noncurrent versions)
+  and staged video copies in the staging bucket (`videos/`, `summarizer/`,
+  `chapterize/`, `vertical-reframe/`, `reframe-custom/`) expire after this
+  many days. Transcripts, embeddings and other derived data keep 7 days.
+- Role ARN outputs `VerticalReframeHandlerRoleArn`,
+  `ReframeCustomCmafHandlerRoleArn` and `MediaConvertRoleArn` (Terraform
+  `vertical_reframe_handler_role_arn`,
+  `reframe_custom_cmaf_handler_role_arn`, `media_convert_role_arn`), for
+  media bucket policies that name roles.
+
 - `AgentModelId` (Terraform `agent_model_id`, CDK context `agentModelId`):
   the Bedrock model the Rough Cut agent plans with, offered as a dropdown in
   the deploy pipeline. `us.anthropic.claude-sonnet-4-6` (Claude Sonnet 4.6,
@@ -32,6 +61,16 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ### Changed
 
+- Reframe outputs are no longer kept indefinitely in the reframed-videos
+  bucket: they expire after `StagedMediaRetentionDays` (default 3), as do
+  staged video copies (before: 7 days). A run after expiry downloads the
+  video again.
+- Reframe logs which video it rendered (`source: direct-s3`,
+  `staged-from-highres` or `staged-from-proxy`); a staged high-res copy was
+  labelled `staged-from-proxy` before. An item with no high-res or proxy URL
+  now fails with `Mimir item <id> has no video file to reframe (...)`
+  instead of `No video URL available`.
+
 - The deploy pipeline template (`scripts/deploy-pipeline.yaml`) is back
   under CloudFormation's 51,200-byte `--template-body` limit (52,914 to
   42,801 bytes), so the README and upgrade-guide `create-stack` /
@@ -46,6 +85,10 @@ upgrade to that version; a version without it needs only a redeploy. The
   using its own inline steps.
 
 ### Fixed
+
+- Reframe Custom: when Rekognition shot detection failed, the single-scene
+  path dropped `rekognitionStart`, which the CMAF step reads, so the run
+  fell back to Reframe + Graphics instead of framing the clip as one scene.
 
 - Existing deployments now pick up new pipeline stack parameters. The
   deploy pipeline seeded `parameters.json` from the stack only on the first
@@ -100,6 +143,17 @@ upgrade to that version; a version without it needs only a redeploy. The
   entries. `chapterTitle` is now multiline (2 minimum lines) on the Logging
   form. When Mimir cannot return the model, the run uses it as it is instead
   of overwriting it.
+
+### Upgrade steps
+
+- The first CoreStack update replaces three roles that now have fixed names
+  (`<prefix>-vertical-reframe-handler`, `<prefix>-reframe-custom-cmaf-handler`,
+  `<prefix>-media-convert-role`); a reframe running at that moment can fail
+  once. A bucket policy that names roles must add these three role ARNs for
+  Reframe to read originals in place.
+- Reframe outputs older than `StagedMediaRetentionDays` (default 3) are
+  deleted from the reframed-videos bucket after the update. Mimir keeps the
+  uploaded copies. Set a larger value first if you rely on the S3 copies.
 
 ## [1.3.4] - 2026-12-11
 

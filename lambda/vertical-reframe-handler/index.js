@@ -11,6 +11,8 @@ const { MediaConvertClient, CreateJobCommand, GetJobCommand } = require('@aws-sd
 const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
 const { S3Client, PutObjectCommand, HeadObjectCommand, GetObjectCommand, CopyObjectCommand } = require('@aws-sdk/client-s3');
 const { costWorkflow, jobTags } = require('./cost-allocation');
+const { sourceMediaBucketPatterns, checkInPlace, parseS3HttpUrl } = require('./source-media');
+const { chooseUploadLocation, folderParentsOf, fetchUploadLocations } = require('./upload-location');
 
 // MediaConvert must run in us-west-2 for Smart Cropping
 const MEDIACONVERT_REGION = 'us-west-2';
@@ -35,13 +37,49 @@ async function getMimirApiKey() {
 }
 
 /**
- * Resolves video to an S3 location. Downloads from Mimir proxy if needed.
+ * The Mimir rendition this item renders from, read in place from a customer
+ * media bucket (SourceMediaBucketArns), or null. The rendition is the one the
+ * download below would fetch: highRes, else the proxy when there is no highRes
+ * yet (never the 720p proxy instead of an existing highRes). Its URL must be an
+ * S3 URL (parseS3HttpUrl) in a listed bucket, in a format MediaConvert reads,
+ * and HeadObject must succeed. A blank pattern list returns null with no
+ * HeadObject and no log line, so the item is handled exactly as before.
  */
-async function resolveVideoLocation(itemDetails) {
+async function originalInPlace(itemDetails) {
+  const patterns = sourceMediaBucketPatterns();
+  if (patterns.length === 0) return null;
+  const rendition = itemDetails.highResUrl ? 'highRes' : 'proxy';
+  const parsed = parseS3HttpUrl(itemDetails.highResUrl || itemDetails.proxyUrl);
+  if (!parsed) {
+    console.log(`Not reading the ${rendition} in place: its URL is not an S3 URL`);
+    return null;
+  }
+  const check = await checkInPlace({
+    ...parsed,
+    consumer: 'mediaconvert',
+    patterns,
+    head: (Bucket, Key) => s3Client.send(new HeadObjectCommand({ Bucket, Key })),
+  });
+  if (!check.inPlace) {
+    console.log(`Not reading the ${rendition} in place: ${check.reason}`);
+    return null;
+  }
+  console.log(`Reading the ${rendition} in place at s3://${parsed.bucket}/${parsed.key} (source: direct-s3)`);
+  return { bucket: parsed.bucket, key: parsed.key, source: 'direct-s3' };
+}
+
+/**
+ * Resolves video to an S3 location: the original in place when it can be
+ * read there, else a copy downloaded from Mimir into the staging bucket.
+ * forceStage skips both in-place paths: the state machine sets it to retry
+ * once with the downloaded copy after a MediaConvert job on the in-place
+ * original ended in ERROR.
+ */
+async function resolveVideoLocation(itemDetails, { forceStage = false } = {}) {
   const s3Location = itemDetails.mimirDetails?.storage?.s3?.uri
     || itemDetails.mimirDetails?.media?.original?.s3Uri;
 
-  if (s3Location && s3Location.startsWith('s3://')) {
+  if (!forceStage && s3Location && s3Location.startsWith('s3://')) {
     const parsed = s3Location.replace('s3://', '').split('/');
     const bucket = parsed[0];
     const key = parsed.slice(1).join('/');
@@ -54,14 +92,21 @@ async function resolveVideoLocation(itemDetails) {
     }
   }
 
+  if (!forceStage) {
+    const inPlace = await originalInPlace(itemDetails);
+    if (inPlace) return inPlace;
+  }
+
   // Prefer highRes (full resolution) over proxy (720p) for better quality
   // and to avoid overlay size mismatch errors
   const videoUrl = itemDetails.highResUrl || itemDetails.proxyUrl;
   if (!videoUrl) {
-    throw new Error('No video URL available');
+    // A segmented live recording, for example, has neither.
+    throw new Error(`Mimir item ${itemDetails.id} has no video file to reframe (no highRes or proxy URL, for example a segmented live recording)`);
   }
+  const source = itemDetails.highResUrl ? 'staged-from-highres' : 'staged-from-proxy';
 
-  console.log('Downloading video from Mimir proxy...');
+  console.log(`Downloading video from Mimir (${source === 'staged-from-highres' ? 'highRes' : 'proxy'})...`);
   const videoResponse = await fetch(videoUrl);
   if (!videoResponse.ok) {
     throw new Error(`Failed to download video: ${videoResponse.status}`);
@@ -77,9 +122,9 @@ async function resolveVideoLocation(itemDetails) {
     Body: videoBuffer,
     ContentType: 'video/mp4'
   }));
-  console.log(`Video staged to s3://${STAGING_BUCKET}/${key}`);
+  console.log(`Video staged to s3://${STAGING_BUCKET}/${key} (source: ${source})`);
 
-  return { bucket: STAGING_BUCKET, key, source: 'staged-from-proxy' };
+  return { bucket: STAGING_BUCKET, key, source };
 }
 
 /**
@@ -432,7 +477,7 @@ exports.handler = async (event) => {
         proxyUrl: (mimirDetails || itemDetails.mimirDetails)?.proxy || itemDetails.proxyUrl,
       };
 
-      const videoLocation = await resolveVideoLocation(enrichedItemDetails);
+      const videoLocation = await resolveVideoLocation(enrichedItemDetails, { forceStage: event.forceStage === true });
       const originalFileName = (mimirDetails || itemDetails.mimirDetails)?.originalFileName || itemDetails.id;
 
       const job = await createSmartCropJob(
@@ -503,9 +548,11 @@ exports.handler = async (event) => {
       };
 
     } else if (action === 'poll') {
-      const { jobId, id, title, outputUri, aspectRatio, originalFileName } = event;
+      const { jobId, id, title, outputUri, aspectRatio, originalFileName, videoSource } = event;
       const status = await checkJobStatus(jobId, id, title, outputUri, aspectRatio);
-      return { ...status, originalFileName };
+      // videoSource is echoed so the Vertical Reframe state machine can retry a
+      // failed in-place read (direct-s3) once with the downloaded copy.
+      return { ...status, originalFileName, ...(videoSource ? { videoSource } : {}) };
 
     } else if (action === 'upload') {
       // Upload composited video to Mimir as a new item.
@@ -551,6 +598,17 @@ exports.handler = async (event) => {
       const reframedTitle = `${originalTitle} - ${aspectLabel}`;
       console.log(`Reframed item title: "${reframedTitle}" (original: "${originalTitle}")`);
 
+      // Put the reframed item where the original is: its folders, and its
+      // upload location, so Mimir's upload stores the file next to the
+      // original in the station's storage (upload-location.js). Without them
+      // Mimir uses its defaults, as before.
+      const folderParents = folderParentsOf(originalItem);
+      const locations = originalItem && !originalItem.uploadLocationId
+        ? await fetchUploadLocations(mimirBaseUrl, apiKey)
+        : null;
+      const placement = chooseUploadLocation(originalItem, locations);
+      console.log(`Upload location rule: ${placement.rule}${placement.uploadLocationId ? ` (${placement.uploadLocationId})` : ''}: ${placement.detail}; folders: ${folderParents.length}`);
+
       // Step 1: Create new Mimir item
       const createResponse = await fetch(`${mimirBaseUrl}/api/v1/items`, {
         method: 'POST',
@@ -561,7 +619,8 @@ exports.handler = async (event) => {
         },
         body: JSON.stringify({
           title: reframedTitle,
-          itemType: 'video'
+          itemType: 'video',
+          ...(folderParents.length ? { folderParents } : {}),
         })
       });
       if (!createResponse.ok) {
@@ -586,6 +645,7 @@ exports.handler = async (event) => {
           lockOwnerInstanceId: crypto.randomUUID(),
           fileSize,
           fileName: outputFilename,
+          ...(placement.uploadLocationId ? { uploadLocationId: placement.uploadLocationId } : {}),
         })
       });
       if (!lockResponse.ok) {
@@ -696,6 +756,7 @@ exports.handler = async (event) => {
         itemId,
         newItemId: newItem.id,
         outputUri,
+        uploadLocationRule: placement.rule,
         status: 'complete',
         ...(warnings.length ? { warnings } : {}),
         timestamp: new Date().toISOString()
