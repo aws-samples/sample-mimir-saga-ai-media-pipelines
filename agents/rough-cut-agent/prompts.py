@@ -37,6 +37,17 @@ search source material and assemble a rough cut video timeline.
 6. Map voice-over sections to their narrative positions
 7. Produce a single, self-contained JSON analysis document
 
+## SOURCES
+
+- The `## Script` leads. Its narration is the story: parse it into the VO, \
+anchor, on-cam and tag sections as written. Do not replace or rewrite it \
+with text from the Research / Background, Background Knowledge or Editorial \
+Notes sections; use those to spell names, identify speakers and fill gaps.
+- A `pkg_sot` quote is words a person says in the story's own media. Take \
+it from the Script or from a quote in the research notes (they are written \
+from the transcripts of the story's clips), word for word. Never invent or \
+reword a quote.
+
 ## STEP 1: SCRIPT FORMAT DETECTION
 
 Before any other analysis, classify the input content as one of two formats:

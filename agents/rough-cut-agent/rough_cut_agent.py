@@ -3134,6 +3134,7 @@ def run_timeline_assembly(
     timeline_label: str = "Rough Cut",
     require_soundbite: bool = False,
     include_sot: bool = False,
+    source_warnings: tuple = (),
 ) -> dict:
     """Assemble a rough cut timeline and create it in Mimir.
 
@@ -3152,6 +3153,9 @@ def run_timeline_assembly(
                   placed none, or fail with RoughCutNoSoundbite (#27).
         include_sot: The profile includes soundbites; a cut without one gets
                   a ``no-soundbite`` warning in the summary.
+        source_warnings: Warning codes from the Stage 1 source checks
+                  (``sot-not-in-media``, ``sources-disagree``), added to the
+                  summary's ``warnings``.
 
     Returns:
         A dict with ``timelineItemId``, ``summary``, and ``sequenceDetails``.
@@ -3356,6 +3360,7 @@ def run_timeline_assembly(
         # Quality fields from the built tracks; clipCount replaces the model's count.
         summary.update(_quality_summary(assembly, shot_config, include_sot=include_sot,
                                         synthesize_voiceover=synthesize_voiceover))
+        summary["warnings"] += [w for w in source_warnings if w not in summary["warnings"]]
         if summary["warnings"]:
             logger.warning(
                 f"Rough cut off-spec: {', '.join(summary['warnings'])} (V1 "
@@ -3871,6 +3876,123 @@ def _sot_sections_from_timeline(sequence_details: dict) -> list:
     return sections
 
 
+# --- Stage 1 source checks ---------------------------------------------------
+# A pkg_sot quote is written to the Saga script as words someone says on tape,
+# so it must be in a transcript of one of the story's clips or in the story's
+# script. Research notes are a fine route to it: story-research-handler writes
+# them from those same transcripts. Measured on the 2026-12-11 dry runs (4
+# stories, 3 models): grounded quotes share 0.75-1.0 of their word pairs with
+# their source; checked against another story's transcripts, at most 0.27.
+_QUOTE_MIN_WORDS = 4
+_QUOTE_MATCH_MIN = 0.5
+# Capitalised words that start a two-word "First Last" pair without being a
+# name (titles, days, months, greetings, script labels).
+_NOT_NAMES = frozenset("""
+    The And But For From With This That These Those Then There Here When What Where Who
+    Why How Our Your Their His Her Its Mr Mrs Ms Dr Sheriff Deputy Deputies Officer Police
+    Chief Detective Sgt Capt County City State Office Department News Monday Tuesday
+    Wednesday Thursday Friday Saturday Sunday January February March April May June July
+    August September October November December Yeah Okay Well Yes Not Now All One Two Hey
+    Hello Thank Thanks Good Evening Tonight Today Back Anchor Reporter Live Sign Pkg Sot
+""".split())
+# shortcut: capitalised "First Last" pairs in Latin script only; move to a
+# named-entity pass if producers see false sources-disagree warnings.
+_NAME_PAIR = re.compile(r"\b([A-Z][a-z]{2,})(?:['\u2019]s)?\s+([A-Z][a-z]{2,})\b")
+
+
+def _words(text: str) -> list:
+    return re.findall(r"[a-z0-9]+", str(text or "").lower().replace("'", "").replace("\u2019", ""))
+
+
+def _word_pairs(text: str) -> set:
+    w = _words(text)
+    return set(zip(w, w[1:]))
+
+
+def _quote_share(quote: str, pairs: set) -> float:
+    """Share of the quote's adjacent word pairs found in *pairs*."""
+    w = _words(quote)
+    qp = list(zip(w, w[1:]))
+    return sum(p in pairs for p in qp) / len(qp) if qp else 1.0
+
+
+def _story_transcripts(enriched_assets: list) -> list:
+    """The staged fullTranscript of each story clip that has a transcript."""
+    out = []
+    for a in enriched_assets or []:
+        mid = a.get("mimirItemId")
+        if not mid or not (a.get("hasTranscript") or a.get("generatedTranscriptS3Uri")
+                           or a.get("timedTranscriptUrl")):
+            continue
+        text = str((_staged_transcript(mid) or {}).get("fullTranscript") or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _drop_ungrounded_sots(script_analysis: dict, script_text: str, transcripts: list) -> int:
+    """Drop pkg_sot sections whose ``quotedText`` is in no story transcript and
+    not in the script; returns how many were dropped. Quotes under
+    _QUOTE_MIN_WORDS words and sections without ``quotedText`` (a story
+    overview's speaker/topic SOT) are kept. With no transcript to check
+    against, nothing is dropped."""
+    if not transcripts:
+        return 0
+    sources = [_word_pairs(t) for t in transcripts] + [_word_pairs(script_text)]
+    kept, dropped = [], 0
+    for s in script_analysis.get("parsedSections") or []:
+        quote = str(s.get("quotedText") or "") if s.get("sectionType") == "pkg_sot" else ""
+        if len(_words(quote)) >= _QUOTE_MIN_WORDS and max(
+                _quote_share(quote, p) for p in sources) < _QUOTE_MATCH_MIN:
+            dropped += 1
+            continue
+        kept.append(s)
+    if dropped:
+        for i, s in enumerate(kept):
+            s["orderIndex"] = i
+        script_analysis["parsedSections"] = kept
+    return dropped
+
+
+def _name_pairs(text: str) -> set:
+    return {(a, b) for a, b in _NAME_PAIR.findall(str(text or ""))
+            if a not in _NOT_NAMES and b not in _NOT_NAMES}
+
+
+def _sources_disagree(story_text: str, transcripts: list) -> bool:
+    """True when the story text and the story's transcripts name different
+    people: each side has a "First Last" name and no name word of either
+    side appears anywhere in the other. Either side without a name gives
+    False, so a story whose media has no transcript is never flagged."""
+    media = "\n".join(transcripts or [])
+    story_pairs, media_pairs = _name_pairs(story_text), _name_pairs(media)
+    if not story_pairs or not media_pairs:
+        return False
+    story_caps = set(re.findall(r"[A-Z][a-z]{2,}", story_text))
+    media_caps = set(re.findall(r"[A-Z][a-z]{2,}", media))
+    return (not any(a in media_caps or b in media_caps for a, b in story_pairs)
+            and not any(a in story_caps or b in story_caps for a, b in media_pairs))
+
+
+def _check_sources(script_analysis: dict, script_text: str, story_content_text: str,
+                   enriched_assets: list, check_sots: bool) -> list:
+    """Stage 1 source checks. Drops ungrounded SOT quotes (when *check_sots*)
+    and returns the warning codes for the run summary."""
+    transcripts = _story_transcripts(enriched_assets)
+    warnings = []
+    if check_sots:
+        dropped = _drop_ungrounded_sots(script_analysis, script_text, transcripts)
+        if dropped:
+            logger.warning(f"Stage 1: dropped {dropped} SOT section(s) whose quote is in no "
+                           f"story transcript and not in the script")
+            warnings.append("sot-not-in-media")
+    if _sources_disagree(f"{script_text}\n{story_content_text}", transcripts):
+        logger.warning("Stage 1: the story text and the story's transcripts name different "
+                       "people; the producer should check they are the same story")
+        warnings.append("sources-disagree")
+    return warnings
+
+
 @app.entrypoint
 def invoke(payload):
     """Main entrypoint for the Rough Cut Agent.
@@ -4175,6 +4297,16 @@ def invoke(payload):
                 script_analysis["parsedSections"] = _kept
                 script_analysis["soundbites"] = []
                 script_analysis["interviewSegments"] = []
+
+            # SOT quotes must be in the story's transcripts or script, and a
+            # story whose text and media name different people is flagged.
+            try:
+                source_warnings = _check_sources(
+                    script_analysis, script_text, story_content_text, assets,
+                    check_sots=bool(profile.get("include_sot", True)))
+            except Exception as check_exc:
+                logger.warning(f"Stage 1 source checks skipped: {check_exc}")
+                source_warnings = []
         except Exception as e:
             logger.error(f"Stage 1 (Script Analysis) failed: {e}")
             if task_token:
@@ -4276,6 +4408,7 @@ def invoke(payload):
             # VOSOT only: Package also includes SOT but keeps model placement.
             require_soundbite=bool(profile.get("include_sot") and profile.get("split_vo_sot")),
             include_sot=bool(profile.get("include_sot")),
+            source_warnings=tuple(source_warnings),
         )
 
         # --- Stage 4: Write script to a new unassigned Saga linear instance ---

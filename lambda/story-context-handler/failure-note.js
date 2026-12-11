@@ -64,6 +64,8 @@ const WARNINGS = {
   'no-ai-voice': 'No AI voice-over was placed on A1.',
   'audio-past-v1': 'An audio track runs past the end of the video track.',
   'cover-from-talking-clip': 'A cover shot comes from a clip of someone talking.',
+  'sot-not-in-media': "A soundbite quote is in none of the story's transcripts or the script, so it was left out of the script.",
+  'sources-disagree': "The story text and the story's video name different people. Check that they are the same story.",
 };
 const WARNING_CODE = /^[a-z0-9-]{1,40}$/;
 const MAX_WARNINGS = 10;

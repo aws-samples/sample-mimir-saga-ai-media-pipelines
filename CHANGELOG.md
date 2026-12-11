@@ -38,6 +38,14 @@ upgrade to that version; a version without it needs only a redeploy. The
   the timeline: the transcript words the clip plays, or its in and out points
   when there is no transcript. Runs that parse SOT sections write the same
   instances as before.
+- Rough Cut checks where the script's soundbites come from. A SOT quote that
+  is in none of the story's clip transcripts and not in the script is left
+  out of the Saga script, with the warning `sot-not-in-media`. When the story
+  text and the story's video transcripts name different people, the run
+  warns `sources-disagree`, and the warning note asks the producer to check
+  they are the same story. Script Analysis is told that the script leads the
+  VO and that quotes come word for word from the story's media. Stories whose
+  text and media agree produce the same cut and scripts as before.
 
 ## [1.3.4] - 2026-12-11
 
