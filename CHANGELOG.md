@@ -30,6 +30,15 @@ upgrade to that version; a version without it needs only a redeploy. The
   Claude 5.x models, which refuse one, or to Ergo, and gives Ergo 32,000 max
   tokens because its reasoning counts as output.
 
+### Fixed
+
+- Generate VOSOT always writes the "<story> - VOSOT SOT" script instance.
+  When Script Analysis parses no SOT section (Claude Sonnet 5.5 and Haiku 5.5
+  did this in 3 of 4 dry runs), the SOT instance now scripts the soundbite on
+  the timeline: the transcript words the clip plays, or its in and out points
+  when there is no transcript. Runs that parse SOT sections write the same
+  instances as before.
+
 ## [1.3.4] - 2026-12-11
 
 Summarize, Chapterize, Embed Video Content and the Rough Cut actions can read

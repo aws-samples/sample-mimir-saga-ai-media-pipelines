@@ -2081,8 +2081,8 @@ def _transcript_word_count(mimir_item_id: str):
 
 def _transcript_sentences(mimir_item_id: str) -> list:
     """The item's transcript sentences as dicts with ``startMs``, ``endMs``,
-    ``text`` and ``words`` (each ``{startMs, endMs}``), in time order. Entries
-    without usable times are skipped; [] when there is no transcript."""
+    ``text`` and ``words`` (each ``{startMs, endMs, text}``), in time order.
+    Entries without usable times are skipped; [] when there is no transcript."""
     out = []
     for s in (_staged_transcript(mimir_item_id) or {}).get("sentences") or []:
         try:
@@ -2099,7 +2099,7 @@ def _transcript_sentences(mimir_item_id: str) -> list:
             except (KeyError, TypeError, ValueError):
                 continue
             if we > ws:
-                words.append({"startMs": ws, "endMs": we})
+                words.append({"startMs": ws, "endMs": we, "text": str(w.get("word") or "")})
         out.append({"startMs": start, "endMs": end, "text": str(s.get("text") or ""),
                     "words": words})
     return sorted(out, key=lambda s: s["startMs"])
@@ -3823,6 +3823,54 @@ def _build_script_sections_from_analysis(script_analysis: dict) -> list:
     return sections
 
 
+def _mmss(ms: int) -> str:
+    s = max(0, int(ms)) // 1000
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def _sot_sections_from_timeline(sequence_details: dict) -> list:
+    """VOSOT: SOT script sections for the soundbites on the built V1.
+
+    Used when Script Analysis wrote no pkg_sot section (Claude 5.x models
+    parse a VO-only script into VO sections only) but the timeline still has a
+    soundbite, which _ensure_soundbite guarantees. Each V1 clip without
+    ``brollCover`` gives one ``SOT:`` section, in timeline order. Its text is
+    what the clip plays: each transcript sentence inside the clip (100 ms
+    slack), and of a sentence the clip cuts, the words whose middle is inside
+    (the whole sentence when it has no word text and at least half of it, or
+    500 ms, is inside). With no transcript the text names the in/out points.
+    """
+    v1 = []
+    for track in (sequence_details or {}).get("tracks", []):
+        if track.get("id") == 1:
+            v1 = track.get("clips") or []
+    sections = []
+    for clip in sorted(v1, key=lambda c: c.get("start", 0) or 0):
+        if clip.get("brollCover") or not clip.get("mimirItemId"):
+            continue
+        in_ms = int(clip.get("inPoint") or 0)
+        out_ms = int(clip.get("outPoint") or 0) or in_ms + _clip_ms(clip)
+        parts = []
+        for s in _transcript_sentences(clip["mimirItemId"]):
+            inside = min(s["endMs"], out_ms) - max(s["startMs"], in_ms)
+            if inside <= 0 or not s["text"].strip():
+                continue
+            if s["startMs"] >= in_ms - 100 and s["endMs"] <= out_ms + 100:
+                parts.append(s["text"].strip())
+            elif s["words"] and all(w["text"] for w in s["words"]):
+                parts.extend(w["text"] for w in s["words"]
+                             if in_ms <= (w["startMs"] + w["endMs"]) / 2 < out_ms)
+            elif inside >= min(500, (s["endMs"] - s["startMs"]) / 2):
+                parts.append(s["text"].strip())
+        quote = " ".join(parts)
+        sections.append({
+            "type": "pkg",
+            "label": "SOT:",
+            "text": quote or f"Soundbite {_mmss(in_ms)}-{_mmss(out_ms)} of the source clip",
+        })
+    return sections
+
+
 @app.entrypoint
 def invoke(payload):
     """Main entrypoint for the Rough Cut Agent.
@@ -4253,13 +4301,22 @@ def invoke(payload):
             # media deliverable is the Cutter sequence (timeline), not rendered
             # assets.
             if profile.get("split_vo_sot"):
+                sot_sections = _build_script_sections_from_analysis(
+                    _sections_subset(script_analysis, _SOT_SECTION_TYPES))
+                if not any(s["label"].startswith("SOT") for s in sot_sections):
+                    # No pkg_sot section parsed: script the soundbite(s) the
+                    # timeline actually plays, so the SOT instance is written.
+                    derived = _sot_sections_from_timeline(result.get("sequenceDetails"))
+                    if derived:
+                        logger.warning(
+                            f"Stage 4: Script Analysis wrote no pkg_sot section; "
+                            f"scripted {len(derived)} SOT section(s) from the timeline's soundbite(s)")
+                    sot_sections = derived + sot_sections
                 plan = [
                     (f"{story_title} - {suffix} VO",
                      _build_script_sections_from_analysis(
                          _sections_subset(script_analysis, _VO_SECTION_TYPES))),
-                    (f"{story_title} - {suffix} SOT",
-                     _build_script_sections_from_analysis(
-                         _sections_subset(script_analysis, _SOT_SECTION_TYPES))),
+                    (f"{story_title} - {suffix} SOT", sot_sections),
                 ]
             else:
                 plan = [(f"{story_title} - {suffix}",
