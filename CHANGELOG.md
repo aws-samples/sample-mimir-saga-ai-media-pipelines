@@ -14,6 +14,15 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-11
+
+Reframe upload location rules now use the original's real S3 key, so an
+original whose Mimir `ingestSourceKey` is a composite id lands in its own
+upload location, and the pipeline saves its config across two SSM
+parameters so the next new parameters fit
+([#107](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/107)).
+No new parameters.
+
 ### Upgrade steps
 
 - **Pipeline template changed: yes** (build steps only; no new parameters).
@@ -1750,7 +1759,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.4...v1.4.0
 [1.3.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.2...v1.3.3
