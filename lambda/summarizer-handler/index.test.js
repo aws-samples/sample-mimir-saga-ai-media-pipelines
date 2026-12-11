@@ -24,13 +24,16 @@ const fakes = {
     GetSecretValueCommand: class { constructor(input) { this.input = input; } },
   },
   '@aws-sdk/client-s3': {
-    // HeadObject succeeds, so the video is read in place (no staging).
-    S3Client: class { async send() { return {}; } },
-    PutObjectCommand: class { constructor(input) { this.input = input; } },
-    HeadObjectCommand: class { constructor(input) { this.input = input; } },
-    GetObjectCommand: class { constructor(input) { this.input = input; } },
+    // HeadObject succeeds by default (headObject below), so the video is read
+    // in place (no staging).
+    S3Client: class { async send(cmd) { s3Commands.push(cmd); return cmd.constructor.name === 'HeadObjectCommand' ? headObject(cmd) : {}; } },
+    PutObjectCommand: class PutObjectCommand { constructor(input) { this.input = input; } },
+    HeadObjectCommand: class HeadObjectCommand { constructor(input) { this.input = input; } },
+    GetObjectCommand: class GetObjectCommand { constructor(input) { this.input = input; } },
   },
 };
+let s3Commands = [];
+let headObject = () => ({ ContentLength: 141 * 1024 * 1024 });
 const originalLoad = Module._load;
 Module._load = function (request, ...rest) {
   return Object.prototype.hasOwnProperty.call(fakes, request) ? fakes[request] : originalLoad.call(this, request, ...rest);
@@ -48,20 +51,32 @@ let requests;
 const originalFetch = global.fetch;
 const quiet = ['log', 'warn', 'error'].map((k) => [k, console[k]]);
 
+const PROXY_URL = 'https://proxy.example/clip.mp4';
+const savedSourceMediaBuckets = process.env.SOURCE_MEDIA_BUCKETS;
+
 before(() => {
+  // Read at module load, like the deployed Lambda's environment.
+  process.env.SOURCE_MEDIA_BUCKETS = '["src-*","mimir-upload-*"]';
+  process.env.VIDEO_STAGING_BUCKET = 'staging-bucket';
   handler = require('./index.js').handler;
   for (const [k] of quiet) console[k] = () => {};
 });
 beforeEach(() => {
   requests = [];
-  // No transcript in Mimir.
+  s3Commands = [];
+  sentCommands = [];
+  headObject = () => ({ ContentLength: 141 * 1024 * 1024 });
+  // No transcript in Mimir; the proxy URL serves a few bytes of video.
   global.fetch = async (url, init = {}) => {
     requests.push({ url: String(url), method: init.method || 'GET' });
+    if (String(url) === PROXY_URL) return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) };
     return { ok: false, status: 404, statusText: 'Not Found', json: async () => ({}) };
   };
 });
 after(() => {
   global.fetch = originalFetch;
+  if (savedSourceMediaBuckets === undefined) delete process.env.SOURCE_MEDIA_BUCKETS;
+  else process.env.SOURCE_MEDIA_BUCKETS = savedSourceMediaBuckets;
   for (const [k, f] of quiet) console[k] = f;
   Module._load = originalLoad;
 });
@@ -111,6 +126,75 @@ describe('summarizer-handler results', () => {
     const out = await handler(event('audio'));
     assert.equal(out.status, 'skipped');
     assert.equal(out.summary, undefined, 'no text that could be written to the description');
+  });
+});
+
+describe('summarizer-handler video source (SourceMediaBucketArns)', () => {
+  const withSource = (bucket, key) => {
+    const e = event();
+    Object.assign(e.itemDetails, { ingestSourceS3Bucket: bucket, ingestSourceFullPath: key, proxyUrl: PROXY_URL });
+    return e;
+  };
+  const heads = () => s3Commands.filter((c) => c.constructor.name === 'HeadObjectCommand');
+  const puts = () => s3Commands.filter((c) => c.constructor.name === 'PutObjectCommand');
+  const videoOf = (cmd) => cmd.input.messages[0].content[0].video;
+
+  it('reads a listed original in place, with its own format', async () => {
+    converse = reply('Summary.');
+    const out = await handler(withSource('mimir-upload-wrgb-7473-us-east-1', 'clips/a.mov'));
+    assert.equal(out.videoSource, 'direct-s3');
+    assert.equal(heads().length, 1);
+    assert.equal(puts().length, 0);
+    assert.deepEqual(videoOf(sentCommands[0]), { format: 'mov', source: { s3Location: { uri: 's3://mimir-upload-wrgb-7473-us-east-1/clips/a.mov' } } });
+  });
+
+  it('skips the HeadObject for a bucket no pattern matches and stages the proxy', async () => {
+    converse = reply('Summary.');
+    const out = await handler(withSource('other-bucket', 'clips/a.mov'));
+    assert.equal(out.videoSource, 'staged-from-proxy');
+    assert.equal(heads().length, 0, 'no HeadObject, so no 403');
+    assert.equal(puts().length, 1);
+    assert.match(videoOf(sentCommands[0]).source.s3Location.uri, /^s3:\/\/staging-bucket\/summarizer\//);
+    assert.equal(videoOf(sentCommands[0]).format, 'mp4');
+  });
+
+  it('stages the proxy when HeadObject is denied', async () => {
+    headObject = () => { throw Object.assign(new Error('Forbidden'), { name: 'Unknown', $metadata: { httpStatusCode: 403 } }); };
+    converse = reply('Summary.');
+    const out = await handler(withSource('src-bucket', 'clips/a.mov'));
+    assert.equal(out.videoSource, 'staged-from-proxy');
+    assert.equal(heads().length, 1);
+  });
+
+  it("stages the proxy for an original over Nova's 1 GB S3 limit", async () => {
+    headObject = () => ({ ContentLength: 1e9 + 1 });
+    converse = reply('Summary.');
+    const out = await handler(withSource('src-bucket', 'clips/big.mov'));
+    assert.equal(out.videoSource, 'staged-from-proxy');
+    assert.equal(sentCommands.length, 1);
+  });
+
+  it('reads an original of exactly 1 GB in place', async () => {
+    headObject = () => ({ ContentLength: 1e9 });
+    converse = reply('Summary.');
+    const out = await handler(withSource('src-bucket', 'clips/a.mp4'));
+    assert.equal(out.videoSource, 'direct-s3');
+  });
+
+  it('retries once with the staged proxy when Bedrock rejects the original', async () => {
+    let calls = 0;
+    converse = () => {
+      calls++;
+      if (calls === 1) throw Object.assign(new Error('Unsupported video format'), { name: 'ValidationException' });
+      return { output: { message: { content: [{ text: 'Summary from proxy.' }] } } };
+    };
+    const out = await handler(withSource('src-bucket', 'clips/a.mov'));
+    assert.equal(out.summary, 'Summary from proxy.');
+    assert.equal(out.videoSource, 'staged-from-proxy');
+    assert.equal(sentCommands.length, 2);
+    assert.equal(videoOf(sentCommands[0]).source.s3Location.uri, 's3://src-bucket/clips/a.mov');
+    assert.match(videoOf(sentCommands[1]).source.s3Location.uri, /^s3:\/\/staging-bucket\/summarizer\//);
+    assertNoMimirWrite();
   });
 });
 

@@ -138,6 +138,17 @@ variable "rough_cut_embed_concurrency" {
   }
 }
 
+variable "source_media_bucket_arns" {
+  description = "Customer media bucket ARNs (IAM wildcards allowed in the name, e.g. arn:aws:s3:::mimir-upload-*) the Summarize and Chapterize Lambdas may read originals from in place: s3:GetObject on <arn>/* (CDK sourceMediaBucketArns, comma-separated there). Empty = no grant; they stage the Mimir proxy."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for a in var.source_media_bucket_arns : can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9.*?-]{1,63}$", a))])
+    error_message = "Each entry must be an S3 bucket ARN with no key part, e.g. arn:aws:s3:::mimir-upload-*; \"*\" and \"?\" are allowed in the bucket name."
+  }
+}
+
 variable "visibility_group_map" {
   description = "JSON string mapping Saga visibility values to Mimir groups, passed as VISIBILITY_GROUP_MAP (CDK visibilityGroupMap)."
   type        = string

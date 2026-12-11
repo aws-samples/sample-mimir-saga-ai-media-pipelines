@@ -49,7 +49,7 @@ Five CDK stacks deployed to a single AWS account:
 
 The summarizer uses Amazon Nova Pro to generate concise video summaries. It intelligently handles video storage:
 
-- **Customer-owned S3**: If the video is stored in an S3 bucket accessible to the Lambda (e.g., customer-managed storage configured in Mimir), the summarizer uses the S3 URI directly — no data movement required.
+- **Customer-owned S3**: If the original is in an S3 bucket the Lambda can read (customer-managed storage configured in Mimir, listed in `SourceMediaBucketArns`; see [Customer-owned S3 media](#customer-owned-s3-media)), the summarizer uses the S3 URI directly — no data movement required.
 - **Mimir-managed storage**: If the video is in Mimir's storage tenancy (not directly accessible via S3), the summarizer downloads the video via Mimir's proxy URL and stages it to a temporary S3 bucket before sending to Nova.
 
 This means the pipeline works out-of-the-box with Mimir's hosted storage, but also optimizes for zero-copy when customers bring their own S3 buckets.
@@ -216,6 +216,7 @@ Every deploy setting of `parameters.json` is a parameter of the pipeline stack, 
 | `ProductName` | `Mimir Saga AI` | Stack and SSM naming |
 | `VisibilityGroupMap` | blank | Mimir visibility group per ingest source (JSON) |
 | `GraphicsTemplatePrefix` | `graphics-overlay` | Reframe + Graphics template name; see [Choosing the template](#choosing-the-template) |
+| `SourceMediaBucketArns` | blank | Customer media buckets that Summarize and Chapterize read originals from in place (comma-separated bucket ARNs, no spaces, `*` and `?` allowed); see [Customer-owned S3 media](#customer-owned-s3-media) |
 | `EnableSagaFeeds` | `true` | `false` deploys without the Saga wire feeds (SagaFeedsStack is skipped) |
 | `ManageAccountSettings` | `true` | Set `false` when the account already has Bedrock model invocation logging or X-Ray Transaction Search (for example from your own base infrastructure); the deploy then leaves those settings alone. See [Account-wide settings](#account-wide-settings) |
 | `AlarmTopicArn` | blank | Existing SNS topic for the state machine failure alarms; blank creates one |
@@ -348,6 +349,46 @@ Deployer steps:
 3. Redeploy. For the CodeBuild deployment, pass `MSAI_PARAM_OVERRIDES='{"MimirAllowedTenant":"<id>"}'` to `start-build`.
 
 If the issuer lookup fails at deploy time, `./deploy.sh` prints a warning and deploys with the issuer blank: every custom action is then rejected with `401` until you set `MimirAllowedIssuer` (the `clientConfig.cognitoEndpoint` value at that URL) and redeploy. Deploying with plain `cdk deploy` skips the lookup, so set both values yourself.
+
+### Customer-owned S3 media
+
+When Mimir stores originals in your own S3 buckets, Summarize and Chapterize can send the original to Amazon Nova straight from S3 instead of downloading and staging Mimir's proxy. Mimir reports the original's location in the item's ingest source fields (`ingestSourceS3Bucket`, `ingestSourceFullPath`).
+
+**Parameter.** Set `SourceMediaBucketArns` (Terraform: `source_media_bucket_arns`, a list) to the buckets, as comma-separated S3 bucket ARNs with no key part and no spaces. The IAM wildcards `*` and `?` are allowed in the bucket name, so one entry can cover many buckets:
+
+```
+arn:aws:s3:::mimir-upload-*
+arn:aws:s3:::mimir-upload-*,arn:aws:s3:::media-archive
+```
+
+Prefer wildcards to one ARN per bucket: the deploy keeps its whole configuration in one SSM parameter of at most 4096 characters. Blank (the default) grants nothing, and both actions stage the proxy unless the original is readable another way.
+
+**Permissions.** The deploy grants the Summarize and Chapterize Lambda roles `s3:GetObject` on `<arn>/*` for each entry, and nothing else: no `s3:ListBucket`, no writes. Other roles get no access to these buckets. The roles have fixed names, `<prefix>-summarizer-handler-infra` and `<prefix>-chapterize-handler` (`msai-…` with the default product name), and their ARNs are the CoreStack outputs `SummarizerHandlerRoleArn` and `ChapterizeHandlerRoleArn` (Terraform: `summarizer_handler_role_arn`, `chapterize_handler_role_arn`).
+
+**Bucket policies (buckets in other accounts).** A bucket in another account must also allow the read in its own bucket policy. A policy that already grants the deploy account (`arn:aws:iam::<deploy account>:root`) `s3:GetObject` needs no change. A policy that grants specific roles must add the two role ARNs, for example:
+
+```json
+{
+  "Sid": "MimirSagaSummarizeChapterizeRead",
+  "Effect": "Allow",
+  "Principal": { "AWS": [
+    "arn:aws:iam::<deploy account>:role/msai-summarizer-handler-infra",
+    "arn:aws:iam::<deploy account>:role/msai-chapterize-handler"
+  ] },
+  "Action": "s3:GetObject",
+  "Resource": "arn:aws:s3:::<bucket>/*"
+}
+```
+
+Objects encrypted with SSE-S3 (AES256) need nothing more. Objects encrypted with a customer managed KMS key would also need `kms:Decrypt` for these roles, which this setting does not grant.
+
+**What a run does.** For each item, the Lambda reads the original in place when all of these hold, and otherwise stages the Mimir proxy:
+
+1. The original's bucket matches an entry of `SourceMediaBucketArns` (with the setting blank, every bucket is tried, as before). A bucket that matches no entry costs no `HeadObject` and no 403.
+2. `HeadObject` on the original succeeds.
+3. The original is at most 1 GB, the Nova limit for a video read from S3.
+
+If Bedrock then rejects the original (for example an unsupported container format, or no access), the run logs the error name and message and retries once with the staged proxy. The log shows which path a run took: `Video accessible directly at s3://…`, `s3://<bucket> matches no SourceMediaBucketArns pattern`, `Original … is <n> GB, over Nova's 1 GB S3 video limit`, `Cannot access s3://… (<error>)` (a denied `HeadObject` shows as `Unknown`, because a HEAD response has no error body), `Bedrock rejected the original at s3://… (<error>: <message>); retrying once with the staged Mimir proxy`, and on every path `Using video at: s3://… (source: direct-s3 | staged-from-proxy)`. The action's result reports the same in `videoSource`.
 
 ### Embeddings Filter (Optional)
 

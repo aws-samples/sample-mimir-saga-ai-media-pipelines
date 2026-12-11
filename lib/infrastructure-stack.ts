@@ -20,6 +20,7 @@ import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { addStateMachineFailureAlarm, createAlarmTopic } from './state-machine-alarms';
 import { createInferenceProfiles, jobTagEnvironment } from './cost-allocation';
 import { ssmRoot } from './naming';
+import { resolveSourceMediaBucketArns, sourceMediaBucketPatterns } from './source-media-buckets';
 
 export interface InfrastructureStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -123,6 +124,11 @@ export class InfrastructureStack extends cdk.Stack {
     // 'graphics-overlay' is the reference template the bucket deployment
     // uploads; give a customer template its own prefix. Throws on a bad value.
     const graphicsTemplatePrefix = resolveGraphicsTemplatePrefix(this.node.tryGetContext('graphicsTemplatePrefix'));
+    // Optional: customer media buckets (comma-separated bucket ARNs, IAM
+    // wildcards allowed) the Summarize and Chapterize Lambdas may read
+    // originals from in place. Blank = no grant. Throws on a bad value.
+    const sourceMediaBucketArns = resolveSourceMediaBucketArns(this.node.tryGetContext('sourceMediaBucketArns'));
+    const sourceMediaBuckets = JSON.stringify(sourceMediaBucketPatterns(sourceMediaBucketArns));
 
     // S3 bucket for processed video outputs
     const outputBucket = new s3.Bucket(this, 'ReframedVideoBucket', {
@@ -231,6 +237,7 @@ export class InfrastructureStack extends cdk.Stack {
         MIMIR_API_BASE: mimirApiBase,
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
         SUMMARIZER_MODEL_ID: 'us.amazon.nova-pro-v1:0',
+        SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
       },
     });
 
@@ -262,8 +269,27 @@ export class InfrastructureStack extends cdk.Stack {
         MIMIR_API_BASE: mimirApiBase,
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
         CHAPTERIZE_MODEL_ID: 'us.amazon.nova-pro-v1:0',
+        SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
       },
     });
+
+    // Fixed role names (the Terraform module's names), so a customer can name
+    // these roles in their media bucket policies. A name change replaces the
+    // role on update.
+    const sourceMediaReaders: Array<[lambda.Function, string]> = [
+      [summarizerHandler, `${resourcePrefix}-summarizer-handler-infra`],
+      [chapterizeHandler, `${resourcePrefix}-chapterize-handler`],
+    ];
+    for (const [fn, roleName] of sourceMediaReaders) {
+      (fn.role!.node.defaultChild as iam.CfnRole).roleName = roleName;
+      // Read originals in place: s3:GetObject on objects only (no list, no write).
+      if (sourceMediaBucketArns.length > 0) {
+        fn.addToRolePolicy(new iam.PolicyStatement({
+          actions: ['s3:GetObject'],
+          resources: sourceMediaBucketArns.map((arn) => `${arn}/*`),
+        }));
+      }
+    }
 
     // Lambda function for updating Mimir with chapters
     const mimirLoggingHandler = new lambda.Function(this, 'MimirLoggingHandler', {
@@ -1843,6 +1869,17 @@ export class InfrastructureStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ChapterizeStateMachineArn', {
       value: processChapterizeStateMachine.stateMachineArn,
       description: 'Step Functions state machine for content chapterization workflow',
+    });
+
+    // For customer media bucket policies (README "Customer-owned S3 media").
+    new cdk.CfnOutput(this, 'SummarizerHandlerRoleArn', {
+      value: summarizerHandler.role!.roleArn,
+      description: 'Role of the Summarize Lambda; grant it s3:GetObject in a media bucket policy that names roles',
+    });
+
+    new cdk.CfnOutput(this, 'ChapterizeHandlerRoleArn', {
+      value: chapterizeHandler.role!.roleArn,
+      description: 'Role of the Chapterize Lambda; grant it s3:GetObject in a media bucket policy that names roles',
     });
 
     new cdk.CfnOutput(this, 'RoughCutStateMachineArn', {

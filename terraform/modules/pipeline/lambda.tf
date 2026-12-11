@@ -146,6 +146,7 @@ locals {
         MIMIR_API_BASE           = local.mimir_api_base
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
         SUMMARIZER_MODEL_ID      = "us.amazon.nova-pro-v1:0"
+        SOURCE_MEDIA_BUCKETS     = local.source_media_buckets
       }
     }
     mimir-update-handler-infra = {
@@ -177,6 +178,7 @@ locals {
         MIMIR_API_BASE           = local.mimir_api_base
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
         CHAPTERIZE_MODEL_ID      = "us.amazon.nova-pro-v1:0"
+        SOURCE_MEDIA_BUCKETS     = local.source_media_buckets
       }
     }
     mimir-logging-handler = {

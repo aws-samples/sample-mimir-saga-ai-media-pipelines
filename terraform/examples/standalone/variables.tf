@@ -193,3 +193,9 @@ variable "rough_cut_embed_concurrency" {
   type        = number
   default     = 10
 }
+
+variable "source_media_bucket_arns" {
+  description = "Customer media bucket ARNs (IAM wildcards allowed, e.g. arn:aws:s3:::mimir-upload-*) that Summarize and Chapterize read originals from in place (s3:GetObject only). Empty = no grant; they stage the Mimir proxy."
+  type        = list(string)
+  default     = []
+}

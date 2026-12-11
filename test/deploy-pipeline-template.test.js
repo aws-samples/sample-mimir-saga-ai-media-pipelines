@@ -175,6 +175,16 @@ describe('deploy-pipeline.yaml parameters', () => {
     assert.ok(!kms.test(`${ARNS.SecretsKmsKeyArns}, ${ARNS.SecretsKmsKeyArns}`), 'a space would break !Split');
     assert.ok(!kms.test(ARNS.MimirApiKeySecretArn));
   });
+
+  it('accepts blank or comma-separated S3 bucket ARNs (with IAM wildcards) as SourceMediaBucketArns', () => {
+    const media = pattern('SourceMediaBucketArns');
+    for (const ok of ['', 'arn:aws:s3:::mimir-upload-*', 'arn:aws:s3:::mimir-upload-*,arn:aws:s3:::media.archive-?', 'arn:aws-us-gov:s3:::media']) {
+      assert.ok(media.test(ok), ok);
+    }
+    for (const bad of ['mimir-upload-*', 'arn:aws:s3:::mimir-upload-*/*', 'arn:aws:s3:::a, arn:aws:s3:::b', 'arn:aws:s3:::Upper', ARNS.SecretsKmsKeyArns]) {
+      assert.ok(!media.test(bad), bad);
+    }
+  });
 });
 
 describe('deploy-pipeline.yaml existing secrets', () => {
@@ -421,6 +431,8 @@ describe('deploy-pipeline.yaml SSM config save', () => {
       MimirAllowedAudience: Array(3).fill('1a2b3c4d5e6f7g8h9i0j1k2l3m').join(','),
       MimirAllowedTenant: '11111111-2222-3333-4444-555555555555',
       EmbeddingsFilterValues: Array(5).fill('some-category-value').join(','),
+      // Wildcards keep it short: one ARN per bucket would not fit in SSM.
+      SourceMediaBucketArns: 'arn:aws:s3:::mimir-upload-*,arn:aws:s3:::media-archive-*-us-east-1',
     };
     const entries = example.map((p) => ({ ...p, ParameterValue: long[p.ParameterKey] ?? (p.ParameterValue || 'x'.repeat(30)) }));
     for (let i = entries.length; i < 30; i++) entries.push({ ParameterKey: `FutureSettingNumber${i}`, ParameterValue: 'x'.repeat(40), Description: 'd'.repeat(300) });

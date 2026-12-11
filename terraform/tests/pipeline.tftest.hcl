@@ -781,6 +781,86 @@ run "rough_cut_embed_concurrency_fraction_is_refused" {
   expect_failures = [var.rough_cut_embed_concurrency]
 }
 
+# ---------------------------------------------------------------- Customer media buckets
+
+run "source_media_no_grant_by_default" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler"] : (
+      aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS == "[]"
+      && !strcontains(aws_iam_role_policy.lambda[k].policy, "\"s3:GetObject\"")
+    )])
+    error_message = "Without source_media_bucket_arns there must be no s3:GetObject grant and SOURCE_MEDIA_BUCKETS must be []."
+  }
+
+  assert {
+    condition = (
+      aws_iam_role.lambda["summarizer-handler-infra"].name == "msaitest-summarizer-handler-infra"
+      && aws_iam_role.lambda["chapterize-handler"].name == "msaitest-chapterize-handler"
+      && output.summarizer_handler_role_arn == aws_iam_role.lambda["summarizer-handler-infra"].arn
+      && output.chapterize_handler_role_arn == aws_iam_role.lambda["chapterize-handler"].arn
+    )
+    error_message = "The Summarize and Chapterize roles must have fixed <name_prefix> names and be output."
+  }
+}
+
+run "source_media_grant_is_get_object_only" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    source_media_bucket_arns    = ["arn:aws:s3:::mimir-upload-*", "arn:aws:s3:::media-archive"]
+  }
+
+  assert {
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler"] : (
+      jsondecode(aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS) == ["mimir-upload-*", "media-archive"]
+      && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s
+      if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::mimir-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
+    )])
+    error_message = "Summarize and Chapterize must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.lambda["stability-analysis-handler"].policy, "mimir-upload-")
+    error_message = "Only Summarize and Chapterize get the media bucket grant."
+  }
+}
+
+run "source_media_object_arn_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    source_media_bucket_arns    = ["arn:aws:s3:::mimir-upload-*/*"]
+  }
+
+  expect_failures = [var.source_media_bucket_arns]
+}
+
 # ---------------------------------------------------------------- Saga feeds switch
 
 run "saga_feeds_on_by_default" {

@@ -14,6 +14,45 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Added
+
+- `SourceMediaBucketArns` (Terraform `source_media_bucket_arns`): customer
+  media buckets that Summarize and Chapterize read the original video from
+  in place, as comma-separated bucket ARNs with IAM wildcards allowed (for
+  example `arn:aws:s3:::mimir-upload-*`). Their two Lambda roles get
+  `s3:GetObject` on `<arn>/*` only. Before this, both roles could read only
+  the staging bucket, so the `HeadObject` on an original in a customer bucket
+  failed with 403 (`Unknown`) on every run and the run staged the Mimir proxy.
+  Blank (the default) grants nothing. See README
+  [Customer-owned S3 media](README.md#customer-owned-s3-media).
+- The Summarize and Chapterize Lambda roles have fixed names,
+  `<prefix>-summarizer-handler-infra` and `<prefix>-chapterize-handler` (the
+  Terraform module's names), and their ARNs are stack outputs
+  (`SummarizerHandlerRoleArn`, `ChapterizeHandlerRoleArn`; Terraform
+  `summarizer_handler_role_arn`, `chapterize_handler_role_arn`), so a media
+  bucket policy can name them.
+
+### Changed
+
+- With `SourceMediaBucketArns` set, Summarize and Chapterize skip the
+  `HeadObject` for a bucket that matches no entry and stage the Mimir proxy
+  straight away. An original over 1 GB (the Nova limit for a video in S3)
+  goes to the proxy too. When Bedrock rejects an original read in place (for
+  example `ValidationException` for an unsupported format, or
+  `AccessDeniedException`), the run logs the error name and message and
+  retries once with the staged proxy. Throttling and quota errors are not
+  retried this way.
+
+### Upgrade steps
+
+- **Pipeline template changed: yes** (new `SourceMediaBucketArns`
+  parameter). Update the pipeline stack to set it from the console; or leave
+  the stack as it is and set it with `MSAI_PARAM_OVERRIDES` or in the SSM
+  config.
+- CloudFormation replaces the Summarize and Chapterize Lambda roles on this
+  update, because their names change. A policy that named the old,
+  generated role ARNs must name the new ones.
+
 ## [1.3.3] - 2026-12-11
 
 A patch release: Summarize and Chapterize wait for Mimir's own

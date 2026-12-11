@@ -13,6 +13,16 @@ output "lambda_function_arns" {
   value       = local.lambda_arns
 }
 
+output "summarizer_handler_role_arn" {
+  description = "Role of the Summarize Lambda (<name_prefix>-summarizer-handler-infra); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["summarizer-handler-infra"].arn
+}
+
+output "chapterize_handler_role_arn" {
+  description = "Role of the Chapterize Lambda (<name_prefix>-chapterize-handler); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["chapterize-handler"].arn
+}
+
 output "bucket_names" {
   description = "S3 bucket names keyed by bucket key."
   value       = local.bucket_names

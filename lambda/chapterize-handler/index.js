@@ -9,6 +9,8 @@ const s3Client = new S3Client();
 const STAGING_BUCKET = process.env.VIDEO_STAGING_BUCKET;
 const MODEL_ID = process.env.CHAPTERIZE_MODEL_ID || 'us.amazon.nova-pro-v1:0';
 const { bedrockModelId, costWorkflow } = require('./cost-allocation');
+const { NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, bucketAllowed, converseWithProxyFallback } = require('./source-media');
+const SOURCE_MEDIA_BUCKETS = sourceMediaBucketPatterns();
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 
 let cachedMimirApiKey = null;
@@ -101,30 +103,38 @@ function videoFormatFromKey(key) {
 /**
  * Resolves video to an S3 location accessible by Bedrock.
  *
- * Prefers the customer's original object in S3 (Mimir ingest source fields). When
- * the custom action is deployed in the customer's own account this is directly
- * readable and we skip the proxy download; when running cross-account (our test
- * setup) the HeadObject fails and we fall back to staging the pre-signed proxy.
+ * Prefers the customer's original object in S3 (Mimir ingest source fields). It
+ * is read in place when its bucket matches SourceMediaBucketArns (or no list is
+ * set), HeadObject succeeds (this role can read it) and it is within Nova's
+ * 1 GB S3 limit. Otherwise we stage the pre-signed Mimir proxy.
  */
 async function resolveVideoLocation(itemDetails) {
-  const sourceBucket = itemDetails.ingestSourceS3Bucket || itemDetails.mimirDetails?.ingestSourceS3Bucket;
-  const sourcePath = itemDetails.ingestSourceFullPath || itemDetails.mimirDetails?.ingestSourceFullPath;
-  const s3Location = sourceBucket && sourcePath ? `s3://${sourceBucket}/${sourcePath}` : null;
+  const bucket = itemDetails.ingestSourceS3Bucket || itemDetails.mimirDetails?.ingestSourceS3Bucket;
+  const key = itemDetails.ingestSourceFullPath || itemDetails.mimirDetails?.ingestSourceFullPath;
 
-  if (s3Location) {
-    const parsed = s3Location.replace('s3://', '').split('/');
-    const bucket = parsed[0];
-    const key = parsed.slice(1).join('/');
-
-    try {
-      await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-      console.log(`Video accessible directly at s3://${bucket}/${key}`);
-      return { bucket, key, source: 'direct-s3', format: videoFormatFromKey(key) };
-    } catch (err) {
-      console.log(`Cannot access s3://${bucket}/${key} (${err.name}), staging from proxy`);
+  if (bucket && key) {
+    if (!bucketAllowed(bucket, SOURCE_MEDIA_BUCKETS)) {
+      console.log(`s3://${bucket} matches no SourceMediaBucketArns pattern, staging from proxy`);
+    } else {
+      try {
+        const head = await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+        if (head.ContentLength > NOVA_S3_VIDEO_MAX_BYTES) {
+          console.log(`Original s3://${bucket}/${key} is ${(head.ContentLength / 1e9).toFixed(2)} GB, over Nova's 1 GB S3 video limit, staging from proxy`);
+        } else {
+          console.log(`Video accessible directly at s3://${bucket}/${key}`);
+          return { bucket, key, source: 'direct-s3', format: videoFormatFromKey(key) };
+        }
+      } catch (err) {
+        console.log(`Cannot access s3://${bucket}/${key} (${err.name}), staging from proxy`);
+      }
     }
   }
 
+  return stageProxy(itemDetails);
+}
+
+// Download from the Mimir proxy URL and stage to our S3 bucket.
+async function stageProxy(itemDetails) {
   const videoUrl = itemDetails.proxyUrl || itemDetails.highResUrl;
   if (!videoUrl) {
     throw new Error('No video URL available');
@@ -165,9 +175,8 @@ exports.handler = async (event) => {
     console.log(`Video duration: ${videoDurationMs}ms (${(videoDurationMs / 1000).toFixed(1)}s)`);
 
     // Resolve video location
-    const videoLocation = await resolveVideoLocation(itemDetails);
-    const s3Uri = `s3://${videoLocation.bucket}/${videoLocation.key}`;
-    console.log(`Using video at: ${s3Uri} (source: ${videoLocation.source})`);
+    const firstLocation = await resolveVideoLocation(itemDetails);
+    console.log(`Using video at: s3://${firstLocation.bucket}/${firstLocation.key} (source: ${firstLocation.source})`);
 
     // Fetch the spoken-word transcript (if any) so chapter boundaries can follow
     // topic changes in the dialogue, not just visual cuts. Prefer the transcript
@@ -219,28 +228,35 @@ Return ONLY valid JSON in this exact format:
 
     // Assemble the Converse content: video first, then the transcript (if any),
     // then the instruction prompt.
-    const content = [
-      { video: { format: videoLocation.format || 'mp4', source: { s3Location: { uri: s3Uri } } } },
-    ];
-    if (transcriptExcerpt) {
-      content.push({ text: `Transcript of the spoken audio:\n"""\n${transcriptExcerpt}\n"""` });
-    }
-    content.push({ text: prompt });
-
     // Call Nova Pro via Converse API
     // The workflow's tagged application inference profile when configured
     // (cost allocation), else MODEL_ID; modelUsed still reports MODEL_ID.
-    const converseInput = {
-      modelId: bedrockModelId(MODEL_ID, costWorkflow(event)),
-      messages: [{ role: 'user', content }],
-      inferenceConfig: {
-        maxTokens: 2048,
-        temperature: 0.2
+    const modelId = bedrockModelId(MODEL_ID, costWorkflow(event));
+    const inputFor = (location) => {
+      const content = [
+        { video: { format: location.format || 'mp4', source: { s3Location: { uri: `s3://${location.bucket}/${location.key}` } } } },
+      ];
+      if (transcriptExcerpt) {
+        content.push({ text: `Transcript of the spoken audio:\n"""\n${transcriptExcerpt}\n"""` });
       }
+      content.push({ text: prompt });
+      return {
+        modelId,
+        messages: [{ role: 'user', content }],
+        inferenceConfig: {
+          maxTokens: 2048,
+          temperature: 0.2
+        }
+      };
     };
 
-    console.log(`Calling Bedrock Converse with model: ${MODEL_ID} via ${converseInput.modelId}`);
-    const response = await bedrockClient.send(new ConverseCommand(converseInput));
+    console.log(`Calling Bedrock Converse with model: ${MODEL_ID} via ${modelId}`);
+    const { response, location: videoLocation } = await converseWithProxyFallback({
+      send: (input) => bedrockClient.send(new ConverseCommand(input)),
+      inputFor,
+      location: firstLocation,
+      stageProxy: () => stageProxy(itemDetails),
+    });
     const responseText = response.output?.message?.content?.[0]?.text || '';
     console.log('Response text:', responseText.substring(0, 500));
 
