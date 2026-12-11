@@ -139,7 +139,7 @@ variable "rough_cut_embed_concurrency" {
 }
 
 variable "source_media_bucket_arns" {
-  description = "Customer media bucket ARNs (IAM wildcards allowed in the name, e.g. arn:aws:s3:::mimir-upload-*) the Summarize and Chapterize Lambdas may read originals from in place: s3:GetObject on <arn>/* (CDK sourceMediaBucketArns, comma-separated there). Empty = no grant; they stage the Mimir proxy."
+  description = "Customer media bucket ARNs (IAM wildcards allowed in the name, e.g. arn:aws:s3:::mimir-upload-*) Summarize, Chapterize, Embed and Rough Cut may read originals from in place: s3:GetObject on <arn>/* for five Lambda roles (CDK sourceMediaBucketArns, comma-separated there). Empty = no grant; they stage the Mimir proxy."
   type        = list(string)
   default     = []
 

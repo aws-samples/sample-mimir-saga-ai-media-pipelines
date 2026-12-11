@@ -1,11 +1,12 @@
 // Run with: npx cdk synth --quiet && node --test test/source-media-buckets.test.js
 //
-// SourceMediaBucketArns lets the Summarize and Chapterize Lambdas read the
-// original video in place from customer media buckets. The stack must reject
-// a value that is not a list of bucket ARNs, grant those two roles
-// s3:GetObject on <arn>/* only (nothing when blank), give both roles fixed
-// names, output their ARNs, and hand the bucket name patterns to the Lambdas
-// in SOURCE_MEDIA_BUCKETS. The bad-value cases construct InfrastructureStack
+// SourceMediaBucketArns lets Summarize, Chapterize, Embed and Rough Cut read
+// the original video in place from customer media buckets. The stack must
+// reject a value that is not a list of bucket ARNs, grant the five reading
+// roles (Summarize, Chapterize, video-to-s3, transcribe, embedding trigger)
+// s3:GetObject on <arn>/* only (nothing when blank), give them fixed names,
+// output their ARNs, and hand the bucket name patterns to the Lambdas in
+// SOURCE_MEDIA_BUCKETS. The bad-value cases construct InfrastructureStack
 // in-process (ts-node), so they need no cdk.out, no AWS credentials and no
 // ffmpeg layer: validation runs first.
 const { describe, it } = require('node:test');
@@ -57,9 +58,11 @@ describe('InfrastructureStack synth', () => {
 });
 
 describe('source-media.js copies', () => {
-  it('lambda/summarizer-handler and lambda/chapterize-handler have the same source-media.js', () => {
+  it('every Lambda that reads originals has the same source-media.js', () => {
     const read = (d) => fs.readFileSync(path.join(root, 'lambda', d, 'source-media.js'), 'utf-8');
-    assert.equal(read('chapterize-handler'), read('summarizer-handler'));
+    for (const d of ['chapterize-handler', 'video-to-s3-handler', 'transcribe-handler', 'embedding-trigger-handler']) {
+      assert.equal(read(d), read('summarizer-handler'), d);
+    }
   });
 });
 
@@ -81,7 +84,13 @@ describe('synthesized CoreStack', () => {
   const statementsOf = (t, roleId) => Object.values(t.Resources)
     .filter((r) => r.Type === 'AWS::IAM::Policy' && r.Properties.Roles.some((ref) => ref.Ref === roleId))
     .flatMap((r) => r.Properties.PolicyDocument.Statement);
-  const READERS = { 'msai-summarizer-handler-infra': 'SummarizerHandlerRoleArn', 'msai-chapterize-handler': 'ChapterizeHandlerRoleArn' };
+  const READERS = {
+    'msai-summarizer-handler-infra': 'SummarizerHandlerRoleArn',
+    'msai-chapterize-handler': 'ChapterizeHandlerRoleArn',
+    'msai-video-to-s3-handler': 'VideoToS3HandlerRoleArn',
+    'msai-transcribe-handler': 'TranscribeHandlerRoleArn',
+    'msai-embedding-trigger-handler': 'EmbeddingTriggerHandlerRoleArn',
+  };
 
   for (const [name, output] of Object.entries(READERS)) {
     it(`${name}: fixed role name, role ARN output, SOURCE_MEDIA_BUCKETS`, { skip }, () => {

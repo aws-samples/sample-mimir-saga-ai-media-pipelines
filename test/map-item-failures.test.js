@@ -82,7 +82,11 @@ function assertShape(def, m, label) {
       continue;
     }
     assert.equal(all.ResultPath, '$.error', `${label}: ${name} catch must keep the input`);
-    assert.ok(m.failurePasses.includes(all.Next), `${label}: ${name} catch goes to ${all.Next}`);
+    // A catch may go through a Choice first (the one-time retry of an original
+    // read in place with the Mimir proxy); its Default is the failure Pass.
+    const target = it[all.Next];
+    const failNext = target && target.Type === 'Choice' ? target.Default : all.Next;
+    assert.ok(m.failurePasses.includes(failNext), `${label}: ${name} catch goes to ${all.Next}`);
   }
 
   for (const name of m.failurePasses) {

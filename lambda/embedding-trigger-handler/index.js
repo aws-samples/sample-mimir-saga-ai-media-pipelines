@@ -1,6 +1,7 @@
 const { BedrockRuntimeClient, StartAsyncInvokeCommand, GetAsyncInvokeCommand } = require('@aws-sdk/client-bedrock-runtime');
 const { S3Client, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const { handleFilter } = require('./filter');
+const { IN_PLACE_LIMITS, sourceMediaBucketPatterns, checkInPlace } = require('./source-media');
 
 const bedrockClient = new BedrockRuntimeClient();
 const s3Client = new S3Client();
@@ -9,14 +10,16 @@ const s3Client = new S3Client();
  * Builds the Bedrock startAsyncInvoke request parameters for Nova multimodal embeddings.
  * Exported for testability.
  */
-function buildStartAsyncInvokeParams(s3Uri, itemId, bucket) {
+function buildStartAsyncInvokeParams(s3Uri, itemId, bucket, format) {
   const body = {
     taskType: 'SEGMENTED_EMBEDDING',
     segmentedEmbeddingParams: {
       embeddingPurpose: 'GENERIC_INDEX',
       embeddingDimension: 1024,
       video: {
-        format: 'mp4',
+        // An original read in place passes its own format (e.g. 'mov'); the
+        // staged Mimir proxy is mp4.
+        format: IN_PLACE_LIMITS['nova-embeddings'].formats.includes(format) ? format : 'mp4',
         embeddingMode: 'AUDIO_VIDEO_COMBINED',
         source: { s3Location: { uri: s3Uri } },
         segmentationConfig: { durationSeconds: 15 },
@@ -36,7 +39,7 @@ function buildStartAsyncInvokeParams(s3Uri, itemId, bucket) {
 }
 
 async function handleStart(event) {
-  const { s3Uri, itemId } = event;
+  const { s3Uri, itemId, format, source } = event;
   const bucket = process.env.VIDEO_STAGING_BUCKET;
 
   if (!bucket) {
@@ -49,9 +52,10 @@ async function handleStart(event) {
     throw new Error('itemId is required for start action');
   }
 
-  console.log(`Starting async embedding for item ${itemId} from ${s3Uri}`);
+  console.log(`Starting async embedding for item ${itemId} from ${s3Uri}${source ? ` (source: ${source})` : ''}`);
 
-  const params = buildStartAsyncInvokeParams(s3Uri, itemId, bucket);
+  // Output always goes to the staging bucket, never next to the source.
+  const params = buildStartAsyncInvokeParams(s3Uri, itemId, bucket, format);
 
   const response = await bedrockClient.send(new StartAsyncInvokeCommand(params));
 
@@ -102,6 +106,11 @@ function parseS3Uri(s3Uri) {
 /**
  * Checks if we have read access to an S3 URI by performing a HeadObject call.
  * Returns { accessible: true, s3Uri } if accessible, { accessible: false } otherwise.
+ *
+ * With SOURCE_MEDIA_BUCKETS set, the object must also be in a listed bucket
+ * and within the Nova embeddings format and size limits (source-media.js), and
+ * the result carries its format; a bucket outside the list gets no HeadObject.
+ * Blank: HeadObject only, as before that setting.
  */
 async function handleCheckAccess(event) {
   const { s3Uri } = event;
@@ -113,6 +122,21 @@ async function handleCheckAccess(event) {
   const parsed = parseS3Uri(s3Uri);
   if (!parsed) {
     return { accessible: false, reason: 'invalid s3Uri format' };
+  }
+
+  const patterns = sourceMediaBucketPatterns();
+  if (patterns.length > 0) {
+    const check = await checkInPlace({
+      bucket: parsed.bucket,
+      key: parsed.key,
+      consumer: 'nova-embeddings',
+      patterns,
+      head: (Bucket, Key) => s3Client.send(new HeadObjectCommand({ Bucket, Key })),
+    });
+    console.log(check.inPlace ? `S3 access confirmed: ${s3Uri} (source: direct-s3)` : `Not reading ${s3Uri} in place: ${check.reason}`);
+    return check.inPlace
+      ? { accessible: true, s3Uri, source: 'direct-s3', format: check.format }
+      : { accessible: false, reason: check.reason };
   }
 
   try {

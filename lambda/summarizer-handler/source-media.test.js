@@ -6,7 +6,7 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, globMatch, bucketAllowed, converseWithProxyFallback,
+  NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, globMatch, bucketAllowed, converseWithProxyFallback, checkInPlace,
 } = require('./source-media');
 
 const quiet = ['log', 'warn'].map((k) => [k, console[k]]);
@@ -126,5 +126,51 @@ describe('converseWithProxyFallback', () => {
       send: async () => { throw named('ValidationException'); }, inputFor, location: direct,
       stageProxy: async () => { throw new Error('No video URL available'); },
     }), { name: 'ValidationException' });
+  });
+});
+
+describe('checkInPlace (Embed and Rough Cut)', () => {
+  const run = async (over = {}, headResult = { ContentLength: 1e8 }) => {
+    const heads = [];
+    const out = await checkInPlace({
+      bucket: 'mimir-upload-a', key: 'x/clip.mov', consumer: 'nova-embeddings', patterns: ['mimir-upload-*'],
+      head: async (b, k) => { heads.push([b, k]); if (headResult instanceof Error) throw headResult; return headResult; },
+      ...over,
+    });
+    return { out, heads };
+  };
+
+  it('blank pattern list: never in place and no HeadObject', async () => {
+    const { out, heads } = await run({ patterns: [] });
+    assert.equal(out.inPlace, false);
+    assert.deepEqual(heads, []);
+  });
+
+  it('in place for a listed bucket, a supported format and within 2 GB (2e9 bytes inclusive)', async () => {
+    assert.deepEqual((await run({}, { ContentLength: 2e9 })).out, { inPlace: true, format: 'mov', bytes: 2e9 });
+    assert.equal((await run({}, { ContentLength: 2e9 + 1 })).out.inPlace, false);
+    assert.equal((await run({}, {})).out.inPlace, false, 'no ContentLength');
+  });
+
+  it('format check per consumer, before the HeadObject', async () => {
+    const mov = await run({ consumer: 'transcribe' });
+    assert.equal(mov.out.inPlace, false);
+    assert.deepEqual(mov.heads, []);
+    assert.equal((await run({ consumer: 'transcribe', key: 'x/clip.M4A' })).out.inPlace, true);
+    assert.equal((await run({ key: 'x/clip.mxf' })).out.inPlace, false);
+    assert.equal((await run({ key: 'x/noext' })).out.inPlace, false);
+  });
+
+  it('unlisted bucket or missing fields: no HeadObject; a failed HeadObject is not in place', async () => {
+    for (const over of [{ bucket: 'other' }, { bucket: '' }, { key: undefined }]) {
+      const { out, heads } = await run(over);
+      assert.equal(out.inPlace, false);
+      assert.deepEqual(heads, []);
+    }
+    assert.match((await run({}, Object.assign(new Error('x'), { name: 'Forbidden' }))).out.reason, /Forbidden/);
+  });
+
+  it('refuses an unknown consumer', async () => {
+    await assert.rejects(run({ consumer: 'nova-converse' }), /Unknown in-place consumer/);
   });
 });

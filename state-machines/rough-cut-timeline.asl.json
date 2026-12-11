@@ -105,7 +105,8 @@
               "mimirItemId": "{% $states.input.mimirItemId %}",
               "hasMimirTranscript": "{% $states.input.hasMimirTranscript %}",
               "transcriptExists": "{% $states.result.Payload.exists %}",
-              "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}"
+              "transcriptS3Uri": "{% $states.result.Payload.transcriptS3Uri ? $states.result.Payload.transcriptS3Uri : '' %}",
+              "videoSource": ""
             },
             "Next": "TranscriptExistsChoice"
           },
@@ -212,7 +213,8 @@
             ],
             "Assign": {
               "videoExists": "{% $states.result.Payload.exists %}",
-              "s3Uri": "{% $states.result.Payload.exists ? $states.result.Payload.s3Uri : '' %}"
+              "s3Uri": "{% $states.result.Payload.exists ? $states.result.Payload.s3Uri : '' %}",
+              "videoSource": "{% $states.result.Payload.exists ? 'staged-cache' : '' %}"
             },
             "Next": "VideoExistsChoice"
           },
@@ -259,7 +261,9 @@
               }
             ],
             "Assign": {
-              "proxyUrl": "{% $states.result.Payload.proxyUrl %}"
+              "proxyUrl": "{% $states.result.Payload.proxyUrl %}",
+              "sourceBucket": "{% $states.result.Payload.ingestSourceS3Bucket ? $states.result.Payload.ingestSourceS3Bucket : '' %}",
+              "sourceKey": "{% $states.result.Payload.ingestSourceFullPath ? $states.result.Payload.ingestSourceFullPath : '' %}"
             },
             "Next": "DownloadVideo"
           },
@@ -270,7 +274,10 @@
               "FunctionName": "${VideoToS3HandlerArn}",
               "Payload": {
                 "proxyUrl": "{% $proxyUrl %}",
-                "id": "{% $mimirItemId %}"
+                "id": "{% $mimirItemId %}",
+                "ingestSourceS3Bucket": "{% $sourceBucket %}",
+                "ingestSourceFullPath": "{% $sourceKey %}",
+                "consumer": "transcribe"
               }
             },
             "Retry": [
@@ -296,9 +303,11 @@
               }
             ],
             "Assign": {
-              "s3Uri": "{% $states.result.Payload.s3Uri %}"
+              "s3Uri": "{% $states.result.Payload.s3Uri %}",
+              "videoSource": "{% $states.result.Payload.source %}"
             },
-            "Next": "StartTranscribeJob"
+            "Next": "StartTranscribeJob",
+            "Comment": "video-to-s3-handler returns the original in place (source direct-s3) when its bucket is in SourceMediaBucketArns and it is within the Amazon Transcribe limits; else it stages the Mimir proxy"
           },
           "StartTranscribeJob": {
             "Type": "Task",
@@ -326,9 +335,20 @@
             "Catch": [
               {
                 "ErrorEquals": [
-                  "States.ALL"
+                  "LimitExceededException",
+                  "ThrottlingException",
+                  "ServiceQuotaExceededException"
                 ],
                 "Next": "SkipFailedAsset",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              },
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "OriginalFailedForTranscribe",
                 "Assign": {
                   "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
                 }
@@ -339,6 +359,56 @@
               "transcribePolls": 0
             },
             "Next": "WaitForTranscribe"
+          },
+          "OriginalFailedForTranscribe": {
+            "Type": "Choice",
+            "Comment": "StartTranscribeJob failed on an original read in place (not throttling): retry once with the staged Mimir proxy",
+            "Choices": [
+              {
+                "Next": "StageProxyForTranscribe",
+                "Condition": "{% $videoSource = 'direct-s3' %}"
+              }
+            ],
+            "Default": "SkipFailedAsset"
+          },
+          "StageProxyForTranscribe": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Arguments": {
+              "FunctionName": "${VideoToS3HandlerArn}",
+              "Payload": {
+                "proxyUrl": "{% $proxyUrl %}",
+                "id": "{% $mimirItemId %}",
+                "forceStage": true
+              }
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "SkipFailedAsset",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              }
+            ],
+            "Assign": {
+              "s3Uri": "{% $states.result.Payload.s3Uri %}",
+              "videoSource": "{% $states.result.Payload.source %}"
+            },
+            "Next": "StartTranscribeJob"
           },
           "WaitForTranscribe": {
             "Type": "Wait",
@@ -394,6 +464,11 @@
                 "Condition": "{% $transcribeStatus = 'IN_PROGRESS' and $transcribePolls < 40 %}"
               },
               {
+                "Next": "StageProxyForTranscribe",
+                "Condition": "{% $transcribeStatus = 'FAILED' and $videoSource = 'direct-s3' %}",
+                "Comment": "Amazon Transcribe could not use the original: retry once with the staged Mimir proxy"
+              },
+              {
                 "Next": "TranscribeComplete",
                 "Condition": "{% $transcribeStatus = 'COMPLETED' %}"
               }
@@ -405,7 +480,8 @@
             "Output": {
               "mimirItemId": "{% $mimirItemId %}",
               "status": "completed",
-              "transcriptS3Uri": "{% $transcriptS3Uri %}"
+              "transcriptS3Uri": "{% $transcriptS3Uri %}",
+              "videoSource": "{% $videoSource %}"
             },
             "End": true
           },
@@ -567,7 +643,9 @@
               "mimirItemId": "{% $states.input.mimirItemId %}",
               "title": "{% $states.input.title %}",
               "proxyUrl": "{% $states.result.Payload.proxyUrl ? $states.result.Payload.proxyUrl : ($states.result.Payload.highRes ? $states.result.Payload.highRes : '') %}",
-              "sourceS3Uri": "{% $states.result.Payload.ingestSourceS3Bucket ? 's3://' & $states.result.Payload.ingestSourceS3Bucket & '/' & $states.result.Payload.ingestSourceFullPath : '' %}"
+              "sourceS3Uri": "{% $states.result.Payload.ingestSourceS3Bucket ? 's3://' & $states.result.Payload.ingestSourceS3Bucket & '/' & $states.result.Payload.ingestSourceFullPath : '' %}",
+              "embedSource": "",
+              "sourceFormat": "mp4"
             },
             "Next": "HasSourceS3Uri"
           },
@@ -614,7 +692,9 @@
               }
             ],
             "Assign": {
-              "sourceAccessible": "{% $states.result.Payload.accessible %}"
+              "sourceAccessible": "{% $states.result.Payload.accessible %}",
+              "embedSource": "{% $states.result.Payload.source ? $states.result.Payload.source : '' %}",
+              "sourceFormat": "{% $states.result.Payload.format ? $states.result.Payload.format : 'mp4' %}"
             },
             "Next": "SourceAccessChoice"
           },
@@ -663,7 +743,8 @@
             ],
             "Assign": {
               "videoExists": "{% $states.result.Payload.exists %}",
-              "sourceS3Uri": "{% $states.result.Payload.exists ? $states.result.Payload.s3Uri : $sourceS3Uri %}"
+              "sourceS3Uri": "{% $states.result.Payload.exists ? $states.result.Payload.s3Uri : $sourceS3Uri %}",
+              "embedSource": "{% $states.result.Payload.exists ? 'staged-cache' : $embedSource %}"
             },
             "Next": "EmbedVideoExistsChoice"
           },
@@ -710,7 +791,9 @@
               }
             ],
             "Assign": {
-              "sourceS3Uri": "{% $states.result.Payload.s3Uri %}"
+              "sourceS3Uri": "{% $states.result.Payload.s3Uri %}",
+              "embedSource": "{% $states.result.Payload.source %}",
+              "sourceFormat": "mp4"
             },
             "Next": "StartEmbedding"
           },
@@ -722,7 +805,9 @@
               "Payload": {
                 "action": "start",
                 "s3Uri": "{% $sourceS3Uri %}",
-                "itemId": "{% $mimirItemId %}"
+                "itemId": "{% $mimirItemId %}",
+                "format": "{% $sourceFormat %}",
+                "source": "{% $embedSource %}"
               }
             },
             "Retry": [
@@ -753,9 +838,19 @@
             "Catch": [
               {
                 "ErrorEquals": [
-                  "States.ALL"
+                  "ThrottlingException",
+                  "ServiceQuotaExceededException"
                 ],
                 "Next": "EmbedFailed",
+                "Assign": {
+                  "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
+                }
+              },
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "Next": "OriginalFailedForEmbed",
                 "Assign": {
                   "assetError": "{% $states.errorOutput.Error & ($states.errorOutput.Cause ? ': ' & $substring($states.errorOutput.Cause, 0, 300) : '') %}"
                 }
@@ -766,6 +861,17 @@
               "embedPolls": 0
             },
             "Next": "WaitForEmbedGen"
+          },
+          "OriginalFailedForEmbed": {
+            "Type": "Choice",
+            "Comment": "StartEmbedding failed on an original read in place (not throttling): retry once with the staged Mimir proxy",
+            "Choices": [
+              {
+                "Next": "DownloadVideoForEmbed",
+                "Condition": "{% $embedSource = 'direct-s3' %}"
+              }
+            ],
+            "Default": "EmbedFailed"
           },
           "WaitForEmbedGen": {
             "Type": "Wait",
@@ -829,6 +935,11 @@
           "EmbedStatusChoice": {
             "Type": "Choice",
             "Choices": [
+              {
+                "Next": "DownloadVideoForEmbed",
+                "Condition": "{% $embedStatus = 'Failed' and $embedSource = 'direct-s3' %}",
+                "Comment": "The embedding of an original read in place failed: retry once with the staged Mimir proxy"
+              },
               {
                 "Next": "StoreNewEmbeddings",
                 "Condition": "{% $embedStatus = 'Completed' %}"
@@ -894,7 +1005,8 @@
             "Output": {
               "mimirItemId": "{% $mimirItemId %}",
               "status": "completed",
-              "vectorsStored": "{% $states.result.Payload.vectorsStored %}"
+              "vectorsStored": "{% $states.result.Payload.vectorsStored %}",
+              "videoSource": "{% $embedSource %}"
             },
             "End": true
           },

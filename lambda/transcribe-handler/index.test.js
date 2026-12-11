@@ -441,3 +441,51 @@ describe('start-transcribe cost allocation tags', () => {
     assert.strictEqual(input.Tags, undefined);
   });
 });
+
+// check-access decides whether Amazon Transcribe reads the original in place
+// (Summarize/Chapterize Transcribe fallback). Blank SOURCE_MEDIA_BUCKETS keeps
+// the plain HeadObject; set, it adds the bucket list and Transcribe's limits.
+describe('check-access action', () => {
+  const { HeadObjectCommand } = require('@aws-sdk/client-s3');
+  let heads;
+  let headResult;
+  async function check(s3Uri) {
+    heads = [];
+    mockSendFn = (command) => {
+      assert.ok(command instanceof HeadObjectCommand);
+      heads.push(command.input);
+      if (headResult instanceof Error) throw headResult;
+      return headResult;
+    };
+    delete require.cache[require.resolve('./index')];
+    const { handler } = require('./index');
+    return handler({ action: 'check-access', s3Uri });
+  }
+  beforeEach(() => { headResult = { ContentLength: 5e8 }; });
+  afterEach(() => { delete process.env.SOURCE_MEDIA_BUCKETS; });
+
+  it('blank: HeadObject only, as before (a .mov or a 3 GB object is accessible)', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = '[]';
+    headResult = { ContentLength: 3e9 };
+    assert.deepStrictEqual(await check('s3://any-bucket/a/clip.mov'), { accessible: true, s3Uri: 's3://any-bucket/a/clip.mov' });
+    assert.deepStrictEqual(heads, [{ Bucket: 'any-bucket', Key: 'a/clip.mov' }]);
+  });
+
+  it('set: a listed .mp4 within 2 GB is read in place', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*"]';
+    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4'),
+      { accessible: true, s3Uri: 's3://mimir-upload-a/clip.mp4', source: 'direct-s3' });
+  });
+
+  it('set: an unlisted bucket or a .mov gets no HeadObject; over 2 GB is not read in place', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*"]';
+    assert.equal((await check('s3://other/clip.mp4')).accessible, false);
+    assert.equal(heads.length, 0);
+    assert.equal((await check('s3://mimir-upload-a/clip.mov')).accessible, false);
+    assert.equal(heads.length, 0);
+    headResult = { ContentLength: 2e9 + 1 };
+    assert.equal((await check('s3://mimir-upload-a/clip.mp4')).accessible, false);
+    headResult = Object.assign(new Error('denied'), { name: 'Forbidden' });
+    assert.deepStrictEqual(await check('s3://mimir-upload-a/clip.mp4'), { accessible: false, reason: 'HeadObject failed (Forbidden)' });
+  });
+});

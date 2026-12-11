@@ -207,6 +207,7 @@ locals {
       environment = {
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
+        SOURCE_MEDIA_BUCKETS     = local.source_media_buckets
       }
     }
     transcribe-handler = {
@@ -222,6 +223,7 @@ locals {
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         MIMIR_API_BASE           = local.mimir_api_base
+        SOURCE_MEDIA_BUCKETS     = local.source_media_buckets
       }
     }
     mimir-handler = {
@@ -358,6 +360,7 @@ locals {
       layers            = []
       environment = {
         VIDEO_STAGING_BUCKET = aws_s3_bucket.this["video-embedding-staging"].id
+        SOURCE_MEDIA_BUCKETS = local.source_media_buckets
       }
     }
     embedding-store-handler = {

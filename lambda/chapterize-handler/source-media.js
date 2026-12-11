@@ -1,7 +1,7 @@
 // Reading the original video in place from a customer media bucket
-// (SourceMediaBucketArns). lambda/summarizer-handler/source-media.js and
-// lambda/chapterize-handler/source-media.js are identical copies
-// (test/source-media.test.js checks it).
+// (SourceMediaBucketArns). The source-media.js files in
+// lambda/{summarizer,chapterize,video-to-s3,transcribe,embedding-trigger}-handler
+// are identical copies (test/source-media-buckets.test.js checks it).
 //
 //   SOURCE_MEDIA_BUCKETS  JSON array of bucket name patterns, from the bucket
 //                         ARNs in SourceMediaBucketArns ('*' and '?' are the
@@ -68,10 +68,58 @@ async function converseWithProxyFallback({ send, inputFor, location, stageProxy 
   }
 }
 
+// Input limits of the services that read an original in place, from their
+// docs. Decimal GB, the stricter reading. Duration limits (Transcribe 8 h,
+// Nova embeddings 2 h) are not checked: the Mimir proxy has the same duration.
+//   transcribe       Amazon Transcribe batch: 2 GB; AMR, FLAC, M4A, MP3, MP4,
+//                    Ogg, WebM, WAV.
+//   nova-embeddings  Nova 2 Multimodal Embeddings async, video from S3: 2 GB;
+//                    MP4, MOV, MKV, WEBM, FLV, MPEG, MPG, WMV, 3GP.
+const IN_PLACE_LIMITS = {
+  transcribe: { maxBytes: 2 * 1000 * 1000 * 1000, formats: ['amr', 'flac', 'm4a', 'mp3', 'mp4', 'ogg', 'webm', 'wav'] },
+  'nova-embeddings': { maxBytes: 2 * 1000 * 1000 * 1000, formats: ['mp4', 'mov', 'mkv', 'webm', 'flv', 'mpeg', 'mpg', 'wmv', '3gp'] },
+};
+
+function extensionOf(key) {
+  const name = String(key).split('/').pop();
+  return name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+}
+
+/**
+ * Decides whether `consumer` may read s3://bucket/key in place. Only with a
+ * non-empty pattern list: a blank SourceMediaBucketArns never reads in place
+ * and makes no HeadObject call. Checks, in order: a pattern matches the bucket,
+ * the extension is a format the consumer takes, `head(bucket, key)` (the
+ * caller's HeadObject) succeeds, and ContentLength is within the consumer's
+ * limit. Returns { inPlace: true, format, bytes } or { inPlace: false, reason }.
+ */
+async function checkInPlace({ bucket, key, consumer, patterns, head }) {
+  const limits = IN_PLACE_LIMITS[consumer];
+  if (!limits) throw new Error(`Unknown in-place consumer: ${consumer}`);
+  if (!bucket || !key) return { inPlace: false, reason: 'no ingest source object' };
+  if (patterns.length === 0) return { inPlace: false, reason: 'SourceMediaBucketArns is blank' };
+  if (!bucketAllowed(bucket, patterns)) return { inPlace: false, reason: `s3://${bucket} matches no SourceMediaBucketArns pattern` };
+  const format = extensionOf(key);
+  if (!limits.formats.includes(format)) return { inPlace: false, reason: `format '${format}' is not one ${consumer} reads` };
+  let response;
+  try {
+    response = await head(bucket, key);
+  } catch (err) {
+    return { inPlace: false, reason: `HeadObject failed (${err.name})` };
+  }
+  const bytes = response.ContentLength;
+  if (!(bytes <= limits.maxBytes)) {
+    return { inPlace: false, reason: `original is ${(bytes / 1e9).toFixed(2)} GB, over the ${limits.maxBytes / 1e9} GB ${consumer} limit` };
+  }
+  return { inPlace: true, format, bytes };
+}
+
 module.exports = {
   NOVA_S3_VIDEO_MAX_BYTES,
+  IN_PLACE_LIMITS,
   sourceMediaBucketPatterns,
   globMatch,
   bucketAllowed,
+  checkInPlace,
   converseWithProxyFallback,
 };

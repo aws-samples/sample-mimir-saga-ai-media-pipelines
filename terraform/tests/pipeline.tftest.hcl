@@ -796,10 +796,12 @@ run "source_media_no_grant_by_default" {
     manage_secret_values        = false
   }
 
+  # transcribe-handler and embedding-trigger-handler already read the staging
+  # bucket (an Action list); the media grant is the lone "s3:GetObject" string.
   assert {
-    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler"] : (
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"] : (
       aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS == "[]"
-      && !strcontains(aws_iam_role_policy.lambda[k].policy, "\"s3:GetObject\"")
+      && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s if s.Action == "s3:GetObject"]) == 0
     )])
     error_message = "Without source_media_bucket_arns there must be no s3:GetObject grant and SOURCE_MEDIA_BUCKETS must be []."
   }
@@ -808,10 +810,16 @@ run "source_media_no_grant_by_default" {
     condition = (
       aws_iam_role.lambda["summarizer-handler-infra"].name == "msaitest-summarizer-handler-infra"
       && aws_iam_role.lambda["chapterize-handler"].name == "msaitest-chapterize-handler"
+      && aws_iam_role.lambda["video-to-s3-handler"].name == "msaitest-video-to-s3-handler"
+      && aws_iam_role.lambda["transcribe-handler"].name == "msaitest-transcribe-handler"
+      && aws_iam_role.lambda["embedding-trigger-handler"].name == "msaitest-embedding-trigger-handler"
       && output.summarizer_handler_role_arn == aws_iam_role.lambda["summarizer-handler-infra"].arn
       && output.chapterize_handler_role_arn == aws_iam_role.lambda["chapterize-handler"].arn
+      && output.video_to_s3_handler_role_arn == aws_iam_role.lambda["video-to-s3-handler"].arn
+      && output.transcribe_handler_role_arn == aws_iam_role.lambda["transcribe-handler"].arn
+      && output.embedding_trigger_handler_role_arn == aws_iam_role.lambda["embedding-trigger-handler"].arn
     )
-    error_message = "The Summarize and Chapterize roles must have fixed <name_prefix> names and be output."
+    error_message = "The five media-reading roles must have fixed <name_prefix> names and be output."
   }
 }
 
@@ -830,17 +838,23 @@ run "source_media_grant_is_get_object_only" {
   }
 
   assert {
-    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler"] : (
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"] : (
       jsondecode(aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS) == ["mimir-upload-*", "media-archive"]
       && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s
       if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::mimir-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
     )])
-    error_message = "Summarize and Chapterize must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
+    error_message = "The five media-reading roles must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
   }
 
   assert {
-    condition     = !strcontains(aws_iam_role_policy.lambda["stability-analysis-handler"].policy, "mimir-upload-")
-    error_message = "Only Summarize and Chapterize get the media bucket grant."
+    condition = alltrue([for k, p in aws_iam_role_policy.lambda : !strcontains(p.policy, "mimir-upload-")
+    if !contains(["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"], k)])
+    error_message = "Only the five media-reading roles get the media bucket grant (not stability-analysis-handler, not any other)."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in aws_iam_role_policy.service : !strcontains(p.policy, "mimir-upload-")])
+    error_message = "No service role (Step Functions, AgentCore, ...) gets the media bucket grant."
   }
 }
 

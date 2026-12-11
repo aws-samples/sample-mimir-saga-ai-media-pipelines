@@ -1,6 +1,7 @@
 const { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const { TranscribeClient, StartTranscriptionJobCommand, GetTranscriptionJobCommand } = require('@aws-sdk/client-transcribe');
 const { costWorkflow, jobTags } = require('./cost-allocation');
+const { sourceMediaBucketPatterns, checkInPlace } = require('./source-media');
 const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
 
 const s3Client = new S3Client();
@@ -108,11 +109,28 @@ function parseS3Uri(s3Uri) {
  * common case when the custom action is deployed in the customer's own account)
  * or must first stage the proxy into our own bucket (cross-account testing).
  */
+//
+// With SOURCE_MEDIA_BUCKETS set, the object must also be in a listed bucket
+// and within Amazon Transcribe's format and size limits (source-media.js);
+// a bucket outside the list gets no HeadObject. Blank: HeadObject only, as
+// before that setting.
 async function handleCheckAccess(event) {
   const { s3Uri } = event;
   const parsed = parseS3Uri(s3Uri);
   if (!parsed) {
     return { accessible: false, reason: 'invalid or empty s3Uri' };
+  }
+  const patterns = sourceMediaBucketPatterns();
+  if (patterns.length > 0) {
+    const check = await checkInPlace({
+      bucket: parsed.bucket,
+      key: parsed.key,
+      consumer: 'transcribe',
+      patterns,
+      head: (Bucket, Key) => s3Client.send(new HeadObjectCommand({ Bucket, Key })),
+    });
+    console.log(check.inPlace ? `S3 access confirmed: ${s3Uri} (source: direct-s3)` : `Not reading ${s3Uri} in place: ${check.reason}`);
+    return check.inPlace ? { accessible: true, s3Uri, source: 'direct-s3' } : { accessible: false, reason: check.reason };
   }
   try {
     await s3Client.send(new HeadObjectCommand({ Bucket: parsed.bucket, Key: parsed.key }));

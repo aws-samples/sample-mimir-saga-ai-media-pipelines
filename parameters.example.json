@@ -72,7 +72,7 @@
   {
     "ParameterKey": "SourceMediaBucketArns",
     "ParameterValue": "",
-    "Description": "Optional. Comma-separated S3 bucket ARNs of customer media buckets that Summarize and Chapterize read originals from in place, e.g. 'arn:aws:s3:::mimir-upload-*' (IAM wildcards '*' and '?' allowed in the bucket name; no key part). Their roles get s3:GetObject on <arn>/* only. Blank = no grant: they stage the Mimir proxy. Buckets in other accounts must also allow this account (or the SummarizerHandlerRoleArn and ChapterizeHandlerRoleArn outputs) in their bucket policy; see README 'Customer-owned S3 media'."
+    "Description": "Optional. Comma-separated S3 bucket ARNs of customer media buckets that Summarize, Chapterize, Embed Video Content and the Rough Cut actions read originals from in place, e.g. 'arn:aws:s3:::mimir-upload-*' (IAM wildcards '*' and '?' allowed in the bucket name; no key part). Five roles get s3:GetObject on <arn>/* only. Blank = no grant: they stage the Mimir proxy. Buckets in other accounts must also allow this account (or the five *RoleArn outputs) in their bucket policy; see README 'Customer-owned S3 media'."
   },
   {
     "ParameterKey": "RoughCutEmbedConcurrency",

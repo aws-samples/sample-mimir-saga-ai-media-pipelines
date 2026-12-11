@@ -66,7 +66,10 @@ describe('rough-cut state machine resilience (synth)', () => {
       for (const [taskName, task] of tasks) {
         const c = (task.Catch || []).find((x) => x.ErrorEquals.includes('States.ALL'));
         assert.ok(c, `${name}.${taskName} has no States.ALL Catch`);
-        assert.equal(c.Next, skip[name], `${name}.${taskName} Catch goes to ${c.Next}`);
+        // A catch may go through a Choice first (the one-time retry of an
+        // original read in place with the Mimir proxy); its Default is the skip state.
+        const failNext = inner[c.Next] && inner[c.Next].Type === 'Choice' ? inner[c.Next].Default : c.Next;
+        assert.equal(failNext, skip[name], `${name}.${taskName} Catch goes to ${c.Next}`);
         assert.ok(c.Assign && c.Assign.assetError, `${name}.${taskName} Catch does not record the error`);
       }
       // The first task runs before $mimirItemId is assigned, so its Catch sets it.

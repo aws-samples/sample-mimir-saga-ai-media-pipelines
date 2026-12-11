@@ -329,7 +329,8 @@
             "Type": "Pass",
             "ResultPath": "$.transcribeVideo",
             "Parameters": {
-              "value.$": "$.videoStaging.s3Uri"
+              "value.$": "$.videoStaging.s3Uri",
+              "source": "staged-from-proxy"
             },
             "Next": "StartTranscribeForChapters"
           },
@@ -360,18 +361,40 @@
             "Catch": [
               {
                 "ErrorEquals": [
-                  "States.ALL"
+                  "LimitExceededException",
+                  "ThrottlingException",
+                  "ServiceQuotaExceededException"
                 ],
                 "ResultPath": "$.error",
                 "Next": "ChapterizeFailed"
+              },
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "OriginalFailedForChapters"
               }
             ]
+          },
+          "OriginalFailedForChapters": {
+            "Type": "Choice",
+            "Comment": "Amazon Transcribe could not use the original read in place (not throttling): retry once with the staged copy or the Mimir proxy",
+            "Choices": [
+              {
+                "Variable": "$.transcribeVideo.source",
+                "StringEquals": "direct-s3",
+                "Next": "CheckVideoForChapters"
+              }
+            ],
+            "Default": "ChapterizeFailed"
           },
           "UseStagedVideoUriChapters": {
             "Type": "Pass",
             "ResultPath": "$.transcribeVideo",
             "Parameters": {
-              "value.$": "$.videoCheck.s3Uri"
+              "value.$": "$.videoCheck.s3Uri",
+              "source": "staged-cache"
             },
             "Next": "StartTranscribeForChapters"
           },
@@ -379,7 +402,8 @@
             "Type": "Pass",
             "ResultPath": "$.transcribeVideo",
             "Parameters": {
-              "value.$": "$.transcribeSource.value"
+              "value.$": "$.transcribeSource.value",
+              "source": "direct-s3"
             },
             "Next": "StartTranscribeForChapters"
           },
@@ -446,6 +470,19 @@
                 "Variable": "$.transcribeStatus.status",
                 "StringEquals": "IN_PROGRESS",
                 "Next": "WaitForTranscribeChapters"
+              },
+              {
+                "And": [
+                  {
+                    "Variable": "$.transcribeStatus.status",
+                    "StringEquals": "FAILED"
+                  },
+                  {
+                    "Variable": "$.transcribeVideo.source",
+                    "StringEquals": "direct-s3"
+                  }
+                ],
+                "Next": "CheckVideoForChapters"
               },
               {
                 "And": [

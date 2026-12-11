@@ -17,31 +17,59 @@ upgrade to that version; a version without it needs only a redeploy. The
 ### Added
 
 - `SourceMediaBucketArns` (Terraform `source_media_bucket_arns`): customer
-  media buckets that Summarize and Chapterize read the original video from
-  in place, as comma-separated bucket ARNs with IAM wildcards allowed (for
-  example `arn:aws:s3:::mimir-upload-*`). Their two Lambda roles get
-  `s3:GetObject` on `<arn>/*` only. Before this, both roles could read only
-  the staging bucket, so the `HeadObject` on an original in a customer bucket
-  failed with 403 (`Unknown`) on every run and the run staged the Mimir proxy.
-  Blank (the default) grants nothing. See README
-  [Customer-owned S3 media](README.md#customer-owned-s3-media).
-- The Summarize and Chapterize Lambda roles have fixed names,
-  `<prefix>-summarizer-handler-infra` and `<prefix>-chapterize-handler` (the
+  media buckets that Summarize, Chapterize, Embed Video Content and the Rough
+  Cut actions (Generate VO, VOSOT, AI VO, Package) read the original video
+  from in place, as comma-separated bucket ARNs with IAM wildcards allowed
+  (for example `arn:aws:s3:::mimir-upload-*`). Five Lambda roles get
+  `s3:GetObject` on `<arn>/*` only: Summarize and Chapterize (the Nova call),
+  `video-to-s3-handler` (the `HeadObject` that decides), `transcribe-handler`
+  (Amazon Transcribe reads the media as the caller) and
+  `embedding-trigger-handler` (Bedrock reads the embedding input as the
+  caller). Before this, those roles could read only the staging bucket, so
+  the `HeadObject` on an original in a customer bucket failed with 403
+  (`Unknown`) and every run staged the Mimir proxy; Embed and the Rough Cut
+  Transcribe step always staged it. Blank (the default) grants nothing. See
+  README [Customer-owned S3 media](README.md#customer-owned-s3-media).
+- The five roles have fixed names, `<prefix>-summarizer-handler-infra`,
+  `<prefix>-chapterize-handler`, `<prefix>-video-to-s3-handler`,
+  `<prefix>-transcribe-handler` and `<prefix>-embedding-trigger-handler` (the
   Terraform module's names), and their ARNs are stack outputs
-  (`SummarizerHandlerRoleArn`, `ChapterizeHandlerRoleArn`; Terraform
-  `summarizer_handler_role_arn`, `chapterize_handler_role_arn`), so a media
-  bucket policy can name them.
+  (`SummarizerHandlerRoleArn`, `ChapterizeHandlerRoleArn`,
+  `VideoToS3HandlerRoleArn`, `TranscribeHandlerRoleArn`,
+  `EmbeddingTriggerHandlerRoleArn`; Terraform `summarizer_handler_role_arn`,
+  `chapterize_handler_role_arn`, `video_to_s3_handler_role_arn`,
+  `transcribe_handler_role_arn`, `embedding_trigger_handler_role_arn`), so a
+  media bucket policy can name them.
 
 ### Changed
 
-- With `SourceMediaBucketArns` set, Summarize and Chapterize skip the
-  `HeadObject` for a bucket that matches no entry and stage the Mimir proxy
-  straight away. An original over 1 GB (the Nova limit for a video in S3)
-  goes to the proxy too. When Bedrock rejects an original read in place (for
-  example `ValidationException` for an unsupported format, or
-  `AccessDeniedException`), the run logs the error name and message and
-  retries once with the staged proxy. Throttling and quota errors are not
-  retried this way.
+- With `SourceMediaBucketArns` set, a step reads the original in place only
+  when its bucket matches an entry, its extension is a format the reading
+  service takes, `HeadObject` succeeds and it is within the service's size
+  limit: 1 GB for the Summarize and Chapterize Nova call, 2 GB for Amazon
+  Transcribe (AMR, FLAC, M4A, MP3, MP4, Ogg, WebM, WAV) and for Nova
+  embeddings (MP4, MOV, MKV, WEBM, FLV, MPEG, MPG, WMV, 3GP). Otherwise it
+  stages the Mimir proxy, as before. A bucket that matches no entry gets no
+  `HeadObject`.
+- Embed Video Content (`StageVideoToS3`) and the Rough Cut Transcribe step
+  (`TranscribeAssets` `DownloadVideo`) ask `video-to-s3-handler` for the
+  video with their service's limits; it returns the original's S3 URI
+  (`source: direct-s3`) and writes nothing, or stages the proxy
+  (`source: staged-from-proxy`). The embedding job is sent the original's
+  format (for example `mov`). In Rough Cut, a readable original no longer
+  needs Mimir's proxy, so an item Mimir is still processing is transcribed
+  instead of failing with `no proxy yet`.
+- When a service cannot use an original read in place (Bedrock rejects it,
+  the embedding job fails, Amazon Transcribe refuses or fails the job), the
+  step retries once with the staged proxy. Throttling and quota errors
+  (`ThrottlingException`, `ServiceQuotaExceededException`, Transcribe
+  `LimitExceededException`) are not retried this way. The executions record
+  which video was used (`videoSource`, `transcribeVideo.source`,
+  `stageResult.Payload.source`).
+- With `SourceMediaBucketArns` blank, nothing changes: Embed and the Rough
+  Cut Transcribe step stage the proxy with no `HeadObject`, and the existing
+  `check-access` steps (Summarize and Chapterize Transcribe fallback, Rough
+  Cut `EnsureEmbeddings`) keep their plain `HeadObject`.
 
 ### Upgrade steps
 
@@ -49,9 +77,12 @@ upgrade to that version; a version without it needs only a redeploy. The
   parameter). Update the pipeline stack to set it from the console; or leave
   the stack as it is and set it with `MSAI_PARAM_OVERRIDES` or in the SSM
   config.
-- CloudFormation replaces the Summarize and Chapterize Lambda roles on this
-  update, because their names change. A policy that named the old,
-  generated role ARNs must name the new ones.
+- CloudFormation replaces five Lambda roles on this update, because their
+  names change: Summarize, Chapterize, `video-to-s3-handler`,
+  `transcribe-handler` and `embedding-trigger-handler`. A policy that named
+  the old, generated role ARNs must name the new ones. A Summarize,
+  Chapterize, Embed or Rough Cut run in flight during the CoreStack update
+  can fail once; rerun it. Terraform roles keep their names.
 
 ## [1.3.3] - 2026-12-11
 
