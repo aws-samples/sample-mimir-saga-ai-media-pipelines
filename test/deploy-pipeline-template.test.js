@@ -110,12 +110,13 @@ const AWS_STUB = [
 
 // Runs a pipeline script in `dir` (holding parameters.json); returns its
 // stdout. The build runs in the repo clone, so parameters.example.json is
-// there; copy the repo's unless the test wrote its own.
+// there; copy the repo's unless the test wrote its own. TMPDIR is `dir`, so
+// the first-build marker of config-diff.js stays in the test's own dir.
 const run = (dir, script, env) => {
   const ex = path.join(dir, 'parameters.example.json');
   if (!fs.existsSync(ex)) fs.copyFileSync(path.join(root, 'parameters.example.json'), ex);
   return execFileSync(process.execPath, [path.join(PIPELINE, script)],
-    { cwd: dir, env: { PATH: process.env.PATH, ...env } }).toString();
+    { cwd: dir, env: { PATH: process.env.PATH, TMPDIR: dir, ...env } }).toString();
 };
 const readParams = (dir) => Object.fromEntries(JSON.parse(fs.readFileSync(path.join(dir, 'parameters.json'), 'utf-8'))
   .map((p) => [p.ParameterKey, p.ParameterValue]));
@@ -375,7 +376,10 @@ describe('deploy-pipeline.yaml buildspec', () => {
     assert.equal(values.VideoModelId, LITE);
     assert.equal(values.AgentModelId, HAIKU);
     for (const key of drop) assert.match(out, new RegExp(`^Adding parameter \\(stack, new key\\): ${key}$`, 'm'));
-    assert.ok(!out.includes(BUCKETS), 'values are not logged');
+    // The "Adding parameter" lines name the key only; the config diff shows
+    // the (non-secret) value.
+    assert.match(out, /^Config diff \(restored from SSM -> this build\): 3 added, 0 changed, 0 removed$/m);
+    assert.ok(out.split('\n').includes(`  added   SourceMediaBucketArns = ${BUCKETS} [stack, new key]`), out);
     // Every other key is as saved.
     for (const [key, value] of Object.entries(exampleValues)) if (!drop.includes(key)) assert.equal(values[key], value, key);
   });
@@ -893,7 +897,7 @@ describe('deploy-pipeline.yaml pre_build', () => {
       const steps = commands.slice(1).map((b) => `( ${b.replaceAll('/tmp/', '"$PROJECT_DIR"/')}\n) || exit 1`).join('\n');
       const r = require('node:child_process').spawnSync('bash', ['-c', `${AWS_STUB}\n${steps}\necho PRE-OK`], {
         cwd: dir,
-        env: { PATH: process.env.PATH, PROJECT_DIR: dir, GIT_BRANCH: 'v1.3.4', MSAI_PRODUCT_NAME: 'Mimir Saga AI', MSAI_PARAM_OVERRIDES: '{}', SSM_CONFIG_PARAM: '/MimirSagaAI/DeploymentConfig/parameters', ...env },
+        env: { PATH: process.env.PATH, TMPDIR: dir, PROJECT_DIR: dir, GIT_BRANCH: 'v1.3.4', MSAI_PRODUCT_NAME: 'Mimir Saga AI', MSAI_PARAM_OVERRIDES: '{}', SSM_CONFIG_PARAM: '/MimirSagaAI/DeploymentConfig/parameters', ...env },
       });
       const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf-8') : '');
       return { status: r.status, out: r.stdout.toString() + r.stderr.toString(), params: read('parameters.json'), got: read('got.json'), got2: read('got-2.json'), calls: read('aws-calls.log') };
@@ -906,7 +910,7 @@ describe('deploy-pipeline.yaml pre_build', () => {
   it('first build seeds parameters.json, saves the compact config to SSM, then applies the per-build step', () => {
     const r = runPre(buildEnv({ ...keys, VideoModelId: 'us.amazon.nova-2-lite-v1:0' }));
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /No SSM config found, seeding from CloudFormation parameters\nConfiguration seeded to SSM \(SecureString\)\nNo overrides to apply\nPRE-OK/);
+    assert.match(r.out, /No SSM config found, seeding from CloudFormation parameters\nConfiguration seeded to SSM \(SecureString\)\nNo overrides to apply\nConfig diff \(first build, nothing saved before\): \d+ added, 0 changed, 0 removed\n( {2}added {3}.*\n)+PRE-OK/);
     const values = Object.fromEntries(JSON.parse(r.params).map((p) => [p.ParameterKey, p.ParameterValue]));
     assert.equal(values.VideoModelId, 'us.amazon.nova-2-lite-v1:0');
     assert.equal(values.MimirApiKey, keys.MimirApiKey);
@@ -926,7 +930,7 @@ describe('deploy-pipeline.yaml pre_build', () => {
     const saved = example.filter((p) => p.ParameterKey !== 'AgentModelId').map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue }));
     const r = runPre(buildEnv({ ...keys, AgentModelId: 'us.anthropic.claude-haiku-5-5' }), { saved });
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /Restored parameters\.json from SSM\nAdding parameter \(stack, new key\): AgentModelId\nparameters\.json updated with overrides\nPRE-OK/);
+    assert.match(r.out, /Restored parameters\.json from SSM\nAdding parameter \(stack, new key\): AgentModelId\nparameters\.json updated with overrides\nConfig diff \(restored from SSM -> this build\): 1 added, 0 changed, 0 removed\n {2}added {3}AgentModelId = us\.anthropic\.claude-haiku-5-5 \[stack, new key\]\nPRE-OK/);
     assert.doesNotMatch(r.calls, /put-parameter/, 'pre_build saves nothing on a later build; post_build does');
   });
 
@@ -946,7 +950,7 @@ describe('deploy-pipeline.yaml pre_build', () => {
     const saved = kv(example);
     const r = runPre(buildEnv(keys), { saved });
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /Restored parameters\.json from SSM\nNo overrides to apply\nPRE-OK/);
+    assert.match(r.out, /Restored parameters\.json from SSM\nNo overrides to apply\nConfig unchanged \(\d+ keys\)\nPRE-OK/);
     assert.doesNotMatch(r.out, /ParameterNotFound/, 'a missing <name>-2 is not reported');
     assert.match(r.calls, /^ssm get-parameter --name \/MimirSagaAI\/DeploymentConfig\/parameters-2 /m);
     assert.deepEqual(JSON.parse(r.params), saved);
@@ -967,7 +971,7 @@ describe('deploy-pipeline.yaml pre_build', () => {
     ];
     const r = runPre(buildEnv({ ...keys, AgentModelId: 'us.anthropic.claude-sonnet-5-5' }), { saved, saved2 });
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /Restored parameters\.json from SSM\nNo overrides to apply\nPRE-OK/);
+    assert.match(r.out, /Restored parameters\.json from SSM\nNo overrides to apply\nConfig unchanged \(\d+ keys\)\nPRE-OK/);
     const restored = JSON.parse(r.params);
     assert.deepEqual(restored.map((p) => p.ParameterKey), saved.map((p) => p.ParameterKey).concat(['AgentModelId', 'FutureSettingOne']));
     const values = valuesOf(r.params);
@@ -1012,5 +1016,152 @@ describe('deploy-pipeline.yaml pre_build', () => {
     const r = runPre(buildEnv(keys), { saved: kv(example), saved2: 'not an array' });
     assert.equal(r.status, 1, r.out);
     assert.doesNotMatch(r.out, /Restored parameters\.json/);
+  });
+});
+
+// The config diff apply-params.js prints last (scripts/pipeline/config-diff.js,
+// issue #32): what the build changed against the config restored from SSM.
+describe('config diff (scripts/pipeline/config-diff.js)', () => {
+  const { diffLines, shown } = require(path.join(PIPELINE, 'config-diff.js'));
+  const kvOf = (entries) => entries.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue }));
+  // A later build of `saved` (entries as SSM holds them); returns the log
+  // lines and the final config.
+  const later = (saved, env) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-diff-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(saved));
+      const out = run(dir, PIN, { MSAI_PARAM_OVERRIDES: '{}', ...env });
+      return { out, lines: out.split('\n'), values: readParams(dir) };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const ARN_SHOWN = shown(ARNS.MimirApiKeySecretArn);
+
+  it('prints "Config unchanged" when the build changes nothing', () => {
+    const { lines } = later(kvOf(example), buildEnv());
+    assert.ok(lines.includes(`Config unchanged (${example.length} keys)`), lines.join('\n'));
+    assert.ok(!lines.some((l) => l.startsWith('Config diff')));
+  });
+
+  it('a key added from the stack is "added" with its value and source', () => {
+    const { lines } = later(kvOf(example).filter((p) => p.ParameterKey !== 'VideoModelId'), buildEnv({ VideoModelId: 'us.amazon.nova-2-lite-v1:0' }));
+    assert.ok(lines.includes('Config diff (restored from SSM -> this build): 1 added, 0 changed, 0 removed'), lines.join('\n'));
+    assert.ok(lines.includes('  added   VideoModelId = us.amazon.nova-2-lite-v1:0 [stack, new key]'), lines.join('\n'));
+  });
+
+  it('a value changed by MSAI_PARAM_OVERRIDES is "changed", old -> new', () => {
+    const { lines } = later(kvOf(example), { ...buildEnv(), MSAI_PARAM_OVERRIDES: '{"SummaryFieldName":"ai_summary"}' });
+    assert.ok(lines.includes('Config diff (restored from SSM -> this build): 0 added, 1 changed, 0 removed'), lines.join('\n'));
+    assert.ok(lines.includes('  changed SummaryFieldName: description -> ai_summary [override]'), lines.join('\n'));
+  });
+
+  it('an ARN pinned from the stack, and the value it clears, never show the value', () => {
+    const saved = kvOf(example).map((p) => (p.ParameterKey === 'MimirApiKey' ? { ...p, ParameterValue: 'old-mimir-key-value' } : p));
+    const { out, lines, values } = later(saved, buildEnv({ MimirApiKeySecretArn: ARNS.MimirApiKeySecretArn }, { MSAI_MIMIR_API_KEY: 'resolved-mimir-key-value' }));
+    assert.equal(values.MimirApiKey, '');
+    assert.ok(lines.includes('Config diff (restored from SSM -> this build): 0 added, 2 changed, 0 removed'), out);
+    assert.ok(lines.includes(`  changed MimirApiKeySecretArn: (empty) -> ${ARN_SHOWN} [ARN pin]`), out);
+    assert.ok(lines.includes('  changed MimirApiKey: (cleared) [cleared next to ARN]'), out);
+    for (const v of ['old-mimir-key-value', 'resolved-mimir-key-value']) assert.ok(!out.includes(v), 'a secret value was logged');
+  });
+
+  it('masks secrets: secret keys print (set), URL credentials and query strings are masked, long values cut', () => {
+    const secrets = ['override-saga-key-value', 'override-saga-url-value', 'override-token-value', 'hunter2', 'sig=abc123'];
+    const overrides = {
+      SagaApiKey: secrets[0],
+      SagaApiUrl: `https://${secrets[1]}.example/v1`,
+      MimirWebhookToken: secrets[2],
+      MimirAllowedIssuer: `https://user:${secrets[3]}@issuer.example/pool?${secrets[4]}`,
+      CostAllocationTags: `CostCenter=${'1'.repeat(80)}`,
+    };
+    const { out, lines } = later(kvOf(example), { ...buildEnv(), MSAI_PARAM_OVERRIDES: JSON.stringify(overrides) });
+    assert.ok(lines.includes('  changed SagaApiKey: (set) [override]'), out);
+    assert.ok(lines.includes('  changed SagaApiUrl: (set) [override]'), out);
+    assert.ok(lines.includes('  added   MimirWebhookToken = (set) [override]'), out);
+    const diff = lines.slice(lines.findIndex((l) => l.startsWith('Config diff')));
+    assert.ok(diff.includes('  changed MimirAllowedIssuer: (empty) -> https://***@issuer.example/pool?*** [override]'), out);
+    for (const v of secrets) assert.ok(!diff.some((l) => l.includes(v)), `${v} in the config diff`);
+    // The other log lines never show a value of a key that holds a secret.
+    for (const v of secrets.slice(0, 3)) assert.ok(!out.includes(v), `${v} logged`);
+    const tags = diff.find((l) => l.startsWith('  changed CostAllocationTags: '));
+    assert.equal(tags, `  changed CostAllocationTags: (empty) -> CostCenter=${'1'.repeat(46)}... [override]`);
+    assert.equal(shown('x'.repeat(60)), 'x'.repeat(60));
+    assert.equal(shown('line one\nline two'), 'line one line two');
+  });
+
+  it('a first build compares with nothing: every key "added", secrets as (set), marker removed', () => {
+    const dir = firstBuild(buildEnv({ MimirApiKey: 'seed-mimir-key-value', SagaApiKey: 'seed-saga-key-value', SagaApiUrl: 'https://seed-saga.example/v1' }));
+    try {
+      assert.ok(!fs.existsSync(path.join(dir, 'msai-config-first-build')), 'the marker is removed once read');
+      // A second build in the same place compares with what it restored.
+      const out = run(dir, PIN, { ...buildEnv(), MSAI_PARAM_OVERRIDES: '{}' });
+      assert.ok(out.split('\n').includes(`Config unchanged (${example.length} keys)`), out);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    const lines = diffLines(null, kvOf(example).map((p) => (p.ParameterKey === 'MimirApiKey' ? { ...p, ParameterValue: 'seed-mimir-key-value' } : p)), {});
+    assert.equal(lines[0], `Config diff (first build, nothing saved before): ${example.length} added, 0 changed, 0 removed`);
+    assert.ok(lines.includes('  added   MimirApiKey = (set) [stack seed]'));
+    assert.ok(lines.includes('  added   SummaryFieldName = description [stack seed]'));
+    assert.ok(!lines.some((l) => l.includes('seed-mimir-key-value')));
+  });
+
+  it('the first build\'s log shows the seeded config, no secret value', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-diff-'));
+    try {
+      const env = buildEnv({ MimirApiKey: 'seed-mimir-key-value', SagaApiKey: 'seed-saga-key-value', SagaApiUrl: 'https://saga.example/seed-saga-url-value' });
+      fs.copyFileSync(path.join(root, 'parameters.example.json'), path.join(dir, 'parameters.json'));
+      run(dir, SEED, env);
+      const out = run(dir, PIN, env);
+      const lines = out.split('\n');
+      assert.ok(lines.includes(`Config diff (first build, nothing saved before): ${example.length} added, 0 changed, 0 removed`), out);
+      assert.ok(lines.includes('  added   SagaApiUrl = (set) [stack seed]'), out);
+      for (const v of ['seed-mimir-key-value', 'seed-saga-key-value', 'seed-saga-url-value']) assert.ok(!out.includes(v), `${v} logged`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a "removed" key prints its old value, a removed secret only its name', () => {
+    const before = [{ ParameterKey: 'OldSetting', ParameterValue: 'old' }, { ParameterKey: 'OldApiKey', ParameterValue: 'old-secret' }];
+    assert.deepEqual(diffLines(before, [], {}), [
+      'Config diff (restored from SSM -> this build): 0 added, 0 changed, 2 removed',
+      '  removed OldSetting (was old) [unknown]',
+      '  removed OldApiKey [unknown]',
+    ]);
+  });
+
+  it('an error in the config diff is a warning: the step still applies the config and exits 0', () => {
+    // 1. The diff fails while running (the first-build marker is a directory).
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-diff-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(kvOf(example)));
+      fs.mkdirSync(path.join(dir, 'msai-config-first-build'));
+      const out = run(dir, PIN, { ...buildEnv(), MSAI_PARAM_OVERRIDES: '{"SummaryFieldName":"ai_summary"}' });
+      assert.match(out, /^WARNING: config diff not printed \(\w+\); the build goes on$/m);
+      assert.equal(readParams(dir).SummaryFieldName, 'ai_summary');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    // 2. config-diff.js itself throws on load, in seed-params.js and
+    // apply-params.js, as the clone runs them; the message is not logged.
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-diff-'));
+    try {
+      withPipelineScripts(clone);
+      fs.writeFileSync(path.join(clone, 'scripts', 'pipeline', 'config-diff.js'), "throw new Error('diff-error-detail');\n");
+      fs.copyFileSync(path.join(root, 'parameters.example.json'), path.join(clone, 'parameters.example.json'));
+      fs.copyFileSync(path.join(root, 'parameters.example.json'), path.join(clone, 'parameters.json'));
+      const env = { PATH: process.env.PATH, TMPDIR: clone, ...buildEnv({ MimirApiKey: 'k1', SagaApiKey: 'k2' }), MSAI_PARAM_OVERRIDES: '{"SummaryFieldName":"ai_summary"}' };
+      const node = (script) => execFileSync(process.execPath, [path.join('scripts', 'pipeline', script)], { cwd: clone, env }).toString();
+      const seedOut = node(SEED);
+      assert.match(seedOut, /^WARNING: config diff will compare with the seeded config \(Error\)$/m);
+      const out = node(PIN);
+      assert.match(out, /^parameters\.json updated with overrides\nWARNING: config diff not printed \(Error\); the build goes on$/m);
+      assert.ok(!(seedOut + out).includes('diff-error-detail'));
+      assert.equal(readParams(clone).SummaryFieldName, 'ai_summary');
+    } finally {
+      fs.rmSync(clone, { recursive: true, force: true });
+    }
   });
 });

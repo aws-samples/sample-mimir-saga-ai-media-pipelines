@@ -14,3 +14,10 @@ for (const p of params) {
   if (STACK_PARAMS[p.ParameterKey]) p.ParameterValue = stackValue(p.ParameterKey);
 }
 fs.writeFileSync('parameters.json', JSON.stringify(params, null, 2));
+// Tell apply-params.js's config diff that nothing was restored from SSM.
+// Best-effort: the diff only prints.
+try {
+  fs.writeFileSync(require('./config-diff').FIRST_BUILD_MARKER, '');
+} catch (e) {
+  console.log('WARNING: config diff will compare with the seeded config (' + ((e && e.name) || 'error') + ')');
+}

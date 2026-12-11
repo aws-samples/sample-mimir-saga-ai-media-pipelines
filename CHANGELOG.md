@@ -46,6 +46,18 @@ upgrade to that version; a version without it needs only a redeploy. The
   on, each workflow gets a profile named after the chosen model, so the
   headline calls stay cost-allocated. The saved pipeline config grows by one
   key; its worst case is 3,747 characters, split across the two parameters.
+- **The build log shows what a build changed in the saved config.** After
+  the overrides are applied, `scripts/pipeline/config-diff.js` compares the
+  final `parameters.json` with the config restored from SSM (both
+  parameters) and prints `Config unchanged (<n> keys)`, or one line per key
+  added, changed or removed with what changed it (`stack, new key`,
+  `override`, `ARN pin`, `cleared next to ARN`). A first build lists every
+  key as added. Keys that hold secrets print only `(set)`, `(cleared)` or
+  `(empty)`; other values are cut to 60 characters, with URL credentials and
+  query strings masked. An error in the diff is logged as a warning and never
+  fails the build. The override log line now masks `SagaApiUrl` as it masks
+  the API keys. No template change
+  ([#32](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/32)).
 
 ## [1.4.1] - 2026-12-11
 

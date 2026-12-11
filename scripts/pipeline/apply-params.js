@@ -27,19 +27,23 @@
  * 3. Delete the SSM parameter "$SSM_CONFIG_PARAM" to re-seed from the stack
  *    parameters on the next build (full reset; the build rewrites both).
  *
- * Values of keys whose name has "Key" are logged as ***; keys added from the
- * stack are logged by name only.
+ * Values of keys whose name has "Key", and of keys an existing secret can
+ * hold, are logged as ***; keys added from the stack are logged by name only.
+ * Last, config-diff.js prints what the build changed, values masked.
  */
 const fs = require('fs');
 const { STACK_PARAMS, HELD_IN_SECRET, stackValue } = require('./stack-params');
 
-const params = JSON.parse(fs.readFileSync('parameters.json'));
+const restored = fs.readFileSync('parameters.json', 'utf-8');
+const params = JSON.parse(restored);
 let changed = false;
+// Key -> what set it this build, for the config diff (config-diff.js).
+const sources = {};
 const apply = (paramKey, val, source) => {
   if (!val) return;
   const p = params.find(p => p.ParameterKey === paramKey);
   if (p && p.ParameterValue !== val) {
-    console.log('Override (' + source + '): ' + paramKey + ' = ' + (paramKey.includes('Key') ? '***' : val));
+    console.log('Override (' + source + '): ' + paramKey + ' = ' + (paramKey.includes('Key') || HELD_IN_SECRET[paramKey] ? '***' : val));
     p.ParameterValue = val;
     changed = true;
   } else if (!p) {
@@ -47,6 +51,7 @@ const apply = (paramKey, val, source) => {
     params.push({ ParameterKey: paramKey, ParameterValue: val });
     changed = true;
   }
+  sources[paramKey] = source === 'JSON' ? 'override' : 'ARN pin';
 };
 // Add a key the app knows but the saved config lacks (new in a later release)
 // from its stack parameter. Keys present are never changed here; no value is
@@ -60,6 +65,7 @@ for (const key of Object.keys(STACK_PARAMS)) {
   if (!value || (arn && arn.ParameterValue)) continue;
   console.log('Adding parameter (stack, new key): ' + key);
   params.push({ ParameterKey: key, ParameterValue: value });
+  sources[key] = 'stack, new key';
   changed = true;
 }
 // Existing secrets named on the pipeline stack apply on every build, not only
@@ -87,6 +93,7 @@ for (const [arnKey, , valueKey] of pins) {
   if (arn && arn.ParameterValue && v && v.ParameterValue) {
     console.log('Clearing ' + valueKey + ' (read from ' + arnKey + ')');
     v.ParameterValue = '';
+    sources[valueKey] = 'cleared next to ARN';
     changed = true;
   }
 }
@@ -95,4 +102,11 @@ if (changed) {
   console.log('parameters.json updated with overrides');
 } else {
   console.log('No overrides to apply');
+}
+// What this build changed in the saved config. It only prints: an error
+// is a warning (its name only, never a message that could quote a value).
+try {
+  require('./config-diff').printConfigDiff(restored, params, sources);
+} catch (e) {
+  console.log('WARNING: config diff not printed (' + ((e && e.name) || 'error') + '); the build goes on');
 }
