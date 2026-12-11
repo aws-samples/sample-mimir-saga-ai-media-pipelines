@@ -350,8 +350,9 @@ Parameters:
       with MSAI_PARAM_OVERRIDES.
 
   # Each setting below seeds parameters.json (and so SSM) on the first build
-  # only, like the ones above. Defaults are the app's own defaults, so a
-  # deploy with them behaves exactly as a deploy without the setting.
+  # only (or a later build whose saved config lacks the key), like the ones
+  # above. Defaults are the app's own defaults, so a deploy with them behaves
+  # exactly as a deploy without the setting.
   EnableSagaFeeds:
     Type: String
     Default: 'true'
@@ -821,6 +822,55 @@ Resources:
                     fs.writeFileSync('cdk.json', JSON.stringify(cdk, null, 2));
                   "
 
+                # ParameterKey -> [build variable, value when blank], for the
+                # first-build seeding and for keys a saved config lacks.
+                - |
+                  export STACK_PARAMS_JS="
+                    const STACK_PARAMS = {
+                      MimirApiKey: ['MSAI_MIMIR_API_KEY', ''],
+                      SagaApiKey: ['MSAI_SAGA_API_KEY', ''],
+                      SagaApiUrl: ['MSAI_SAGA_API_URL', ''],
+                      MimirApiKeySecretArn: ['MSAI_MIMIR_API_KEY_SECRET_ARN', ''],
+                      SagaApiKeySecretArn: ['MSAI_SAGA_API_KEY_SECRET_ARN', ''],
+                      SagaApiUrlSecretArn: ['MSAI_SAGA_API_URL_SECRET_ARN', ''],
+                      SecretsKmsKeyArns: ['MSAI_SECRETS_KMS_KEY_ARNS', ''],
+                      MimirInstance: ['MSAI_MIMIR_INSTANCE', ''],
+                      SummaryFieldName: ['MSAI_SUMMARY_FIELD', ''],
+                      MimirAllowedIssuer: ['MSAI_ALLOWED_ISSUER', ''],
+                      MimirAllowedAudience: ['MSAI_ALLOWED_AUDIENCE', ''],
+                      MimirAllowedTenant: ['MSAI_ALLOWED_TENANT', ''],
+                      EnableTranscribeFallback: ['MSAI_TRANSCRIBE_FALLBACK', 'true'],
+                      GraphicsTemplatePrefix: ['MSAI_GRAPHICS_TEMPLATE_PREFIX', 'graphics-overlay'],
+                      SourceMediaBucketArns: ['MSAI_SOURCE_MEDIA_BUCKET_ARNS', ''],
+                      VideoModelId: ['MSAI_VIDEO_MODEL_ID', 'us.amazon.nova-pro-v1:0'],
+                      AgentModelId: ['MSAI_AGENT_MODEL_ID', 'us.anthropic.claude-sonnet-4-6'],
+                      EnableSagaFeeds: ['MSAI_ENABLE_SAGA_FEEDS', 'true'],
+                      ManageAccountSettings: ['MSAI_MANAGE_ACCOUNT_SETTINGS', 'true'],
+                      AlarmTopicArn: ['MSAI_ALARM_TOPIC_ARN', ''],
+                      EnableEmbeddingsWebhook: ['MSAI_ENABLE_EMBEDDINGS_WEBHOOK', 'true'],
+                      EmbeddingsFilterField: ['MSAI_EMBEDDINGS_FILTER_FIELD', ''],
+                      EmbeddingsFilterValues: ['MSAI_EMBEDDINGS_FILTER_VALUES', ''],
+                      RoughCutEmbedConcurrency: ['MSAI_ROUGH_CUT_EMBED_CONCURRENCY', '10'],
+                      PollyEngine: ['MSAI_POLLY_ENGINE', 'generative'],
+                      PollyVoiceId: ['MSAI_POLLY_VOICE_ID', 'Stephen'],
+                      CostAllocationTags: ['MSAI_COST_ALLOCATION_TAGS', ''],
+                      WorkflowTagKey: ['MSAI_WORKFLOW_TAG_KEY', 'MimirSagaWorkflow'],
+                      EnableBedrockInferenceProfiles: ['MSAI_ENABLE_BEDROCK_INFERENCE_PROFILES', 'true'],
+                    };
+                    // A value kept in an existing secret is not copied: the
+                    // ARN goes into parameters.json instead.
+                    const HELD_IN_SECRET = {
+                      MimirApiKey: 'MSAI_MIMIR_API_KEY_SECRET_ARN',
+                      SagaApiKey: 'MSAI_SAGA_API_KEY_SECRET_ARN',
+                      SagaApiUrl: 'MSAI_SAGA_API_URL_SECRET_ARN',
+                    };
+                    const stackValue = (key) => {
+                      const [envName, fallback] = STACK_PARAMS[key];
+                      if (HELD_IN_SECRET[key] && process.env[HELD_IN_SECRET[key]]) return '';
+                      return process.env[envName] || fallback;
+                    };
+                  "
+
                 # Restore parameters.json from SSM (SecureString), or seed it
                 # from the CloudFormation parameters on first run.
                 - |
@@ -840,45 +890,12 @@ Resources:
                       exit 1
                     fi
                     cp parameters.example.json parameters.json
-                    node -e "
+                    node -e "$STACK_PARAMS_JS
                       const fs = require('fs');
                       const params = JSON.parse(fs.readFileSync('parameters.json'));
-                      const values = {
-                        // A value kept in an existing secret is not copied: the
-                        // ARN goes into parameters.json instead.
-                        MimirApiKey: process.env.MSAI_MIMIR_API_KEY_SECRET_ARN ? '' : process.env.MSAI_MIMIR_API_KEY,
-                        SagaApiKey: process.env.MSAI_SAGA_API_KEY_SECRET_ARN ? '' : process.env.MSAI_SAGA_API_KEY,
-                        SagaApiUrl: process.env.MSAI_SAGA_API_URL_SECRET_ARN ? '' : process.env.MSAI_SAGA_API_URL,
-                        MimirApiKeySecretArn: process.env.MSAI_MIMIR_API_KEY_SECRET_ARN || '',
-                        SagaApiKeySecretArn: process.env.MSAI_SAGA_API_KEY_SECRET_ARN || '',
-                        SagaApiUrlSecretArn: process.env.MSAI_SAGA_API_URL_SECRET_ARN || '',
-                        SecretsKmsKeyArns: process.env.MSAI_SECRETS_KMS_KEY_ARNS || '',
-                        MimirInstance: process.env.MSAI_MIMIR_INSTANCE,
-                        SummaryFieldName: process.env.MSAI_SUMMARY_FIELD,
-                        MimirAllowedIssuer: process.env.MSAI_ALLOWED_ISSUER || '',
-                        MimirAllowedAudience: process.env.MSAI_ALLOWED_AUDIENCE || '',
-                        MimirAllowedTenant: process.env.MSAI_ALLOWED_TENANT || '',
-                        EnableTranscribeFallback: process.env.MSAI_TRANSCRIBE_FALLBACK || 'true',
-                        GraphicsTemplatePrefix: process.env.MSAI_GRAPHICS_TEMPLATE_PREFIX || 'graphics-overlay',
-                        SourceMediaBucketArns: process.env.MSAI_SOURCE_MEDIA_BUCKET_ARNS || '',
-                        VideoModelId: process.env.MSAI_VIDEO_MODEL_ID || 'us.amazon.nova-pro-v1:0',
-                        AgentModelId: process.env.MSAI_AGENT_MODEL_ID || 'us.anthropic.claude-sonnet-4-6',
-                        EnableSagaFeeds: process.env.MSAI_ENABLE_SAGA_FEEDS || 'true',
-                        ManageAccountSettings: process.env.MSAI_MANAGE_ACCOUNT_SETTINGS || 'true',
-                        AlarmTopicArn: process.env.MSAI_ALARM_TOPIC_ARN || '',
-                        EnableEmbeddingsWebhook: process.env.MSAI_ENABLE_EMBEDDINGS_WEBHOOK || 'true',
-                        EmbeddingsFilterField: process.env.MSAI_EMBEDDINGS_FILTER_FIELD || '',
-                        EmbeddingsFilterValues: process.env.MSAI_EMBEDDINGS_FILTER_VALUES || '',
-                        RoughCutEmbedConcurrency: process.env.MSAI_ROUGH_CUT_EMBED_CONCURRENCY || '10',
-                        PollyEngine: process.env.MSAI_POLLY_ENGINE || 'generative',
-                        PollyVoiceId: process.env.MSAI_POLLY_VOICE_ID || 'Stephen',
-                        CostAllocationTags: process.env.MSAI_COST_ALLOCATION_TAGS || '',
-                        WorkflowTagKey: process.env.MSAI_WORKFLOW_TAG_KEY || 'MimirSagaWorkflow',
-                        EnableBedrockInferenceProfiles: process.env.MSAI_ENABLE_BEDROCK_INFERENCE_PROFILES || 'true'
-                      };
-                      for (const [key, value] of Object.entries(values)) {
-                        const p = params.find(p => p.ParameterKey === key);
-                        if (p) p.ParameterValue = value;
+                      // Seed every key the app's example has from its stack parameter.
+                      for (const p of params) {
+                        if (STACK_PARAMS[p.ParameterKey]) p.ParameterValue = stackValue(p.ParameterKey);
                       }
                       fs.writeFileSync('parameters.json', JSON.stringify(params, null, 2));
                     "
@@ -896,8 +913,8 @@ Resources:
                 # On second-and-later deploys, SSM is authoritative — the
                 # CloudFormation stack parameters only seed SSM on first
                 # deploy (above), and must not silently stomp operator fixes
-                # to the stored config. To change a saved value, choose ONE
-                # of:
+                # to the stored config (issue #32); only a key it lacks is
+                # added from the stack. To change a saved value, choose ONE of:
                 #
                 # 1. JSON override for a single build:
                 #    aws codebuild start-build --project-name <name> \
@@ -915,7 +932,7 @@ Resources:
                 #    parameters on the next build (full reset).
                 - |
                   cd "$PROJECT_DIR"
-                  node -e "
+                  node -e "$STACK_PARAMS_JS
                     const fs = require('fs');
                     const params = JSON.parse(fs.readFileSync('parameters.json'));
                     let changed = false;
@@ -932,6 +949,20 @@ Resources:
                         changed = true;
                       }
                     };
+                    // Add a key the app knows but the saved config lacks (new in
+                    // a later release) from its stack parameter. Keys present
+                    // are never changed here; no value is logged.
+                    const known = new Set(JSON.parse(fs.readFileSync('parameters.example.json')).map(p => p.ParameterKey));
+                    for (const key of Object.keys(STACK_PARAMS)) {
+                      if (!known.has(key) || !process.env[STACK_PARAMS[key][0]] || params.some(p => p.ParameterKey === key)) continue;
+                      const value = stackValue(key);
+                      // No copy next to the existing secret the config reads.
+                      const arn = HELD_IN_SECRET[key] && params.find(p => p.ParameterKey === key + 'SecretArn');
+                      if (!value || (arn && arn.ParameterValue)) continue;
+                      console.log('Adding parameter (stack, new key): ' + key);
+                      params.push({ ParameterKey: key, ParameterValue: value });
+                      changed = true;
+                    }
                     // Existing secrets named on the pipeline stack apply on every
                     // build, not only the first: the stack points the build at
                     // them, and parameters.json (so SSM) must keep no copy of a

@@ -104,20 +104,50 @@ each build deploys whatever is on `main` when it starts.
 ### Set new parameters
 
 After the first build, the saved config in SSM (the stack's
-`ConfigParameterName` output) is authoritative. The stack's parameters only
-seed it on the first build, so changing a stack parameter such as
+`ConfigParameterName` output) is authoritative. The stack's parameters seed
+it on the first build, so changing a stack parameter such as
 `MimirAllowedTenant` doesn't change an existing deploy. Only `GitBranch`,
 `RepoUrl`, `ProductName` and `VisibilityGroupMap` apply from the stack on
-every build.
+every build, and the existing-secret ARNs when they are set.
 
-To set a new or changed parameter, start a build with an override once the
-upgrade build has finished. The build saves the value to SSM, so later
-builds keep it:
+**A parameter new in this release** is the exception: the saved config has
+no key for it, so the build adds it from the stack parameter. Set it when
+you update the stack; the build log shows
+`Adding parameter (stack, new key): <key>`, and later builds keep the value
+from SSM. A parameter left blank on the stack is not added, so the app uses
+its default.
+
+> Deployments whose pipeline stack predates this fix (v1.3.4 and earlier
+> templates) apply stack parameters on the first build only, so a new
+> parameter set on the stack never reaches the saved config. Update the
+> stack with the new template, or set the key with an override as below.
+
+To change a parameter the saved config already has, start a build with an
+override once the upgrade build has finished. The build saves the value to
+SSM, so later builds keep it:
 
 ```bash
 aws codebuild start-build --project-name "$PROJECT" \
   --environment-variables-override \
     name=MSAI_PARAM_OVERRIDES,value='{"MimirAllowedTenant":"<your-tenant-id>"}',type=PLAINTEXT
+```
+
+A value with a comma, such as `SourceMediaBucketArns`, breaks that shorthand
+(the CLI splits it at the comma). Write the override to a JSON file and pass
+the file:
+
+```bash
+cat > overrides.json <<'EOF'
+[
+  {
+    "name": "MSAI_PARAM_OVERRIDES",
+    "type": "PLAINTEXT",
+    "value": "{\"SourceMediaBucketArns\":\"arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*\",\"VideoModelId\":\"us.amazon.nova-pro-v1:0\"}"
+  }
+]
+EOF
+aws codebuild start-build --project-name "$PROJECT" \
+  --environment-variables-override file://overrides.json
 ```
 
 Never put API keys in a `PLAINTEXT` override: override values are stored on

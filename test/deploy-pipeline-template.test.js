@@ -76,20 +76,32 @@ const toParamKey = (ctx) => CDK_JSON_SETTINGS[ctx] || ctx.charAt(0).toUpperCase(
 // MSAI_PARAM_OVERRIDES) only when the pipeline logs ask for it.
 const NOT_ON_STACK = ['embeddingsFilterFieldKey'];
 
+// The shared stack-parameter table both node -e scripts start with, as the
+// shell expands "$STACK_PARAMS_JS" into them.
+const STACK_PARAMS_JS = template.match(/^ +export STACK_PARAMS_JS="\n([\s\S]*?)\n +"$/m)[1];
+
 // The buildspec's node -e script whose body contains `marker`.
 function buildspecScript(marker) {
   const at = template.indexOf(marker);
   assert.ok(at > 0, marker);
-  const start = template.lastIndexOf('node -e "\n', at) + 'node -e "\n'.length;
+  const start = template.lastIndexOf('node -e "', at) + 'node -e "'.length;
   const end = template.indexOf('\n', template.indexOf('"\n', at));
-  return template.slice(start, template.lastIndexOf('"', end)) + '\n';
+  const script = template.slice(start, template.lastIndexOf('"', end)) + '\n';
+  assert.ok(script.startsWith('$STACK_PARAMS_JS\n'), `${marker}: script starts with the shared table`);
+  return STACK_PARAMS_JS + script.slice('$STACK_PARAMS_JS'.length);
 }
-const SEED = 'const values = {';
+const SEED = 'Seed every key the app';
 const PIN = 'const pins = [';
 
-// Runs a buildspec script in `dir` (holding parameters.json); returns its stdout.
-const run = (dir, marker, env) => execFileSync(process.execPath, ['-e', buildspecScript(marker)],
-  { cwd: dir, env: { PATH: process.env.PATH, ...env } }).toString();
+// Runs a buildspec script in `dir` (holding parameters.json); returns its
+// stdout. The build runs in the repo clone, so parameters.example.json is
+// there; copy the repo's unless the test wrote its own.
+const run = (dir, marker, env) => {
+  const ex = path.join(dir, 'parameters.example.json');
+  if (!fs.existsSync(ex)) fs.copyFileSync(path.join(root, 'parameters.example.json'), ex);
+  return execFileSync(process.execPath, ['-e', buildspecScript(marker)],
+    { cwd: dir, env: { PATH: process.env.PATH, ...env } }).toString();
+};
 const readParams = (dir) => Object.fromEntries(JSON.parse(fs.readFileSync(path.join(dir, 'parameters.json'), 'utf-8'))
   .map((p) => [p.ParameterKey, p.ParameterValue]));
 
@@ -299,6 +311,98 @@ describe('deploy-pipeline.yaml buildspec', () => {
     }
   });
 
+  it('the shared table survives the shell as exported, and names each parameter\'s build variable', () => {
+    const block = template.match(/^( +)export STACK_PARAMS_JS="\n[\s\S]*?\n\1"$/m)[0].replace(/^ +/gm, '');
+    const script = `${block}\nnode -e "$STACK_PARAMS_JS\nprocess.stdout.write(JSON.stringify(STACK_PARAMS))"`;
+    const r = require('node:child_process').spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH } });
+    assert.equal(r.status, 0, r.stderr.toString());
+    const table = JSON.parse(r.stdout.toString());
+    assert.deepEqual(Object.keys(table).sort(), Object.keys(exampleValues).sort());
+    for (const [key, [envName]] of Object.entries(table)) assert.equal(envName, envFromParam[key], key);
+  });
+
+  // A later build on a config saved by an older release: keys only, as SSM
+  // holds it, without the keys `drop` names (or with the values `set` gives).
+  const laterBuild = (env, { drop = [], set = {} } = {}) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-later-'));
+    try {
+      const saved = example.filter((p) => !drop.includes(p.ParameterKey))
+        .map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue: set[ParameterKey] ?? ParameterValue }));
+      fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(saved));
+      const out = run(dir, PIN, { MSAI_PARAM_OVERRIDES: '{}', ...env });
+      return { out, values: readParams(dir) };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const BUCKETS = 'arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*';
+  const LITE = 'us.amazon.nova-2-lite-v1:0';
+  const HAIKU = 'us.anthropic.claude-haiku-5-5';
+
+  it('a later build adds a key the saved config lacks from its stack parameter (v1.3.3 config, v1.4.0 stack)', () => {
+    const drop = ['SourceMediaBucketArns', 'VideoModelId', 'AgentModelId'];
+    const { out, values } = laterBuild(buildEnv({ SourceMediaBucketArns: BUCKETS, VideoModelId: LITE, AgentModelId: HAIKU }), { drop });
+    assert.equal(values.SourceMediaBucketArns, BUCKETS);
+    assert.equal(values.VideoModelId, LITE);
+    assert.equal(values.AgentModelId, HAIKU);
+    for (const key of drop) assert.match(out, new RegExp(`^Adding parameter \\(stack, new key\\): ${key}$`, 'm'));
+    assert.ok(!out.includes(BUCKETS), 'values are not logged');
+    // Every other key is as saved.
+    for (const [key, value] of Object.entries(exampleValues)) if (!drop.includes(key)) assert.equal(values[key], value, key);
+  });
+
+  it('a later build adds a missing key at the stack default, and none whose stack variable is blank', () => {
+    const { values, out } = laterBuild(buildEnv(), { drop: ['SourceMediaBucketArns', 'VideoModelId'] });
+    assert.equal(values.VideoModelId, params.VideoModelId.Default);
+    assert.ok(!('SourceMediaBucketArns' in values), 'blank on the stack: left to the app default');
+    assert.doesNotMatch(out, /SourceMediaBucketArns/);
+  });
+
+  it('a later build never changes a key the saved config has', () => {
+    const set = { SourceMediaBucketArns: 'arn:aws:s3:::operator-fix-*', VideoModelId: LITE, AgentModelId: '', SummaryFieldName: 'operator_summary' };
+    const { values, out } = laterBuild(buildEnv({ SourceMediaBucketArns: BUCKETS, VideoModelId: params.VideoModelId.Default, AgentModelId: HAIKU, SummaryFieldName: 'stack_summary' }), { set });
+    for (const [key, value] of Object.entries(set)) assert.equal(values[key], value, key);
+    assert.match(out, /No overrides to apply/);
+  });
+
+  it('MSAI_PARAM_OVERRIDES still wins over a key added from the stack', () => {
+    const { values } = laterBuild({ ...buildEnv({ SourceMediaBucketArns: BUCKETS }), MSAI_PARAM_OVERRIDES: JSON.stringify({ SourceMediaBucketArns: 'arn:aws:s3:::override-*' }) },
+      { drop: ['SourceMediaBucketArns'] });
+    assert.equal(values.SourceMediaBucketArns, 'arn:aws:s3:::override-*');
+  });
+
+  it('a later build adds no key the app does not know (not in parameters.example.json)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-later-'));
+    try {
+      const older = example.filter((p) => p.ParameterKey !== 'AgentModelId');
+      fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(older));
+      fs.writeFileSync(path.join(dir, 'parameters.example.json'), JSON.stringify(older));
+      run(dir, PIN, { ...buildEnv({ AgentModelId: HAIKU }), MSAI_PARAM_OVERRIDES: '{}' });
+      assert.ok(!('AgentModelId' in readParams(dir)));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a later build adds missing key and URL values without logging them, and none next to an existing secret', () => {
+    const pasted = { MSAI_MIMIR_API_KEY: 'pasted-mimir-key-value', MSAI_SAGA_API_KEY: 'pasted-saga-key-value', MSAI_SAGA_API_URL: 'https://pasted-saga-url.example/v1' };
+    const drop = ['MimirApiKey', 'SagaApiKey', 'SagaApiUrl'];
+    const added = laterBuild({ ...buildEnv(), ...pasted }, { drop });
+    assert.equal(added.values.MimirApiKey, pasted.MSAI_MIMIR_API_KEY);
+    assert.equal(added.values.SagaApiKey, pasted.MSAI_SAGA_API_KEY);
+    assert.equal(added.values.SagaApiUrl, pasted.MSAI_SAGA_API_URL);
+    for (const v of Object.values(pasted)) assert.ok(!added.out.includes(v), 'a secret value was logged');
+
+    // The saved config reads them from existing secrets: no copy is added.
+    const kept = laterBuild({ ...buildEnv(), ...pasted }, { drop, set: ARNS });
+    for (const key of drop) assert.ok(!(key in kept.values), key);
+    // The stack names the existing secrets: the build resolves their values, none is copied.
+    const pinned = laterBuild(buildEnv(ARNS, RESOLVED), { drop: [...drop, 'MimirApiKeySecretArn'] });
+    for (const key of drop) assert.ok(!(key in pinned.values), key);
+    assert.equal(pinned.values.MimirApiKeySecretArn, ARNS.MimirApiKeySecretArn);
+    for (const v of Object.values(RESOLVED)) assert.ok(!pinned.out.includes(v), 'a secret value was logged');
+  });
+
   it('seeds the cost allocation settings, and a blank tag list is one the app accepts', () => {
     // parameters.example.json gets CostAllocationTags, WorkflowTagKey and
     // EnableBedrockInferenceProfiles with the cost allocation change
@@ -308,7 +412,9 @@ describe('deploy-pipeline.yaml buildspec', () => {
     const seed = (env, entries) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-cost-'));
       try {
+        // First build: parameters.json is a copy of the app's example.
         fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(entries));
+        fs.writeFileSync(path.join(dir, 'parameters.example.json'), JSON.stringify(entries));
         run(dir, SEED, env);
         run(dir, PIN, env);
         return readParams(dir);

@@ -188,7 +188,7 @@ Deploy without a local development environment. A small CloudFormation stack cre
 
    Each build pulls the latest code from the configured branch and redeploys.
 
-To change configuration later, either update the pipeline stack parameters in the CloudFormation console and start a new build, or pass one-off overrides:
+To change configuration later, pass the new values once as overrides; the build saves them to SSM. Stack parameters reach a later build only for keys the saved config lacks (see [Pipeline stack parameters](#pipeline-stack-parameters)).
 
 ```bash
 aws codebuild start-build --project-name MSAI-DeployPipeline-build \
@@ -196,11 +196,13 @@ aws codebuild start-build --project-name MSAI-DeployPipeline-build \
     name=MSAI_PARAM_OVERRIDES,value='{"SummaryFieldName":"ai_summary"}',type=PLAINTEXT
 ```
 
+For a value with a comma, such as a list of bucket ARNs, pass the override as a JSON file instead (see [Set new parameters](docs/UPGRADING.md#set-new-parameters)).
+
 Never pass API keys in `--environment-variables-override` as `PLAINTEXT`: override values are stored on the build record. To change a key, update the `MimirApiKey`/`SagaApiKey` stack parameters (which updates the pipeline secrets) and update the same values in the SSM config parameter, which is authoritative after the first build. Then start a new build.
 
 ### Pipeline stack parameters
 
-Every deploy setting of `parameters.json` is a parameter of the pipeline stack, with the same default. Parameters seed `parameters.json` (stored in SSM) on the first build only; after that, change a value with `MSAI_PARAM_OVERRIDES` or in the SSM parameter, as above. The existing-secret ARNs are the exception: they apply on every build (see [Using existing secrets](#using-existing-secrets)).
+Every deploy setting of `parameters.json` is a parameter of the pipeline stack, with the same default. Parameters seed `parameters.json` (stored in SSM) on the first build; after that, change a value with `MSAI_PARAM_OVERRIDES` or in the SSM parameter, as above. A later build takes a parameter from the stack only when the saved config has no such key, which is the case for a parameter new in the release you upgrade to: set it on the stack when you update the stack, and the next build adds it to SSM (log line `Adding parameter (stack, new key): <key>`). A key the saved config already has is never changed from the stack. The existing-secret ARNs are the other exception: they apply on every build (see [Using existing secrets](#using-existing-secrets)).
 
 | Parameter | Default | What it sets |
 |---|---|---|

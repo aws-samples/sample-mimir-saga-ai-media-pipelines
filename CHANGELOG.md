@@ -32,6 +32,23 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ### Fixed
 
+- Existing deployments now pick up new pipeline stack parameters. The
+  deploy pipeline seeded `parameters.json` from the stack only on the first
+  build, so a parameter added in a later release (v1.3.4's
+  `SourceMediaBucketArns` and `VideoModelId`, this release's `AgentModelId`)
+  never reached a deployment that already had a saved config, even when set
+  on the stack as the v1.3.4 upgrade steps said. Every build now adds each
+  key the app knows but the saved config lacks from its stack parameter
+  (log line `Adding parameter (stack, new key): <key>`, no value). A key the
+  saved config has is still never changed from the stack, and
+  `MSAI_PARAM_OVERRIDES` still wins. For a v1.3.4 deployment whose pipeline
+  stack still runs the v1.3.4 template, set the new keys with an override
+  file, since the values contain commas
+  ([Set new parameters](docs/UPGRADING.md#set-new-parameters)):
+  `aws codebuild start-build --project-name "$PROJECT"
+  --environment-variables-override file://overrides.json`, with
+  `overrides.json` holding
+  `[{"name":"MSAI_PARAM_OVERRIDES","type":"PLAINTEXT","value":"{\"SourceMediaBucketArns\":\"arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*\",\"VideoModelId\":\"us.amazon.nova-pro-v1:0\"}"}]`.
 - Generate VOSOT always writes the "<story> - VOSOT SOT" script instance.
   When Script Analysis parses no SOT section (Claude Sonnet 5.5 and Haiku 5.5
   did this in 3 of 4 dry runs), the SOT instance now scripts the soundbite on
