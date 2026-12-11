@@ -880,6 +880,13 @@ Resources:
                   SAVED_PARAMS=$(aws ssm get-parameter --name "$SSM_CONFIG_PARAM" --with-decryption --query "Parameter.Value" --output text 2>/dev/null || echo "")
                   if [ -n "$SAVED_PARAMS" ] && [ "$SAVED_PARAMS" != "None" ]; then
                     echo "$SAVED_PARAMS" > parameters.json
+                    # Then add the keys of $SSM_CONFIG_PARAM-2 it lacks (scripts/pipeline/ssm-config.js).
+                    if SAVED_2=$(aws ssm get-parameter --name "$SSM_CONFIG_PARAM-2" --with-decryption --query "Parameter.Value" --output text 2>/tmp/ssm-get-2.err); then
+                      printf '%s' "$SAVED_2" | node -e 'const f=require("fs"),a=JSON.parse(f.readFileSync("parameters.json")),k=a.map(p=>p.ParameterKey);f.writeFileSync("parameters.json",JSON.stringify(a.concat(JSON.parse(f.readFileSync(0)).filter(p=>!k.includes(p.ParameterKey)))))' || exit 1
+                    elif ! grep -q ParameterNotFound /tmp/ssm-get-2.err; then
+                      cat /tmp/ssm-get-2.err
+                      exit 1
+                    fi
                     echo "Restored parameters.json from SSM"
                   else
                     echo "No SSM config found, seeding from CloudFormation parameters"
@@ -893,10 +900,11 @@ Resources:
                     fi
                     cp parameters.example.json parameters.json
                     node scripts/pipeline/seed-params.js
-                    if ! node scripts/pipeline/ssm-config.js > /tmp/ssm-config.json || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString \
-                      --value file:///tmp/ssm-config.json --overwrite \
-                      --description "Deployment parameters - seeded by CodeBuild first run"; then
-                      echo "ERROR: could not seed $SSM_CONFIG_PARAM ($(wc -c < /tmp/ssm-config.json) of 4096 chars)."
+                    if ! node scripts/pipeline/ssm-config.js 1 > /tmp/ssm-config.json || ! node scripts/pipeline/ssm-config.js 2 > /tmp/ssm-config-2.json \
+                      || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString --value file:///tmp/ssm-config.json --overwrite \
+                      --description "Deployment parameters - seeded by CodeBuild first run" \
+                      || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM-2" --type SecureString --value file:///tmp/ssm-config-2.json --overwrite; then
+                      echo "ERROR: could not seed $SSM_CONFIG_PARAM and $SSM_CONFIG_PARAM-2."
                       exit 1
                     fi
                     echo "Configuration seeded to SSM (SecureString)"
@@ -921,11 +929,12 @@ Resources:
                 - |
                   cd "$PROJECT_DIR"
                   if [ -f parameters.json ]; then
-                    if ! node scripts/pipeline/ssm-config.js > /tmp/ssm-config.json || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString \
-                      --value file:///tmp/ssm-config.json --overwrite \
-                      --description "Deployment parameters - updated by deploy"; then
-                      echo "ERROR: could not save parameters.json to $SSM_CONFIG_PARAM ($(wc -c < /tmp/ssm-config.json) of 4096 chars)."
-                      echo "The next build restores the config saved before this one."
+                    if ! node scripts/pipeline/ssm-config.js 1 > /tmp/ssm-config.json || ! node scripts/pipeline/ssm-config.js 2 > /tmp/ssm-config-2.json \
+                      || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString --value file:///tmp/ssm-config.json --overwrite \
+                      --description "Deployment parameters - updated by deploy" \
+                      || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM-2" --type SecureString --value file:///tmp/ssm-config-2.json --overwrite; then
+                      echo "ERROR: could not save parameters.json to $SSM_CONFIG_PARAM and $SSM_CONFIG_PARAM-2."
+                      echo "The next build restores what the two hold now."
                       exit 1
                     fi
                     echo "Configuration saved to SSM"
@@ -1026,8 +1035,9 @@ Outputs:
 
   ConfigParameterName:
     Description: >
-      SSM SecureString parameter holding parameters.json. To update config,
-      fetch it with --with-decryption, edit, put it back, then start a new build.
+      SSM SecureString parameter holding parameters.json (keys past its budget
+      in <name>-2). To update config, fetch it with --with-decryption, edit,
+      put it back, then start a new build.
     # shortcut: removes spaces only; the buildspec also capitalizes each word
     # and drops non-alphanumerics. Matches for names like "Mimir Saga Reframer".
     Value: !Join ['', ['/', !Join ['', !Split [' ', !Ref ProductName]], '/DeploymentConfig/parameters']]
