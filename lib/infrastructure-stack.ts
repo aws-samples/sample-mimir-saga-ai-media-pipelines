@@ -30,6 +30,12 @@ export interface InfrastructureStackProps extends cdk.StackProps {
   acronym: string;
 }
 
+// Staging bucket prefixes that hold staged video copies (the media itself, not
+// derived data): Embed and Rough Cut (videos/), the Summarize and Chapterize
+// Bedrock copies, the Reframe input, and Reframe Custom's source copy, CMAF
+// segments and keyframes. transcripts/, embeddings/ and the rest keep 7 days.
+export const STAGED_MEDIA_PREFIXES = ['videos/', 'summarizer/', 'chapterize/', 'vertical-reframe/', 'reframe-custom/'];
+
 export class InfrastructureStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: InfrastructureStackProps) {
     super(scope, id, props);
@@ -93,6 +99,16 @@ export class InfrastructureStack extends cdk.Stack {
     if (!Number.isInteger(roughCutEmbedConcurrency) || roughCutEmbedConcurrency < 1 || roughCutEmbedConcurrency > 30) {
       throw new Error(`RoughCutEmbedConcurrency ${JSON.stringify(roughCutEmbedConcurrencyRaw)} must be an integer from 1 to 30 (Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region).`);
     }
+    // Days a staged media copy is kept: reframe outputs in the reframed-videos
+    // bucket (current and noncurrent versions; Mimir holds its own copy after
+    // the upload) and the staged video copies in the staging bucket
+    // (STAGED_MEDIA_PREFIXES). Transcripts, embeddings and other derived data
+    // keep the staging bucket's 7-day rule. Integer >= 1, default 3.
+    const stagedMediaRetentionDaysRaw = String(this.node.tryGetContext('stagedMediaRetentionDays') ?? '').trim();
+    const stagedMediaRetentionDays = stagedMediaRetentionDaysRaw === '' ? 3 : Number(stagedMediaRetentionDaysRaw);
+    if (!Number.isInteger(stagedMediaRetentionDays) || stagedMediaRetentionDays < 1) {
+      throw new Error(`StagedMediaRetentionDays ${JSON.stringify(stagedMediaRetentionDaysRaw)} must be a whole number of days, 1 or more.`);
+    }
     // Optional: only embed items whose Mimir metadata field `embeddingsFilterField`
     // equals one of `embeddingsFilterValues` (comma-separated, exact,
     // case-sensitive). Both unset = embed every video item.
@@ -132,18 +148,29 @@ export class InfrastructureStack extends cdk.Stack {
     const graphicsTemplatePrefix = resolveGraphicsTemplatePrefix(this.node.tryGetContext('graphicsTemplatePrefix'));
     // Optional: customer media buckets (comma-separated bucket ARNs, IAM
     // wildcards allowed) that Summarize, Chapterize, Embed and Rough Cut may
-    // read the Mimir proxy (first) or the original from in place
-    // (grantSourceMediaRead lists the roles).
+    // read the Mimir proxy (first) or the original from in place, and that
+    // Reframe, Reframe + Graphics and Reframe Custom read the rendition they
+    // render from in place (grantSourceMediaRead and MediaConvertRole list the
+    // roles).
     // Blank = no grant. Throws on a bad value.
     const sourceMediaBucketArns = resolveSourceMediaBucketArns(this.node.tryGetContext('sourceMediaBucketArns'));
     const sourceMediaBuckets = JSON.stringify(sourceMediaBucketPatterns(sourceMediaBucketArns));
 
     // S3 bucket for processed video outputs
+    // Holds only reframe outputs and their intermediates (smart-crop,
+    // composited, overlays, captions, Reframe Custom scenes and final). Mimir
+    // keeps the uploaded copy, so these expire after StagedMediaRetentionDays;
+    // the bucket is versioned, so noncurrent versions expire too.
     const outputBucket = new s3.Bucket(this, 'ReframedVideoBucket', {
       bucketName: `${resourcePrefix}-reframed-videos-${this.account}-${this.region}`,
       removalPolicy: cdk.RemovalPolicy.RETAIN,
       versioned: true,
       enforceSSL: true,
+      lifecycleRules: [{
+        id: 'expire-staged-reframe-outputs',
+        expiration: cdk.Duration.days(stagedMediaRetentionDays),
+        noncurrentVersionExpiration: cdk.Duration.days(stagedMediaRetentionDays),
+      }],
     });
 
 
@@ -212,9 +239,16 @@ export class InfrastructureStack extends cdk.Stack {
       // large and short-lived, so expire everything here after 7 days. Durable
       // derived metadata (e.g. camera-stability maps) must NOT live here — it
       // goes in the mediaAnalysisBucket below.
+      // Staged video copies (STAGED_MEDIA_PREFIXES) expire sooner, after
+      // StagedMediaRetentionDays; S3 honours the shorter of two overlapping
+      // expirations, so they never outlive the 7 days either.
       lifecycleRules: [{
         expiration: cdk.Duration.days(7),
-      }],
+      }, ...STAGED_MEDIA_PREFIXES.map((prefix) => ({
+        id: `expire-staged-media-${prefix.replace(/\/$/, '')}`,
+        prefix,
+        expiration: cdk.Duration.days(stagedMediaRetentionDays),
+      }))],
     });
 
     // Durable derived-metadata bucket. Analysis outputs like camera-stability
@@ -1246,8 +1280,11 @@ export class InfrastructureStack extends cdk.Stack {
     // ===== Vertical Reframe Pipeline (MediaConvert Smart Cropping + Elemental Inference) =====
     // Note: Smart Cropping is only available in us-west-2
 
-    // IAM role for MediaConvert (with Elemental Inference permissions)
+    // IAM role for MediaConvert (with Elemental Inference permissions). Fixed
+    // name (the Terraform module's), so a customer can name it in a media
+    // bucket policy: MediaConvert reads an original in place as this role.
     const mediaConvertRole = new iam.Role(this, 'MediaConvertRole', {
+      roleName: `${resourcePrefix}-media-convert-role`,
       assumedBy: new iam.ServicePrincipal('mediaconvert.amazonaws.com'),
       inlinePolicies: {
         S3Access: new iam.PolicyDocument({
@@ -1271,7 +1308,14 @@ export class InfrastructureStack extends cdk.Stack {
               effect: iam.Effect.ALLOW,
               actions: ['s3:ListBucket'],
               resources: [videoStagingBucket.bucketArn, outputBucket.bucketArn]
-            })
+            }),
+            // Reframe reads the Mimir original in place (FileInput s3://...):
+            // s3:GetObject on objects only (no list, no write).
+            ...(sourceMediaBucketArns.length > 0 ? [new iam.PolicyStatement({
+              effect: iam.Effect.ALLOW,
+              actions: ['s3:GetObject'],
+              resources: sourceMediaBucketArns.map((arn) => `${arn}/*`),
+            })] : []),
           ]
         }),
         ElementalInference: new iam.PolicyDocument({
@@ -1308,11 +1352,14 @@ export class InfrastructureStack extends cdk.Stack {
         OUTPUT_BUCKET: outputBucket.bucketName,
         MEDIACONVERT_ROLE_ARN: mediaConvertRole.roleArn,
         MIMIR_API_BASE: mimirApiBase,
+        SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
         // Tags for the MediaConvert jobs it starts; each state machine passes
         // its own workflow as costWorkflow.
         ...jobTagEnvironment(this, 'shared'),
       },
     });
+    // HeadObject on the original before MediaConvert reads it in place.
+    grantSourceMediaRead(verticalReframeHandler, `${resourcePrefix}-vertical-reframe-handler`);
 
     grantSecretRead(mimirApiKeySecret, verticalReframeHandler);
     videoStagingBucket.grantReadWrite(verticalReframeHandler);
@@ -1482,8 +1529,11 @@ export class InfrastructureStack extends cdk.Stack {
         STAGING_BUCKET: videoStagingBucket.bucketName,
         OUTPUT_BUCKET: outputBucket.bucketName,
         FFMPEG_PATH: '/opt/bin/ffmpeg',
+        SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
       },
     });
+    // HeadObject on the original before the scene encodes read it in place.
+    grantSourceMediaRead(reframeCustomCmafHandler, `${resourcePrefix}-reframe-custom-cmaf-handler`);
 
     const reframeCustomEiHandler = new lambda.Function(this, 'ReframeCustomEiHandler', {
       functionName: `${resourcePrefix}-reframe-custom-ei-handler`,
@@ -1947,6 +1997,21 @@ export class InfrastructureStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'LiveFlattenHandlerRoleArn', {
       value: liveFlattenHandler.role!.roleArn,
       description: 'Role of the live-flatten Lambda (reads the segments of a segmented live recording); grant it s3:GetObject in a media bucket policy that names roles',
+    });
+
+    new cdk.CfnOutput(this, 'VerticalReframeHandlerRoleArn', {
+      value: verticalReframeHandler.role!.roleArn,
+      description: 'Role of the Reframe Lambda (HeadObject on the original for Reframe and Reframe + Graphics); grant it s3:GetObject in a media bucket policy that names roles',
+    });
+
+    new cdk.CfnOutput(this, 'ReframeCustomCmafHandlerRoleArn', {
+      value: reframeCustomCmafHandler.role!.roleArn,
+      description: 'Role of the Reframe Custom CMAF Lambda (HeadObject on the original for the scene encodes); grant it s3:GetObject in a media bucket policy that names roles',
+    });
+
+    new cdk.CfnOutput(this, 'MediaConvertRoleArn', {
+      value: mediaConvertRole.roleArn,
+      description: 'MediaConvert service role (MediaConvert reads the original in place as this role for Reframe, Reframe + Graphics and Reframe Custom); grant it s3:GetObject in a media bucket policy that names roles',
     });
 
     new cdk.CfnOutput(this, 'RoughCutStateMachineArn', {

@@ -16,6 +16,29 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ### Added
 
+- Reframe, Reframe + Graphics and Reframe Custom read the Mimir high-res
+  original (or the proxy, when there is no high-res yet) in place from a
+  customer bucket listed in `SourceMediaBucketArns`: MediaConvert gets
+  `s3://bucket/key` instead of a copy the Lambda downloaded and staged.
+  The bucket must match an entry, the extension must be a MediaConvert input
+  format, and `HeadObject` must succeed; otherwise the rendition is staged as
+  before. A MediaConvert job on the original that ends `ERROR` is retried
+  once with the staged copy. Reframe Custom keeps the staged copy for
+  Rekognition, the CMAF conversion for Elemental Inference, the scene
+  analysis and TILE scenes; only its scene encodes read in place. With
+  `SourceMediaBucketArns` blank nothing changes. See the README,
+  [Reframe: reading the original in place](README.md#reframe-reading-the-original-in-place).
+- The reframed Mimir item is created in the original's folders and its
+  upload asks for the original's upload location (`uploadLocationId`: the
+  original's own, else the upload location of the same station, else
+  Mimir's default), so Mimir stores it next to the original. See
+  [Where reframed outputs go](README.md#where-reframed-outputs-go).
+- `StagedMediaRetentionDays` (Terraform `staged_media_retention_days`, CDK
+  context `stagedMediaRetentionDays`; default 3, 1 or more): reframe
+  outputs in the reframed-videos bucket (current and noncurrent versions)
+  and staged video copies in the staging bucket (`videos/`, `summarizer/`,
+  `chapterize/`, `vertical-reframe/`, `reframe-custom/`) expire after this
+  many days. Transcripts, embeddings and other derived data keep 7 days.
 - `AgentModelId` (Terraform `agent_model_id`, CDK context `agentModelId`):
   the Bedrock model the Rough Cut agent plans with, offered as a dropdown in
   the deploy pipeline. `us.anthropic.claude-sonnet-4-6` (Claude Sonnet 4.6,
@@ -58,10 +81,16 @@ upgrade to that version; a version without it needs only a redeploy. The
   FFmpeg failure use the transcript alone and record why in `modeReason`
   (`LiveTooLong`, `LiveBucketNotListed`, `LiveSegmentsMissing`,
   `LiveFlattenFailed`...). Nova Pro costs about $0.84 per recorded hour for
-  each action. The role has a fixed name and an output
-  (`LiveFlattenHandlerRoleArn`, Terraform `live_flatten_handler_role_arn`)
-  for media bucket policies. See
+  each action. The segment bucket (for example `arn:aws:s3:::mimir-kelda-*`)
+  must be listed in `SourceMediaBucketArns`. See
   [Live recordings](README.md#live-recordings-summarize-and-chapterize-from-mp4-windows).
+- Role ARN outputs `LiveFlattenHandlerRoleArn`,
+  `VerticalReframeHandlerRoleArn`, `ReframeCustomCmafHandlerRoleArn` and
+  `MediaConvertRoleArn` (Terraform `live_flatten_handler_role_arn`,
+  `vertical_reframe_handler_role_arn`,
+  `reframe_custom_cmaf_handler_role_arn`, `media_convert_role_arn`), for
+  media bucket policies that name roles. All four roles have fixed
+  `<prefix>-…` names.
 
 ### Changed
 
@@ -73,14 +102,21 @@ upgrade to that version; a version without it needs only a redeploy. The
   and their run timeout rose from 900 s to 3600 s, the same as the default
   variants, to leave room for the windows. Other items are handled as
   before.
-
 - Summarize and Chapterize (`EnableTranscribeFallback=true`): a live
   recording without a flat file no longer waits up to 20 minutes for a proxy
   that Mimir never makes, and Amazon Transcribe is not run on video it
   cannot read. After the wait for Mimir's own transcription,
   `VideoStagedForTranscript` / `VideoStagedForChapters` send such an item
   straight to the model step. Other items are handled as before.
-
+- Reframe outputs are no longer kept indefinitely in the reframed-videos
+  bucket: they expire after `StagedMediaRetentionDays` (default 3), as do
+  staged video copies (before: 7 days). A run after expiry downloads the
+  video again.
+- Reframe logs which video it rendered (`source: direct-s3`,
+  `staged-from-highres` or `staged-from-proxy`); a staged high-res copy was
+  labelled `staged-from-proxy` before. An item with no high-res or proxy URL
+  now fails with `Mimir item <id> has no video file to reframe (...)`
+  instead of `No video URL available`.
 - The deploy pipeline template (`scripts/deploy-pipeline.yaml`) is back
   under CloudFormation's 51,200-byte `--template-body` limit (52,914 to
   42,801 bytes), so the README and upgrade-guide `create-stack` /
@@ -102,10 +138,14 @@ upgrade to that version; a version without it needs only a redeploy. The
   the case, for example `Mimir item <id> is a segmented live recording, no
   flat file (7703 segments, no proxy or highRes) and has no transcript;
   generate a proxy or transcript in Mimir and retry` (error `NoVideoFile`).
+- Reframe Custom: when Rekognition shot detection failed, the single-scene
+  path dropped `rekognitionStart`, which the CMAF step reads, so the run
+  fell back to Reframe + Graphics instead of framing the clip as one scene.
 - Existing deployments now pick up new pipeline stack parameters. The
   deploy pipeline seeded `parameters.json` from the stack only on the first
   build, so a parameter added in a later release (v1.3.4's
-  `SourceMediaBucketArns` and `VideoModelId`, this release's `AgentModelId`)
+  `SourceMediaBucketArns` and `VideoModelId`, this release's `AgentModelId`
+  and `StagedMediaRetentionDays`)
   never reached a deployment that already had a saved config, even when set
   on the stack as the v1.3.4 upgrade steps said. Every build now adds each
   key the app knows but the saved config lacks from its stack parameter
@@ -155,6 +195,53 @@ upgrade to that version; a version without it needs only a redeploy. The
   entries. `chapterTitle` is now multiline (2 minimum lines) on the Logging
   form. When Mimir cannot return the model, the run uses it as it is instead
   of overwriting it.
+
+### Security
+
+- The new media grants are read-only and scoped. With
+  `SourceMediaBucketArns` set, the live-flatten, Reframe and Reframe Custom
+  CMAF Lambda roles and the MediaConvert service role get `s3:GetObject` on
+  `<arn>/*` of each entry only; blank grants nothing. The live-flatten role's
+  only other S3 access is `s3:GetObject` and `s3:PutObject` on `live-flat/*`
+  in the staging bucket: no `s3:ListBucket`, no deletes, no other bucket.
+  Reframe outputs still go only to the reframed-videos bucket, never to a
+  customer bucket.
+- In-place and live-window logs print `s3://bucket/key`, never a pre-signed
+  URL. The Reframe upload never logs the signed upload URL or the Mimir
+  upload-location list, whose response carries storage access keys; the
+  handler keeps only each location's `id`, `sourceBucket` and `isDisabled`.
+
+### Upgrade steps
+
+- **Pipeline template changed: yes** (new `AgentModelId` and
+  `StagedMediaRetentionDays` parameters; the template needs a `GitBranch` at
+  v1.4.0 or later). Update the pipeline stack to set them from the console,
+  or leave the stack as it is: with neither set, a build deploys with
+  `AgentModelId` at Claude Sonnet 4.6 (unchanged) and
+  `StagedMediaRetentionDays` at 3. To set them on a deployment whose
+  pipeline stack still runs the v1.3.4 template, start a build with
+  `MSAI_PARAM_OVERRIDES` from a file
+  ([Set new parameters](docs/UPGRADING.md#set-new-parameters)), for example
+  `[{"name":"MSAI_PARAM_OVERRIDES","type":"PLAINTEXT","value":"{\"AgentModelId\":\"us.anthropic.claude-sonnet-4-6\",\"StagedMediaRetentionDays\":\"7\"}"}]`.
+- **The first CoreStack update replaces three roles** that now have fixed
+  names (`<prefix>-vertical-reframe-handler`,
+  `<prefix>-reframe-custom-cmaf-handler`, `<prefix>-media-convert-role`); a
+  reframe running at that moment can fail once; rerun it. It also creates
+  the new `<prefix>-live-flatten-handler` role and Lambda. A bucket policy
+  that names roles must add these four role ARNs (outputs
+  `LiveFlattenHandlerRoleArn`, `VerticalReframeHandlerRoleArn`,
+  `ReframeCustomCmafHandlerRoleArn`, `MediaConvertRoleArn`) for live
+  recordings and Reframe to read in place. Terraform roles keep their
+  names.
+- **List the live segment buckets.** To summarize or chapterize live
+  recordings from their video, `SourceMediaBucketArns` must include the
+  bucket that holds the segments (for example `arn:aws:s3:::mimir-kelda-*`);
+  without it those items use the transcript alone (`LiveBucketNotListed`).
+- **Retention deletes older copies.** Reframe outputs older than
+  `StagedMediaRetentionDays` (default 3) are deleted from the
+  reframed-videos bucket after the update, and staged video copies from
+  the staging bucket. Mimir keeps the uploaded copies. Set a
+  larger value first if you rely on the S3 copies.
 
 ## [1.3.4] - 2026-12-11
 

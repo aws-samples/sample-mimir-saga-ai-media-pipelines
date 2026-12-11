@@ -15,6 +15,9 @@ const assert = require('node:assert/strict');
 const Module = require('node:module');
 
 let createJob;
+// Every S3 command sent, and the answer to each (default: an object exists).
+let s3Calls = [];
+let s3Send = () => ({ ContentLength: 1234, Body: 'BYTES' });
 const fakes = {
   '@aws-sdk/client-mediaconvert': {
     MediaConvertClient: class { async send(cmd) { return createJob(cmd); } },
@@ -26,11 +29,11 @@ const fakes = {
     GetSecretValueCommand: class { constructor(input) { this.input = input; } },
   },
   '@aws-sdk/client-s3': {
-    S3Client: class { async send() { return { ContentLength: 1234, Body: 'BYTES' }; } },
-    PutObjectCommand: class { constructor(input) { this.input = input; } },
-    HeadObjectCommand: class { constructor(input) { this.input = input; } },
-    GetObjectCommand: class { constructor(input) { this.input = input; } },
-    CopyObjectCommand: class { constructor(input) { this.input = input; } },
+    S3Client: class { async send(cmd) { s3Calls.push(cmd); return s3Send(cmd); } },
+    PutObjectCommand: class { constructor(input) { this.input = input; this.name = 'PutObject'; } },
+    HeadObjectCommand: class { constructor(input) { this.input = input; this.name = 'HeadObject'; } },
+    GetObjectCommand: class { constructor(input) { this.input = input; this.name = 'GetObject'; } },
+    CopyObjectCommand: class { constructor(input) { this.input = input; this.name = 'CopyObject'; } },
   },
 };
 const originalLoad = Module._load;
@@ -48,13 +51,21 @@ const upload = () => ({
 
 // Status per step; 200 unless a test overrides it.
 let status;
+// The original item Mimir returns, Mimir's upload location list, and the
+// request bodies sent per step.
+let originalItem;
+let uploadLocations;
+let sent;
 const respond = (code, body = {}) => ({
   ok: code >= 200 && code < 300, status: code, statusText: `status ${code}`,
   json: async () => body, text: async () => 'nope',
+  arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
 });
 function route(url, method) {
   if (url.startsWith('https://signed.example/')) return ['signedPut', {}];
-  if (method === 'GET' && url.endsWith(`/items/${ITEM_ID}`)) return ['original', { metadata: { formId: 'default', formData: { default_title: 'Clip' } } }];
+  if (/^https:\/\/[^/]*amazonaws\.com\//.test(url) || url.startsWith('https://cdn.example/')) return ['video', {}];
+  if (method === 'GET' && url.endsWith('/config/api/v1/config/uploadLocations')) return ['locations', uploadLocations];
+  if (method === 'GET' && url.endsWith(`/items/${ITEM_ID}`)) return ['original', originalItem];
   if (method === 'POST' && url.endsWith('/api/v1/items')) return ['create', { id: NEW_ID }];
   if (method === 'PUT' && url.endsWith(`/items/${NEW_ID}/upload`)) return ['lock', { uploadSignedUrl: 'https://signed.example/put' }];
   if (method === 'POST' && url.includes('/relations/related')) return ['relation', {}];
@@ -73,8 +84,15 @@ before(() => {
 });
 beforeEach(() => {
   status = {};
+  sent = {};
+  s3Calls = [];
+  s3Send = () => ({ ContentLength: 1234, Body: 'BYTES' });
+  originalItem = { metadata: { formId: 'default', formData: { default_title: 'Clip' } } };
+  uploadLocations = [];
   global.fetch = async (url, init = {}) => {
     const [step, body] = route(String(url), init.method || 'GET');
+    const json = (init.headers || {})['Content-Type'] === 'application/json';
+    (sent[step] = sent[step] || []).push(json ? JSON.parse(init.body) : null);
     return respond(status[step] ?? 200, body);
   };
 });
@@ -209,5 +227,186 @@ describe('vertical-reframe-handler cost allocation tags', () => {
     await handler(startEvent({ costWorkflow: 'vertical-reframe' }));
     restore();
     assert.equal(input.Tags, undefined);
+  });
+});
+
+describe('vertical-reframe-handler start: reading the original in place', () => {
+  const HIGHRES = 'https://mimir-upload-wxyz-1234-us-east-1.s3.us-east-1.amazonaws.com/upload/News%20Clips/WXYZ/Clip_1.mp4?X-Amz-Signature=sig&X-Amz-Credential=cred';
+  const PROXY = 'https://mimir-kelda-wxyz-1234-us-east-1.s3.us-east-1.amazonaws.com/proxy/p_1.mp4?X-Amz-Signature=sig';
+  const saved = {};
+  beforeEach(() => {
+    saved.b = process.env.SOURCE_MEDIA_BUCKETS;
+    saved.s = process.env.VIDEO_STAGING_BUCKET;
+    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['mimir-upload-*']);
+    createJob = (cmd) => { jobs.push(cmd.input); return { Job: { Id: 'job-1', Status: 'SUBMITTED' } }; };
+    jobs = [];
+  });
+  after(() => { if (saved.b === undefined) delete process.env.SOURCE_MEDIA_BUCKETS; else process.env.SOURCE_MEDIA_BUCKETS = saved.b; });
+  let jobs = [];
+  const start = (mimirDetails, extra = {}) => handler({
+    action: 'start', aspectRatio: '1:1', ...extra,
+    itemDetails: { id: ITEM_ID, itemType: 'video' },
+    mimirDetails: { originalFileName: 'Clip_1.mp4', ...mimirDetails },
+  });
+  const names = () => s3Calls.map((c) => c.name);
+  const fileInput = () => jobs[0].Settings.Inputs[0].FileInput;
+
+  it('reads a listed original in place: FileInput is s3://bucket/key, nothing downloaded or written', async () => {
+    const out = await start({ highRes: HIGHRES, proxy: PROXY });
+    assert.equal(out.videoSource, 'direct-s3');
+    assert.equal(fileInput(), 's3://mimir-upload-wxyz-1234-us-east-1/upload/News Clips/WXYZ/Clip_1.mp4');
+    assert.deepEqual(names(), ['HeadObject']);
+    assert.deepEqual(s3Calls[0].input, { Bucket: 'mimir-upload-wxyz-1234-us-east-1', Key: 'upload/News Clips/WXYZ/Clip_1.mp4' });
+    assert.equal(sent.video, undefined, 'no download');
+    const destination = jobs[0].Settings.OutputGroups[0].OutputGroupSettings.FileGroupSettings.Destination;
+    assert.ok(!destination.includes('mimir-upload-'), 'output stays in our bucket');
+  });
+
+  it('blank SOURCE_MEDIA_BUCKETS: downloads the highRes and stages it, no HeadObject (as before)', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = '[]';
+    const out = await start({ highRes: HIGHRES, proxy: PROXY });
+    assert.equal(out.videoSource, 'staged-from-highres');
+    assert.deepEqual(names(), ['PutObject']);
+    assert.equal(sent.video.length, 1);
+    assert.match(fileInput(), /\/vertical-reframe\/input\//);
+  });
+
+  it('an unlisted bucket is downloaded, with no HeadObject', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['media-archive']);
+    const out = await start({ highRes: HIGHRES });
+    assert.equal(out.videoSource, 'staged-from-highres');
+    assert.deepEqual(names(), ['PutObject']);
+  });
+
+  it('HeadObject 403 falls back to the download', async () => {
+    s3Send = (cmd) => {
+      if (cmd.name === 'HeadObject') throw Object.assign(new Error('Forbidden'), { name: '403' });
+      return {};
+    };
+    const out = await start({ highRes: HIGHRES });
+    assert.equal(out.videoSource, 'staged-from-highres');
+    assert.deepEqual(names(), ['HeadObject', 'PutObject']);
+    assert.equal(sent.video.length, 1);
+  });
+
+  it('forceStage (the state machine retry) downloads without trying the original', async () => {
+    const out = await start({ highRes: HIGHRES }, { forceStage: true });
+    assert.equal(out.videoSource, 'staged-from-highres');
+    assert.deepEqual(names(), ['PutObject']);
+  });
+
+  it('never swaps an existing highRes for an in-place proxy', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['mimir-upload-*', 'mimir-kelda-*']);
+    const out = await start({ highRes: 'https://cdn.example/clip.mp4?token=t', proxy: PROXY });
+    assert.equal(out.videoSource, 'staged-from-highres');
+    assert.deepEqual(names(), ['PutObject']);
+  });
+
+  it('with no highRes yet, a listed proxy is read in place', async () => {
+    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['mimir-kelda-*']);
+    const out = await start({ proxy: PROXY });
+    assert.equal(out.videoSource, 'direct-s3');
+    assert.equal(fileInput(), 's3://mimir-kelda-wxyz-1234-us-east-1/proxy/p_1.mp4');
+  });
+
+  it('a format MediaConvert does not read is downloaded', async () => {
+    const out = await start({ highRes: HIGHRES.replace('Clip_1.mp4', 'Clip_1.r3d') });
+    assert.equal(out.videoSource, 'staged-from-highres');
+    assert.deepEqual(names(), ['PutObject']);
+  });
+
+  it('an item with no highRes or proxy (a live recording) fails with a clear error', async () => {
+    await assert.rejects(start({}), /Mimir item .* has no video file to reframe \(no highRes or proxy URL/);
+  });
+
+  it('poll echoes videoSource for the retry check', async () => {
+    createJob = () => ({ Job: { Id: 'job-1', Status: 'ERROR', ErrorMessage: 'Access denied' } });
+    const out = await handler({ action: 'poll', jobId: 'job-1', id: ITEM_ID, title: 't', outputUri: 's3://o/x.mp4', aspectRatio: '1:1', videoSource: 'direct-s3' });
+    assert.equal(out.status, 'ERROR');
+    assert.equal(out.videoSource, 'direct-s3');
+  });
+
+  it('logs no pre-signed query strings on either path', async () => {
+    const lines = [];
+    console.log = (...a) => { lines.push(a.map(String).join(' ')); };
+    try {
+      await start({ highRes: HIGHRES });
+      s3Send = (cmd) => { if (cmd.name === 'HeadObject') throw Object.assign(new Error('x'), { name: 'AccessDenied' }); return {}; };
+      await start({ highRes: HIGHRES });
+    } finally {
+      console.log = () => {};
+    }
+    assert.ok(lines.some((l) => l.includes('source: direct-s3')), lines.join('\n'));
+    assert.ok(lines.some((l) => l.includes('source: staged-from-highres')), lines.join('\n'));
+    assert.ok(lines.every((l) => !l.includes('X-Amz-')), lines.join('\n'));
+  });
+});
+
+describe('vertical-reframe-handler upload: folder and upload location of the original', () => {
+  const LOC_WXYZ = { id: '11111111-1111-4111-8111-111111111111', sourceBucket: 'mimir-upload-wxyz-1234-us-east-1', isDisabled: false, accessKey: 'AKIA-NEVER-LOGGED' };
+  const LOC_WABC = { id: '22222222-2222-4222-8222-222222222222', sourceBucket: 'mimir-upload-wabc-5678-us-east-1', isDisabled: false };
+  const lock = () => sent.lock[0];
+  const create = () => sent.create[0];
+
+  it("uses the original's own uploadLocationId and does not list upload locations", async () => {
+    originalItem = { ...originalItem, uploadLocationId: LOC_WABC.id, folderParents: ['folder-1'] };
+    const out = await handler(upload());
+    assert.equal(lock().uploadLocationId, LOC_WABC.id);
+    assert.equal(sent.locations, undefined);
+    assert.deepEqual(create().folderParents, ['folder-1']);
+    assert.equal(out.uploadLocationRule, 'original-upload-location');
+    assert.equal(sent.relation.length, 1, 'still related to the original');
+  });
+
+  it("matches the station of the original's bucket (rule 2)", async () => {
+    originalItem = { ...originalItem, ingestSourceS3Bucket: 'mimir-upload-wxyz-1234-us-east-1' };
+    uploadLocations = [LOC_WABC, LOC_WXYZ];
+    const out = await handler(upload());
+    assert.equal(lock().uploadLocationId, LOC_WXYZ.id);
+    assert.equal(out.uploadLocationRule, 'station-match');
+    assert.equal(create().folderParents, undefined, 'no folders on the original: none sent');
+  });
+
+  it('a live recording matches by its generated media location (rule 2)', async () => {
+    originalItem = { ...originalItem, generatedContentLocation: { generatedMediaLocationId: 'mimir-kelda-wxyz-1234-us-east-1/feeds/' } };
+    uploadLocations = [LOC_WXYZ, LOC_WABC];
+    const out = await handler(upload());
+    assert.equal(lock().uploadLocationId, LOC_WXYZ.id);
+    assert.equal(out.uploadLocationRule, 'station-match');
+  });
+
+  it("falls back to Mimir's default when nothing matches, the list fails, or the original cannot be read (rule 3)", async () => {
+    originalItem = { ...originalItem, ingestSourceS3Bucket: 'mimir-upload-wnop-1-us-east-1' };
+    uploadLocations = [LOC_WXYZ];
+    let out = await handler(upload());
+    assert.equal(lock().uploadLocationId, undefined);
+    assert.equal(out.uploadLocationRule, 'default');
+
+    sent = {};
+    status.locations = 403;
+    originalItem = { ...originalItem, ingestSourceS3Bucket: 'mimir-upload-wxyz-1234-us-east-1' };
+    out = await handler(upload());
+    assert.equal(lock().uploadLocationId, undefined);
+    assert.equal(out.uploadLocationRule, 'default');
+
+    sent = {};
+    status.original = 404;
+    out = await handler(upload());
+    assert.equal(lock().uploadLocationId, undefined);
+    assert.equal(out.uploadLocationRule, 'default');
+  });
+
+  it('logs the rule but never the upload location credentials or the signed upload URL', async () => {
+    originalItem = { ...originalItem, ingestSourceS3Bucket: 'mimir-upload-wxyz-1234-us-east-1' };
+    uploadLocations = [LOC_WXYZ];
+    const lines = [];
+    console.log = (...a) => { lines.push(a.map(String).join(' ')); };
+    try {
+      await handler(upload());
+    } finally {
+      console.log = () => {};
+    }
+    assert.ok(lines.some((l) => l.includes('Upload location rule: station-match')), lines.join('\n'));
+    assert.ok(lines.every((l) => !l.includes('AKIA') && !l.includes('signed.example')), lines.join('\n'));
   });
 });

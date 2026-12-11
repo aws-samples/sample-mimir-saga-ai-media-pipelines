@@ -35,6 +35,7 @@ const STACK_PARAMS = {
   EmbeddingsFilterField: ['MSAI_EMBEDDINGS_FILTER_FIELD', ''],
   EmbeddingsFilterValues: ['MSAI_EMBEDDINGS_FILTER_VALUES', ''],
   RoughCutEmbedConcurrency: ['MSAI_ROUGH_CUT_EMBED_CONCURRENCY', '10'],
+  StagedMediaRetentionDays: ['MSAI_STAGED_MEDIA_RETENTION_DAYS', '3'],
   PollyEngine: ['MSAI_POLLY_ENGINE', 'generative'],
   PollyVoiceId: ['MSAI_POLLY_VOICE_ID', 'Stephen'],
   CostAllocationTags: ['MSAI_COST_ALLOCATION_TAGS', ''],

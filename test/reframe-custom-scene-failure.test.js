@@ -3,7 +3,9 @@
 // Synth assertions on the ReframeCustom state machine:
 //  - a scene whose MediaConvert job ends ERROR or CANCELED fails the run through
 //    a Fail state whose cause names the scene and the MediaConvert error, instead
-//    of a Pass that let the run go on to stitch an empty list;
+//    of a Pass that let the run go on to stitch an empty list (an ERROR on the
+//    original read in place is first retried once with the staged copy, see
+//    test/reframe-in-place.test.js);
 //  - a stitch poll that reports ERROR or CANCELED fails the run through a Fail
 //    state, instead of a Pass that ended the run SUCCEEDED with nothing uploaded;
 //  - a failure in RCGetMimirDetails, RCClassifyCategory or RCUploadToMimir fails
@@ -77,12 +79,14 @@ describe('ReframeCustom scene encode failure (synth)', () => {
     assert.equal(failed.Next, undefined);
   });
 
-  it('routes ERROR and CANCELED MediaConvert jobs to RCSceneEncodeFailed', () => {
-    const choice = rc.States.RCEncodeScenes.ItemProcessor.States.RCCheckSceneEncodeStatus;
-    const toFailed = choice.Choices.filter((c) => c.Next === 'RCSceneEncodeFailed');
+  it('routes ERROR and CANCELED MediaConvert jobs to RCSceneEncodeFailed (through the one-time in-place retry check)', () => {
+    const states = rc.States.RCEncodeScenes.ItemProcessor.States;
+    const choice = states.RCCheckSceneEncodeStatus;
+    const toFailed = choice.Choices.filter((c) => c.Next === 'RCSceneEncodeErrorChoice');
     assert.equal(toFailed.length, 1);
     const statuses = (toFailed[0].Or || [toFailed[0]]).map((c) => c.StringEquals).sort();
     assert.deepEqual(statuses, ['CANCELED', 'ERROR']);
+    assert.equal(states.RCSceneEncodeErrorChoice.Default, 'RCSceneEncodeFailed');
   });
 
   it('the scene Map has no catch or tolerated failures that would let the run reach stitch', () => {

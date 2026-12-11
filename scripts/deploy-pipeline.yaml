@@ -43,6 +43,7 @@ Metadata:
           - VisibilityGroupMap
           - GraphicsTemplatePrefix
           - SourceMediaBucketArns
+          - StagedMediaRetentionDays
           - VideoModelId
           - AgentModelId
           - EnableSagaFeeds
@@ -125,6 +126,8 @@ Metadata:
         default: "Embeddings Filter Values (optional)"
       RoughCutEmbedConcurrency:
         default: "Rough Cut Embed Concurrency (1-30)"
+      StagedMediaRetentionDays:
+        default: "Staged Media Retention (days)"
       PollyEngine:
         default: "Polly Engine"
       PollyVoiceId:
@@ -420,6 +423,16 @@ Parameters:
       no embeddings yet. Bedrock allows 30 concurrent Nova 2 Multimodal
       Embeddings async jobs per account and Region (not adjustable), shared
       with the Embed Video Content pipeline; the default 10 leaves 20 for it.
+
+  StagedMediaRetentionDays:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    Description: >
+      Days staged media copies are kept: reframe outputs in the reframed-videos
+      bucket (Mimir keeps its own copy) and staged video copies in the staging
+      bucket. Transcripts and embeddings keep 7 days. A run after expiry
+      downloads the video again.
 
   PollyEngine:
     Type: String
@@ -735,6 +748,8 @@ Resources:
             Value: !Ref EmbeddingsFilterValues
           - Name: MSAI_ROUGH_CUT_EMBED_CONCURRENCY
             Value: !Ref RoughCutEmbedConcurrency
+          - Name: MSAI_STAGED_MEDIA_RETENTION_DAYS
+            Value: !Ref StagedMediaRetentionDays
           - Name: MSAI_POLLY_ENGINE
             Value: !Ref PollyEngine
           - Name: MSAI_POLLY_VOICE_ID

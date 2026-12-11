@@ -138,6 +138,17 @@ variable "rough_cut_embed_concurrency" {
   }
 }
 
+variable "staged_media_retention_days" {
+  description = "Days a staged media copy is kept (CDK stagedMediaRetentionDays): reframe outputs in the reframed-videos bucket (current and noncurrent versions; Mimir holds its own copy after the upload) and the staged video copies under videos/, summarizer/, chapterize/, vertical-reframe/ and reframe-custom/ in the staging bucket. Transcripts, embeddings and other derived data keep 7 days. A run after expiry downloads or renders the video again."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.staged_media_retention_days == floor(var.staged_media_retention_days) && var.staged_media_retention_days >= 1
+    error_message = "staged_media_retention_days must be a whole number of days, 1 or more."
+  }
+}
+
 variable "source_media_bucket_arns" {
   description = "Customer media bucket ARNs (IAM wildcards allowed in the name, e.g. arn:aws:s3:::mimir-upload-*) Summarize, Chapterize, Embed and Rough Cut may read the Mimir proxy, else the original, from in place: s3:GetObject on <arn>/* for five Lambda roles (CDK sourceMediaBucketArns, comma-separated there). Empty = no grant; they stage the Mimir proxy."
   type        = list(string)

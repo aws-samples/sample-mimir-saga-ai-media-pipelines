@@ -42,7 +42,8 @@
       "ResultSelector": {
         "mimirDetails.$": "$.Payload.mimirDetails",
         "proxyUrl.$": "$.Payload.proxyUrl",
-        "sourceVideoUri.$": "$.Payload.sourceVideoUri"
+        "sourceVideoUri.$": "$.Payload.sourceVideoUri",
+        "sourceRendition.$": "$.Payload.sourceRendition"
       },
       "Resource": "arn:${Partition}:states:::lambda:invoke",
       "Parameters": {
@@ -119,7 +120,8 @@
           "action": "start-rekognition",
           "itemId.$": "$$.Execution.Input.itemId",
           "sourceVideoUri.$": "$.sourceVideoUri",
-          "executionTimestamp.$": "$$.Execution.Input.executionTimestamp"
+          "executionTimestamp.$": "$$.Execution.Input.executionTimestamp",
+          "sourceRendition.$": "$.sourceRendition"
         }
       }
     },
@@ -314,7 +316,8 @@
         ],
         "sourceVideoUri.$": "$.rekognitionStart.Payload.stagedVideoUri",
         "mimirDetails.$": "$.mimirDetails",
-        "classification.$": "$.classification"
+        "classification.$": "$.classification",
+        "rekognitionStart.$": "$.rekognitionStart"
       },
       "Next": "RCParallelCmafAndOverlay"
     },
@@ -494,7 +497,8 @@
         "sourceWidth.$": "$.cmafResult.sourceWidth",
         "sourceHeight.$": "$.cmafResult.sourceHeight",
         "sourceRotation.$": "$.cmafResult.sourceRotation",
-        "overlayS3Uri.$": "$.overlayResult.overlayS3Uri"
+        "overlayS3Uri.$": "$.overlayResult.overlayS3Uri",
+        "inPlaceVideoUri.$": "$.rekognitionStart.Payload.inPlaceVideoUri"
       },
       "ItemProcessor": {
         "ProcessorConfig": {
@@ -549,7 +553,8 @@
                 "overlayS3Uri.$": "$.overlayS3Uri",
                 "outputBucket": "${ReframedVideoBucketName}",
                 "baseFilename.$": "$$.Execution.Input.baseFilename",
-                "executionTimestamp.$": "$$.Execution.Input.executionTimestamp"
+                "executionTimestamp.$": "$$.Execution.Input.executionTimestamp",
+                "inPlaceVideoUri.$": "$.inPlaceVideoUri"
               }
             }
           },
@@ -605,10 +610,74 @@
                     "StringEquals": "CANCELED"
                   }
                 ],
-                "Next": "RCSceneEncodeFailed"
+                "Next": "RCSceneEncodeErrorChoice"
               }
             ],
             "Default": "RCWaitForSceneEncode"
+          },
+          "RCSceneEncodeErrorChoice": {
+            "Type": "Choice",
+            "Comment": "A scene encode that read the Mimir original in place (videoSource direct-s3) and ended ERROR is retried once with the staged copy. The retry's videoSource is staged-copy, so a second ERROR, or CANCELED, fails the scene.",
+            "Choices": [
+              {
+                "And": [
+                  {
+                    "Variable": "$.encodePoll.Payload.status",
+                    "StringEquals": "ERROR"
+                  },
+                  {
+                    "Variable": "$.encodeJob.Payload.videoSource",
+                    "IsPresent": true
+                  },
+                  {
+                    "Variable": "$.encodeJob.Payload.videoSource",
+                    "StringEquals": "direct-s3"
+                  }
+                ],
+                "Next": "RCRetrySceneEncodeStaged"
+              }
+            ],
+            "Default": "RCSceneEncodeFailed"
+          },
+          "RCRetrySceneEncodeStaged": {
+            "Next": "RCWaitForSceneEncode",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "ResultPath": "$.encodeJob",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${ReframeCustomMediaConvertHandlerArn}",
+              "Payload": {
+                "action": "start",
+                "itemId.$": "$$.Execution.Input.itemId",
+                "sceneIndex.$": "$.sceneIndex",
+                "startMs.$": "$.startMs",
+                "endMs.$": "$.endMs",
+                "decision.$": "$.decision",
+                "representativeX.$": "$.representativeX",
+                "representativeY.$": "$.representativeY",
+                "sourceVideoUri.$": "$.sourceVideoUri",
+                "sourceWidth.$": "$.sourceWidth",
+                "sourceHeight.$": "$.sourceHeight",
+                "sourceRotation.$": "$.sourceRotation",
+                "overlayS3Uri.$": "$.overlayS3Uri",
+                "outputBucket": "${ReframedVideoBucketName}",
+                "baseFilename.$": "$$.Execution.Input.baseFilename",
+                "executionTimestamp.$": "$$.Execution.Input.executionTimestamp"
+              }
+            }
           },
           "RCSceneEncodeComplete": {
             "Type": "Pass",
