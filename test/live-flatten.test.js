@@ -62,7 +62,7 @@ describe('live-windows.js', () => {
     assert.equal(lw.liveSegmentLocation({ generatedContentLocation: { generatedMediaLocationId: `${MEDIA_BUCKET}/feeds/` } }, ''), null);
   });
 
-  it('DC COUNCIL 2 (7703 segments of 2.002 s): 17 windows of 449 segments, the 70-segment tail joins the last', () => {
+  it('COUNCIL MEETING 2 (7703 segments of 2.002 s): 17 windows of 449 segments, the 70-segment tail joins the last', () => {
     const p = lw.planWindows({ segmentCount: 7703, segDurMs: SEG_MS });
     assert.equal(p.tooLong, false);
     assert.equal(p.segmentsPerWindow, 449, 'floor(900 s / 2.002 s)');

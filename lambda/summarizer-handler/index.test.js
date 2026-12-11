@@ -311,7 +311,7 @@ describe('summarizer-handler proxy first (SourceMediaBucketArns lists the proxy 
   });
 });
 
-// A finished NDI live recording, shaped like the Mimir item 'DC COUNCIL 2'
+// A finished NDI live recording, shaped like the Mimir item 'COUNCIL MEETING 2'
 // (4 h 17 min, 7703 MPEG-TS segments, no proxy, no highRes, no ingest source)
 // with a Trint transcript in Mimir. Fake ids and URLs only.
 const LIVE_ID = '00000000-0000-4000-8000-0000000000aa';
@@ -319,7 +319,7 @@ const LIVE_DURATION_MS = (4 * 60 + 17) * 60 * 1000;
 const TRANSCRIPT_URL = 'https://transcripts.example/live/timed.json?X-Amz-Signature=fake-signature';
 function liveItem({ transcript = true, durationMs = LIVE_DURATION_MS } = {}) {
   const mimirDetails = {
-    id: LIVE_ID, title: 'DC COUNCIL 2', itemType: 'video', itemState: 'resources_deleted', mediaType: 'video/mp2t',
+    id: LIVE_ID, title: 'COUNCIL MEETING 2', itemType: 'video', itemState: 'resources_deleted', mediaType: 'video/mp2t',
     liveRecording: { state: 'finished' }, media: { segmentCount: 7703 },
     generatedContentLocation: 'example-media-bucket/feeds/', proxy: null,
     transcriptionEnabled: true, transcriptionState: transcript ? 'complete' : 'none',
@@ -327,7 +327,7 @@ function liveItem({ transcript = true, durationMs = LIVE_DURATION_MS } = {}) {
   };
   if (transcript) mimirDetails.timedTranscriptUrl = TRANSCRIPT_URL;
   // What mimir-details-handler hands the state machine for it.
-  return { id: LIVE_ID, title: 'DC COUNCIL 2', itemType: 'video', proxyUrl: null, highRes: undefined, highResUrl: undefined,
+  return { id: LIVE_ID, title: 'COUNCIL MEETING 2', itemType: 'video', proxyUrl: null, highRes: undefined, highResUrl: undefined,
     sourceVideoUri: '', ingestSourceS3Bucket: '', ingestSourceFullPath: '', videoDurationMs: durationMs, mimirDetails };
 }
 // A Mimir timed transcript: { "0": { content, startTime, endTime } }, times in

@@ -58,8 +58,8 @@ function segmentDurationMs(media) {
 
 /**
  * Where the recording's segments are: s3://<generatedMediaLocationId><itemId>/
- * (for example generatedMediaLocationId 'mimir-kelda-wjla-3550-us-east-1/feeds/'
- * gives bucket 'mimir-kelda-wjla-3550-us-east-1', prefix 'feeds/<id>/').
+ * (for example generatedMediaLocationId 'mimir-kelda-stna-1234-us-east-1/feeds/'
+ * gives bucket 'mimir-kelda-stna-1234-us-east-1', prefix 'feeds/<id>/').
  * Returns { bucket, prefix } or null.
  */
 function liveSegmentLocation(item, itemId) {
