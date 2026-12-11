@@ -30,6 +30,21 @@ upgrade to that version; a version without it needs only a redeploy. The
   Claude 5.x models, which refuse one, or to Ergo, and gives Ergo 32,000 max
   tokens because its reasoning counts as output.
 
+### Changed
+
+- The deploy pipeline template (`scripts/deploy-pipeline.yaml`) is back
+  under CloudFormation's 51,200-byte `--template-body` limit (52,914 to
+  42,801 bytes), so the README and upgrade-guide `create-stack` /
+  `update-stack` commands work again. The build's parameter steps that run
+  after the clone (seed, add new keys, pin existing secrets,
+  `MSAI_PARAM_OVERRIDES`, the compact SSM save) moved into
+  `scripts/pipeline/`, with the same logs, ordering and exit codes, and the
+  repeated "Seeds SSM on the first build only" note in each parameter
+  description is one note in the template description. This template needs a
+  `GitBranch` at this release or later; a build on an older branch stops
+  with a message. An older pipeline template deploying this release keeps
+  using its own inline steps.
+
 ### Fixed
 
 - Existing deployments now pick up new pipeline stack parameters. The

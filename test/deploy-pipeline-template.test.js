@@ -7,7 +7,9 @@
 // secrets (*SecretArn) must reach the build only as secret references and
 // never be written to parameters.json. There is no YAML parser in the root
 // dependencies, so the template is read with patterns that rely on its
-// two-space layout, and the buildspec's node scripts are run as they are.
+// two-space layout. The buildspec's steps after the clone are repo scripts
+// (scripts/pipeline/), run here from a test dir as the build runs them from
+// the clone; shell steps run in bash with aws and curl as shell functions.
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -76,30 +78,21 @@ const toParamKey = (ctx) => CDK_JSON_SETTINGS[ctx] || ctx.charAt(0).toUpperCase(
 // MSAI_PARAM_OVERRIDES) only when the pipeline logs ask for it.
 const NOT_ON_STACK = ['embeddingsFilterFieldKey'];
 
-// The shared stack-parameter table both node -e scripts start with, as the
-// shell expands "$STACK_PARAMS_JS" into them.
-const STACK_PARAMS_JS = template.match(/^ +export STACK_PARAMS_JS="\n([\s\S]*?)\n +"$/m)[1];
+// The repo scripts the buildspec runs after the clone.
+const PIPELINE = path.join(root, 'scripts', 'pipeline');
+const SEED = 'seed-params.js';
+const PIN = 'apply-params.js';
+const SSM_CONFIG = 'ssm-config.js';
+// Puts scripts/pipeline/ into `dir`, as the clone has it.
+const withPipelineScripts = (dir) => fs.cpSync(PIPELINE, path.join(dir, 'scripts', 'pipeline'), { recursive: true });
 
-// The buildspec's node -e script whose body contains `marker`.
-function buildspecScript(marker) {
-  const at = template.indexOf(marker);
-  assert.ok(at > 0, marker);
-  const start = template.lastIndexOf('node -e "', at) + 'node -e "'.length;
-  const end = template.indexOf('\n', template.indexOf('"\n', at));
-  const script = template.slice(start, template.lastIndexOf('"', end)) + '\n';
-  assert.ok(script.startsWith('$STACK_PARAMS_JS\n'), `${marker}: script starts with the shared table`);
-  return STACK_PARAMS_JS + script.slice('$STACK_PARAMS_JS'.length);
-}
-const SEED = 'Seed every key the app';
-const PIN = 'const pins = [';
-
-// Runs a buildspec script in `dir` (holding parameters.json); returns its
+// Runs a pipeline script in `dir` (holding parameters.json); returns its
 // stdout. The build runs in the repo clone, so parameters.example.json is
 // there; copy the repo's unless the test wrote its own.
-const run = (dir, marker, env) => {
+const run = (dir, script, env) => {
   const ex = path.join(dir, 'parameters.example.json');
   if (!fs.existsSync(ex)) fs.copyFileSync(path.join(root, 'parameters.example.json'), ex);
-  return execFileSync(process.execPath, ['-e', buildspecScript(marker)],
+  return execFileSync(process.execPath, [path.join(PIPELINE, script)],
     { cwd: dir, env: { PATH: process.env.PATH, ...env } }).toString();
 };
 const readParams = (dir) => Object.fromEntries(JSON.parse(fs.readFileSync(path.join(dir, 'parameters.json'), 'utf-8'))
@@ -311,12 +304,8 @@ describe('deploy-pipeline.yaml buildspec', () => {
     }
   });
 
-  it('the shared table survives the shell as exported, and names each parameter\'s build variable', () => {
-    const block = template.match(/^( +)export STACK_PARAMS_JS="\n[\s\S]*?\n\1"$/m)[0].replace(/^ +/gm, '');
-    const script = `${block}\nnode -e "$STACK_PARAMS_JS\nprocess.stdout.write(JSON.stringify(STACK_PARAMS))"`;
-    const r = require('node:child_process').spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH } });
-    assert.equal(r.status, 0, r.stderr.toString());
-    const table = JSON.parse(r.stdout.toString());
+  it('the shared table (scripts/pipeline/stack-params.js) has every example key and names each parameter\'s build variable', () => {
+    const { STACK_PARAMS: table } = require(path.join(PIPELINE, 'stack-params.js'));
     assert.deepEqual(Object.keys(table).sort(), Object.keys(exampleValues).sort());
     for (const [key, [envName]] of Object.entries(table)) assert.equal(envName, envFromParam[key], key);
   });
@@ -541,12 +530,11 @@ describe('deploy-pipeline.yaml ManageAccountSettings', () => {
 // SSM config save. A Standard parameter holds 4096 characters: the saved
 // config keeps keys and values only, compact, and a failed save fails the build.
 describe('deploy-pipeline.yaml SSM config save', () => {
-  const js = template.match(/^ {14}SSM_CONFIG_JS: "(.*)"$/m)[1];
   const compact = (entries) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-ssm-'));
     try {
       fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(entries, null, 2));
-      return execFileSync(process.execPath, ['-e', js], { cwd: dir }).toString();
+      return execFileSync(process.execPath, [path.join(PIPELINE, SSM_CONFIG)], { cwd: dir }).toString();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -591,16 +579,17 @@ describe('deploy-pipeline.yaml SSM config save', () => {
   });
 
   // Both put-parameter steps, run as the buildspec runs them with a stub aws CLI.
-  const saveBlocks = [...template.matchAll(/^( +)if ! node -e "\$SSM_CONFIG_JS"[\s\S]*?^\1fi$/gm)].map((m) => m[0]);
+  const saveBlocks = [...template.matchAll(/^( +)if ! node scripts\/pipeline\/ssm-config\.js [\s\S]*?^\1fi$/gm)].map((m) => m[0]);
   // aws is a shell function, so no real AWS CLI can run whatever PATH holds.
   const runSave = (block, awsScript, entries = example) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-save-'));
     try {
       fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(entries, null, 2));
+      withPipelineScripts(dir);
       // The buildspec writes the compact config to /tmp; keep the test's own copy in dir.
       const script = `aws() { ${awsScript}\n}\n${block.replaceAll('/tmp/ssm-config.json', 'ssm-config.json')}\necho SAVED-OK`;
       const r = require('node:child_process').spawnSync('bash', ['-c', script], {
-        cwd: dir, env: { PATH: process.env.PATH, SSM_CONFIG_JS: js, SSM_CONFIG_PARAM: '/MimirSagaReframer/DeploymentConfig/parameters' },
+        cwd: dir, env: { PATH: process.env.PATH, SSM_CONFIG_PARAM: '/MimirSagaReframer/DeploymentConfig/parameters' },
       });
       const got = fs.existsSync(path.join(dir, 'got.json')) ? fs.readFileSync(path.join(dir, 'got.json'), 'utf-8') : '';
       return { status: r.status, out: r.stdout.toString() + r.stderr.toString(), got };
@@ -633,7 +622,7 @@ describe('deploy-pipeline.yaml SSM config save', () => {
   it('post_build saves the config before the smoke tests, and skips them after a failed build', () => {
     const post = template.slice(template.indexOf('            post_build:'));
     assert.match(post, /if \[ "\$CODEBUILD_BUILD_SUCCEEDING" = "0" \]; then\n\s+echo "Build failed: skipping the Saga and Mimir API smoke tests"\n\s+else\n\s+bash scripts\/saga-smoke-test\.sh; SAGA_SMOKE=\$\?\n\s+bash scripts\/mimir-smoke-test\.sh && \[ "\$SAGA_SMOKE" = 0 \]\n/);
-    assert.ok(post.indexOf('if ! node -e "$SSM_CONFIG_JS"') < post.indexOf('bash scripts/saga-smoke-test.sh'));
+    assert.ok(post.indexOf('if ! node scripts/pipeline/ssm-config.js ') < post.indexOf('bash scripts/saga-smoke-test.sh'));
     assert.ok(post.indexOf('bash scripts/saga-smoke-test.sh') < post.indexOf('bash scripts/mimir-smoke-test.sh'));
   });
 
@@ -651,10 +640,11 @@ describe('deploy-pipeline.yaml SSM config save', () => {
       fs.mkdirSync(path.join(dir, 'scripts'));
       fs.writeFileSync(path.join(dir, 'scripts', 'saga-smoke-test.sh'), `echo SAGA-SMOKE-RAN; exit ${sagaExit}\n`);
       fs.writeFileSync(path.join(dir, 'scripts', 'mimir-smoke-test.sh'), `echo MIMIR-SMOKE-RAN; exit ${mimirExit}\n`);
+      withPipelineScripts(dir);
       const aws = 'aws() { for a in "$@"; do case "$a" in file://*) cat "${a#file://}" > "$PROJECT_DIR/got.json";; esac; done; }';
       const run = blocks.map((b) => `( ${b.replaceAll('/tmp/ssm-config.json', '"$PROJECT_DIR/ssm-config.json"')}\n) || exit 1`).join('\n');
       const r = require('node:child_process').spawnSync('bash', ['-c', `${aws}\n${run}\necho POST-OK`], {
-        cwd: dir, env: { PATH: process.env.PATH, PROJECT_DIR: dir, CODEBUILD_BUILD_SUCCEEDING: '1', ACRONYM: 'MSAI', SSM_CONFIG_JS: js, SSM_CONFIG_PARAM: '/MimirSagaReframer/DeploymentConfig/parameters' },
+        cwd: dir, env: { PATH: process.env.PATH, PROJECT_DIR: dir, CODEBUILD_BUILD_SUCCEEDING: '1', ACRONYM: 'MSAI', SSM_CONFIG_PARAM: '/MimirSagaReframer/DeploymentConfig/parameters' },
       });
       const out = r.stdout.toString() + r.stderr.toString();
       const got = JSON.parse(fs.readFileSync(path.join(dir, 'got.json'), 'utf-8'));
@@ -678,5 +668,99 @@ describe('deploy-pipeline.yaml SSM config save', () => {
     const r = runPost(0, 0);
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /SAGA-SMOKE-RAN[\s\S]*MIMIR-SMOKE-RAN[\s\S]*Deployment Complete[\s\S]*POST-OK/);
+  });
+});
+
+// The README and the upgrade guide deploy the template with
+// `--template-body file://deploy-pipeline.yaml`, which CloudFormation refuses
+// above 51,200 bytes.
+describe('deploy-pipeline.yaml size', () => {
+  const LIMIT = 51200;
+  const WARN_AT = 46000;
+  it(`fits the ${LIMIT}-byte --template-body limit`, (t) => {
+    const bytes = Buffer.byteLength(template, 'utf-8');
+    assert.ok(bytes <= LIMIT, `scripts/deploy-pipeline.yaml is ${bytes} bytes; --template-body allows ${LIMIT}`);
+    if (bytes > WARN_AT) t.diagnostic(`WARNING: scripts/deploy-pipeline.yaml is ${bytes} bytes, ${LIMIT - bytes} under the ${LIMIT}-byte limit`);
+  });
+});
+
+// pre_build after the clone, run as CodeBuild runs it (stop at the first
+// failing command) in a test dir standing in for the clone, with aws as a
+// shell function: get-parameter answers with `saved` (or fails), and
+// put-parameter keeps the file it is given.
+describe('deploy-pipeline.yaml pre_build', () => {
+  const pre = template.slice(template.indexOf('            pre_build:'), template.indexOf('            build:'));
+  const commands = pre.split(/^ {16}- \|\n/m).slice(1)
+    .map((b) => b.split('\n').filter((l) => l.startsWith(' '.repeat(18)) || l === '').map((l) => l.slice(18)).join('\n'));
+
+  it('runs the repo scripts after the clone, in order', () => {
+    assert.equal(commands.length, 4);
+    assert.match(commands[0], /git clone --depth 1 --branch "\$GIT_BRANCH"/);
+    const at = (s) => pre.indexOf(s);
+    assert.ok(at('git clone') < at('node scripts/pipeline/seed-params.js'));
+    assert.ok(at('node scripts/pipeline/seed-params.js') < at('node scripts/pipeline/ssm-config.js'));
+    assert.ok(at('node scripts/pipeline/ssm-config.js') < at('node scripts/pipeline/apply-params.js'));
+    for (const f of ['seed-params.js', 'ssm-config.js', 'apply-params.js']) assert.ok(fs.existsSync(path.join(PIPELINE, f)), f);
+    assert.doesNotMatch(template, /STACK_PARAMS_JS|SSM_CONFIG_JS/);
+  });
+
+  const runPre = (env, { saved, scripts = true } = {}) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-pre-'));
+    try {
+      fs.copyFileSync(path.join(root, 'parameters.example.json'), path.join(dir, 'parameters.example.json'));
+      fs.writeFileSync(path.join(dir, 'cdk.json'), JSON.stringify({ context: {} }));
+      if (scripts) withPipelineScripts(dir);
+      if (saved) fs.writeFileSync(path.join(dir, 'saved.json'), JSON.stringify(saved));
+      const aws = [
+        'aws() { echo "$*" >> "$PROJECT_DIR/aws-calls.log"; case "$1 $2" in',
+        '  "ssm get-parameter") [ -f "$PROJECT_DIR/saved.json" ] && cat "$PROJECT_DIR/saved.json";;',
+        '  "ssm put-parameter") for a in "$@"; do case "$a" in file://*) cat "${a#file://}" > "$PROJECT_DIR/got.json";; esac; done;;',
+        '  *) return 1;; esac; }',
+        'curl() { return 1; }',
+      ].join('\n');
+      const steps = commands.slice(1).map((b) => `( ${b.replaceAll('/tmp/ssm-config.json', '"$PROJECT_DIR/ssm-config.json"')}\n) || exit 1`).join('\n');
+      const r = require('node:child_process').spawnSync('bash', ['-c', `${aws}\n${steps}\necho PRE-OK`], {
+        cwd: dir,
+        env: { PATH: process.env.PATH, PROJECT_DIR: dir, GIT_BRANCH: 'v1.3.4', MSAI_PRODUCT_NAME: 'Mimir Saga AI', MSAI_PARAM_OVERRIDES: '{}', SSM_CONFIG_PARAM: '/MimirSagaAI/DeploymentConfig/parameters', ...env },
+      });
+      const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf-8') : '');
+      return { status: r.status, out: r.stdout.toString() + r.stderr.toString(), params: read('parameters.json'), got: read('got.json'), calls: read('aws-calls.log') };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const keys = { MimirApiKey: 'pasted-mimir-key-value', SagaApiKey: 'pasted-saga-key-value', SagaApiUrl: 'https://saga.example/v1' };
+
+  it('first build seeds parameters.json, saves the compact config to SSM, then applies the per-build step', () => {
+    const r = runPre(buildEnv({ ...keys, VideoModelId: 'us.amazon.nova-2-lite-v1:0' }));
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /No SSM config found, seeding from CloudFormation parameters\nConfiguration seeded to SSM \(SecureString\)\nNo overrides to apply\nPRE-OK/);
+    const values = Object.fromEntries(JSON.parse(r.params).map((p) => [p.ParameterKey, p.ParameterValue]));
+    assert.equal(values.VideoModelId, 'us.amazon.nova-2-lite-v1:0');
+    assert.equal(values.MimirApiKey, keys.MimirApiKey);
+    assert.deepEqual(JSON.parse(r.got), JSON.parse(r.params).map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
+    for (const v of [keys.MimirApiKey, keys.SagaApiKey]) assert.ok(!r.out.includes(v), 'a key value was logged');
+  });
+
+  it('first build without the API keys fails before seeding', () => {
+    const r = runPre(buildEnv());
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /ERROR: First deploy requires MimirApiKey/);
+    assert.equal(r.got, '');
+  });
+
+  it('a later build restores the saved config and adds a key it lacks from the stack', () => {
+    const saved = example.filter((p) => p.ParameterKey !== 'AgentModelId').map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue }));
+    const r = runPre(buildEnv({ ...keys, AgentModelId: 'us.anthropic.claude-haiku-5-5' }), { saved });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /Restored parameters\.json from SSM\nAdding parameter \(stack, new key\): AgentModelId\nparameters\.json updated with overrides\nPRE-OK/);
+    assert.doesNotMatch(r.calls, /put-parameter/, 'pre_build saves nothing on a later build; post_build does');
+  });
+
+  it('a branch without scripts/pipeline/ (older than this template) stops before reading SSM', () => {
+    const r = runPre(buildEnv(keys), { scripts: false });
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /ERROR: v1\.3\.4 has no scripts\/pipeline\/ \(added in v1\.4\.0\)\. Deploy it with the deploy-pipeline\.yaml of its own release\./);
+    assert.equal(r.calls, '');
   });
 });

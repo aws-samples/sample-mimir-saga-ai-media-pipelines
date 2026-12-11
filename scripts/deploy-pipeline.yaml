@@ -7,7 +7,9 @@ Description: >
   code and redeploy. Configuration (parameters.json) is persisted in an SSM
   SecureString parameter so subsequent builds are idempotent. API keys are
   stored in Secrets Manager and referenced by the CodeBuild project, so no
-  key value appears in the project definition.
+  key value appears in the project definition. Stack parameters seed SSM on
+  the first build; a later build takes only a key the saved config lacks, so
+  change a saved value with MSAI_PARAM_OVERRIDES (see README).
 
 Metadata:
   AWS::CloudFormation::Interface:
@@ -263,8 +265,7 @@ Parameters:
       Leave blank to derive it from the same Mimir public config at deploy
       time (clientConfig.appClientId). Comma-separated Mimir app client IDs
       (the ID token's 'aud' claim). The client is shared by all tenants in a
-      Mimir region, so this is not a tenant check. Seeds SSM on the first
-      build only; later, change it with MSAI_PARAM_OVERRIDES.
+      Mimir region, so this is not a tenant check.
 
   MimirAllowedTenant:
     Type: String
@@ -300,8 +301,7 @@ Parameters:
       bucket (templates/<prefix>-1080x1920-9x16.json and the 1x1 / 4x5
       files). Default graphics-overlay is the reference template every deploy
       uploads. Use your own name (e.g. my-station) for a customer template
-      you upload yourself, so the deploy never overwrites it. Seeds SSM on
-      the first build only; later, change it with MSAI_PARAM_OVERRIDES.
+      you upload yourself, so the deploy never overwrites it.
 
   # Same check as lib/source-media-buckets.ts.
   SourceMediaBucketArns:
@@ -315,8 +315,7 @@ Parameters:
       (comma-separated bucket ARNs, no spaces; '*' and '?' allowed in the
       bucket name, e.g. arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*).
       Five roles get s3:GetObject on <arn>/* only. Blank = no grant: they
-      stage the Mimir proxy. Seeds SSM on the first build only; later, change
-      it with MSAI_PARAM_OVERRIDES.
+      stage the Mimir proxy.
 
   VideoModelId:
     Type: String
@@ -328,8 +327,7 @@ Parameters:
       us.amazon.nova-pro-v1:0 is Amazon Nova Pro (default);
       us.amazon.nova-2-lite-v1:0 is Amazon Nova 2 Lite (lower cost). Both are
       US cross-Region inference profiles. Story research, graphics
-      classification and the agents keep their own models. Seeds SSM on the
-      first build only; later, change it with MSAI_PARAM_OVERRIDES.
+      classification and the agents keep their own models.
 
   AgentModelId:
     Type: String
@@ -346,12 +344,9 @@ Parameters:
       Sonnet 5.5; us.anthropic.claude-haiku-5-5 is Claude Haiku 5.5 (lowest
       cost); us.amazon.ergo-1.0 is Amazon Ergo 1.0 (open weights; the account
       must have Amazon Bedrock access to Ergo). All are US cross-Region
-      inference profiles. Seeds SSM on the first build only; later, change it
-      with MSAI_PARAM_OVERRIDES.
+      inference profiles.
 
-  # Each setting below seeds parameters.json (and so SSM) on the first build
-  # only (or a later build whose saved config lacks the key), like the ones
-  # above. Defaults are the app's own defaults, so a deploy with them behaves
+  # Defaults below are the app's own defaults, so a deploy with them behaves
   # exactly as a deploy without the setting.
   EnableSagaFeeds:
     Type: String
@@ -363,8 +358,7 @@ Parameters:
       Set to 'false' when feeds run elsewhere; deploy.sh then skips
       SagaFeedsStack. Switching an existing deployment to 'false' does not
       delete SagaFeedsStack (delete it in CloudFormation) and keeps the
-      feed-items table (RETAIN). Seeds SSM on the first build only; later,
-      change it with MSAI_PARAM_OVERRIDES.
+      feed-items table (RETAIN).
 
   ManageAccountSettings:
     Type: String
@@ -376,7 +370,7 @@ Parameters:
       settings alone. 'true' sets up the account-wide settings: Bedrock
       invocation logging (bucket, log group, role), Transaction Search (log
       group, resource policy), the API Gateway CloudWatch role and the
-      MediaConvert queue in us-west-2. Seeds SSM on the first build only.
+      MediaConvert queue in us-west-2.
 
   AlarmTopicArn:
     Type: String
@@ -388,8 +382,7 @@ Parameters:
       CloudWatch alarm per state machine). Blank creates the topic
       <prefix>-state-machine-alarms with no subscriptions: subscribe to it to
       be told about failed runs. An existing topic's policy must let
-      cloudwatch.amazonaws.com publish to it. Seeds SSM on the first build
-      only; later, change it with MSAI_PARAM_OVERRIDES.
+      cloudwatch.amazonaws.com publish to it.
 
   EnableEmbeddingsWebhook:
     Type: String
@@ -398,8 +391,7 @@ Parameters:
     Description: >
       When 'true', the deploy registers the Mimir 'Embed Video Content'
       webhook so new video items are embedded automatically. 'false'
-      registers none (an existing one is removed on deploy). Seeds SSM on the
-      first build only; later, change it with MSAI_PARAM_OVERRIDES.
+      registers none (an existing one is removed on deploy).
 
   EmbeddingsFilterField:
     Type: String
@@ -408,7 +400,7 @@ Parameters:
       Optional. Mimir metadata fieldId (from the metadata form definition, not
       the UI label), e.g. Station, that decides which video items get
       embeddings. Set together with EmbeddingsFilterValues, or leave both
-      blank to embed every video item. Seeds SSM on the first build only.
+      blank to embed every video item.
 
   EmbeddingsFilterValues:
     Type: String
@@ -416,8 +408,7 @@ Parameters:
     Description: >
       Optional. Comma-separated values of EmbeddingsFilterField to embed, e.g.
       STATION1 or STATION1,STATION2. Exact, case-sensitive match on the stored
-      field value. One Mimir webhook is registered per value. Seeds SSM on the
-      first build only.
+      field value. One Mimir webhook is registered per value.
 
   RoughCutEmbedConcurrency:
     Type: Number
@@ -429,8 +420,6 @@ Parameters:
       no embeddings yet. Bedrock allows 30 concurrent Nova 2 Multimodal
       Embeddings async jobs per account and Region (not adjustable), shared
       with the Embed Video Content pipeline; the default 10 leaves 20 for it.
-      Seeds SSM on the first build only; later, change it with
-      MSAI_PARAM_OVERRIDES.
 
   PollyEngine:
     Type: String
@@ -440,7 +429,7 @@ Parameters:
       Amazon Polly engine for AI voice-over narration: generative (default,
       most natural), neural (about half the cost), long-form (us-east-1 only)
       or standard. If the voice has no variant on this engine, narration falls
-      back to neural Matthew. Seeds SSM on the first build only.
+      back to neural Matthew.
 
   PollyVoiceId:
     Type: String
@@ -449,7 +438,7 @@ Parameters:
       Amazon Polly voice ID for AI voice-over narration (default Stephen). Must
       support PollyEngine. For about half the cost use Matthew with the neural
       engine. A cloned (custom) voice ID also works with the generative
-      engine. Seeds SSM on the first build only.
+      engine.
 
   # Validated by the app at synth (lib/cost-allocation.ts), not here.
   CostAllocationTags:
@@ -461,8 +450,6 @@ Parameters:
       Key=Value,Key2=Value2 or a JSON object, e.g. CostCenter=1234. At most
       48 tags; no aws: prefix. Activate the keys in the payer account's
       Billing console (Cost allocation tags) to see them in Cost Explorer.
-      Seeds SSM on the first build only; later, change it with
-      MSAI_PARAM_OVERRIDES.
 
   WorkflowTagKey:
     Type: String
@@ -470,8 +457,7 @@ Parameters:
     Description: >
       Key of the workflow cost allocation tag: each resource, inference
       profile and job gets the workflow that owns it as the value (e.g.
-      rough-cut, summarize, shared). 'none' turns the tag off. Seeds SSM on
-      the first build only; later, change it with MSAI_PARAM_OVERRIDES.
+      rough-cut, summarize, shared). 'none' turns the tag off.
 
   EnableBedrockInferenceProfiles:
     Type: String
@@ -482,7 +468,7 @@ Parameters:
       profile per workflow and model, and the pipeline calls the models
       through them so Bedrock spend carries the tags. Set to 'false' in a
       Region or account without application inference profiles; the models
-      are then called by model id. Seeds SSM on the first build only.
+      are then called by model id.
 
   RepoUrl:
     Type: String
@@ -769,9 +755,6 @@ Resources:
           env:
             variables:
               PROJECT_DIR: /codebuild/output/src/sample-mimir-saga-ai-media-pipelines
-              # parameters.json as saved to SSM: keys and values only, compact
-              # (a Standard parameter holds 4096 characters).
-              SSM_CONFIG_JS: "const p=JSON.parse(require('fs').readFileSync('parameters.json'));process.stdout.write(JSON.stringify(p.map(({ParameterKey,ParameterValue})=>({ParameterKey,ParameterValue}))))"
 
           phases:
             install:
@@ -822,59 +805,14 @@ Resources:
                     fs.writeFileSync('cdk.json', JSON.stringify(cdk, null, 2));
                   "
 
-                # ParameterKey -> [build variable, value when blank], for the
-                # first-build seeding and for keys a saved config lacks.
-                - |
-                  export STACK_PARAMS_JS="
-                    const STACK_PARAMS = {
-                      MimirApiKey: ['MSAI_MIMIR_API_KEY', ''],
-                      SagaApiKey: ['MSAI_SAGA_API_KEY', ''],
-                      SagaApiUrl: ['MSAI_SAGA_API_URL', ''],
-                      MimirApiKeySecretArn: ['MSAI_MIMIR_API_KEY_SECRET_ARN', ''],
-                      SagaApiKeySecretArn: ['MSAI_SAGA_API_KEY_SECRET_ARN', ''],
-                      SagaApiUrlSecretArn: ['MSAI_SAGA_API_URL_SECRET_ARN', ''],
-                      SecretsKmsKeyArns: ['MSAI_SECRETS_KMS_KEY_ARNS', ''],
-                      MimirInstance: ['MSAI_MIMIR_INSTANCE', ''],
-                      SummaryFieldName: ['MSAI_SUMMARY_FIELD', ''],
-                      MimirAllowedIssuer: ['MSAI_ALLOWED_ISSUER', ''],
-                      MimirAllowedAudience: ['MSAI_ALLOWED_AUDIENCE', ''],
-                      MimirAllowedTenant: ['MSAI_ALLOWED_TENANT', ''],
-                      EnableTranscribeFallback: ['MSAI_TRANSCRIBE_FALLBACK', 'true'],
-                      GraphicsTemplatePrefix: ['MSAI_GRAPHICS_TEMPLATE_PREFIX', 'graphics-overlay'],
-                      SourceMediaBucketArns: ['MSAI_SOURCE_MEDIA_BUCKET_ARNS', ''],
-                      VideoModelId: ['MSAI_VIDEO_MODEL_ID', 'us.amazon.nova-pro-v1:0'],
-                      AgentModelId: ['MSAI_AGENT_MODEL_ID', 'us.anthropic.claude-sonnet-4-6'],
-                      EnableSagaFeeds: ['MSAI_ENABLE_SAGA_FEEDS', 'true'],
-                      ManageAccountSettings: ['MSAI_MANAGE_ACCOUNT_SETTINGS', 'true'],
-                      AlarmTopicArn: ['MSAI_ALARM_TOPIC_ARN', ''],
-                      EnableEmbeddingsWebhook: ['MSAI_ENABLE_EMBEDDINGS_WEBHOOK', 'true'],
-                      EmbeddingsFilterField: ['MSAI_EMBEDDINGS_FILTER_FIELD', ''],
-                      EmbeddingsFilterValues: ['MSAI_EMBEDDINGS_FILTER_VALUES', ''],
-                      RoughCutEmbedConcurrency: ['MSAI_ROUGH_CUT_EMBED_CONCURRENCY', '10'],
-                      PollyEngine: ['MSAI_POLLY_ENGINE', 'generative'],
-                      PollyVoiceId: ['MSAI_POLLY_VOICE_ID', 'Stephen'],
-                      CostAllocationTags: ['MSAI_COST_ALLOCATION_TAGS', ''],
-                      WorkflowTagKey: ['MSAI_WORKFLOW_TAG_KEY', 'MimirSagaWorkflow'],
-                      EnableBedrockInferenceProfiles: ['MSAI_ENABLE_BEDROCK_INFERENCE_PROFILES', 'true'],
-                    };
-                    // A value kept in an existing secret is not copied: the
-                    // ARN goes into parameters.json instead.
-                    const HELD_IN_SECRET = {
-                      MimirApiKey: 'MSAI_MIMIR_API_KEY_SECRET_ARN',
-                      SagaApiKey: 'MSAI_SAGA_API_KEY_SECRET_ARN',
-                      SagaApiUrl: 'MSAI_SAGA_API_URL_SECRET_ARN',
-                    };
-                    const stackValue = (key) => {
-                      const [envName, fallback] = STACK_PARAMS[key];
-                      if (HELD_IN_SECRET[key] && process.env[HELD_IN_SECRET[key]]) return '';
-                      return process.env[envName] || fallback;
-                    };
-                  "
-
                 # Restore parameters.json from SSM (SecureString), or seed it
                 # from the CloudFormation parameters on first run.
                 - |
                   cd "$PROJECT_DIR"
+                  if [ ! -f scripts/pipeline/apply-params.js ]; then
+                    echo "ERROR: $GIT_BRANCH has no scripts/pipeline/ (added in v1.4.0). Deploy it with the deploy-pipeline.yaml of its own release."
+                    exit 1
+                  fi
                   SAVED_PARAMS=$(aws ssm get-parameter --name "$SSM_CONFIG_PARAM" --with-decryption --query "Parameter.Value" --output text 2>/dev/null || echo "")
                   if [ -n "$SAVED_PARAMS" ] && [ "$SAVED_PARAMS" != "None" ]; then
                     echo "$SAVED_PARAMS" > parameters.json
@@ -890,16 +828,8 @@ Resources:
                       exit 1
                     fi
                     cp parameters.example.json parameters.json
-                    node -e "$STACK_PARAMS_JS
-                      const fs = require('fs');
-                      const params = JSON.parse(fs.readFileSync('parameters.json'));
-                      // Seed every key the app's example has from its stack parameter.
-                      for (const p of params) {
-                        if (STACK_PARAMS[p.ParameterKey]) p.ParameterValue = stackValue(p.ParameterKey);
-                      }
-                      fs.writeFileSync('parameters.json', JSON.stringify(params, null, 2));
-                    "
-                    if ! node -e "$SSM_CONFIG_JS" > /tmp/ssm-config.json || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString \
+                    node scripts/pipeline/seed-params.js
+                    if ! node scripts/pipeline/ssm-config.js > /tmp/ssm-config.json || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString \
                       --value file:///tmp/ssm-config.json --overwrite \
                       --description "Deployment parameters - seeded by CodeBuild first run"; then
                       echo "ERROR: could not seed $SSM_CONFIG_PARAM ($(wc -c < /tmp/ssm-config.json) of 4096 chars)."
@@ -908,90 +838,12 @@ Resources:
                     echo "Configuration seeded to SSM (SecureString)"
                   fi
 
-                # Apply runtime parameter overrides from MSAI_PARAM_OVERRIDES.
-                #
-                # On second-and-later deploys, SSM is authoritative — the
-                # CloudFormation stack parameters only seed SSM on first
-                # deploy (above), and must not silently stomp operator fixes
-                # to the stored config (issue #32); only a key it lacks is
-                # added from the stack. To change a saved value, choose ONE of:
-                #
-                # 1. JSON override for a single build:
-                #    aws codebuild start-build --project-name <name> \
-                #      --environment-variables-override \
-                #        name=MSAI_PARAM_OVERRIDES,value='{"SummaryFieldName":"ai_summary"}',type=PLAINTEXT
-                #    Never put API keys in a PLAINTEXT override: override
-                #    values are stored on the build record. Use option 2.
-                #
-                # 2. Edit the SSM parameter directly (one-off correction):
-                #    aws ssm put-parameter --name "$SSM_CONFIG_PARAM" \
-                #      --type SecureString --value "$(cat parameters.json)" --overwrite
-                #    with keys and values only (4096 characters at most).
-                #
-                # 3. Delete the SSM parameter to re-seed from the stack
-                #    parameters on the next build (full reset).
+                # Add keys the saved config lacks from the stack, pin existing
+                # secrets, apply MSAI_PARAM_OVERRIDES (how to change a saved
+                # value: scripts/pipeline/apply-params.js).
                 - |
                   cd "$PROJECT_DIR"
-                  node -e "$STACK_PARAMS_JS
-                    const fs = require('fs');
-                    const params = JSON.parse(fs.readFileSync('parameters.json'));
-                    let changed = false;
-                    const apply = (paramKey, val, source) => {
-                      if (!val) return;
-                      const p = params.find(p => p.ParameterKey === paramKey);
-                      if (p && p.ParameterValue !== val) {
-                        console.log('Override (' + source + '): ' + paramKey + ' = ' + (paramKey.includes('Key') ? '***' : val));
-                        p.ParameterValue = val;
-                        changed = true;
-                      } else if (!p) {
-                        console.log('Adding parameter (' + source + '): ' + paramKey);
-                        params.push({ ParameterKey: paramKey, ParameterValue: val });
-                        changed = true;
-                      }
-                    };
-                    // Add a key the app knows but the saved config lacks (new in
-                    // a later release) from its stack parameter. Keys present
-                    // are never changed here; no value is logged.
-                    const known = new Set(JSON.parse(fs.readFileSync('parameters.example.json')).map(p => p.ParameterKey));
-                    for (const key of Object.keys(STACK_PARAMS)) {
-                      if (!known.has(key) || !process.env[STACK_PARAMS[key][0]] || params.some(p => p.ParameterKey === key)) continue;
-                      const value = stackValue(key);
-                      // No copy next to the existing secret the config reads.
-                      const arn = HELD_IN_SECRET[key] && params.find(p => p.ParameterKey === key + 'SecretArn');
-                      if (!value || (arn && arn.ParameterValue)) continue;
-                      console.log('Adding parameter (stack, new key): ' + key);
-                      params.push({ ParameterKey: key, ParameterValue: value });
-                      changed = true;
-                    }
-                    // Existing secrets named on the pipeline stack apply on every
-                    // build, not only the first: the stack points the build at
-                    // them, and parameters.json (so SSM) must keep no copy of a
-                    // value they hold. MSAI_PARAM_OVERRIDES below still wins.
-                    const pins = [
-                      ['MimirApiKeySecretArn', 'MSAI_MIMIR_API_KEY_SECRET_ARN', 'MimirApiKey'],
-                      ['SagaApiKeySecretArn', 'MSAI_SAGA_API_KEY_SECRET_ARN', 'SagaApiKey'],
-                      ['SagaApiUrlSecretArn', 'MSAI_SAGA_API_URL_SECRET_ARN', 'SagaApiUrl'],
-                    ];
-                    for (const [arnKey, envName, valueKey] of pins) {
-                      if (!process.env[envName]) continue;
-                      apply(arnKey, process.env[envName], 'stack');
-                      const v = params.find(p => p.ParameterKey === valueKey);
-                      if (v && v.ParameterValue) {
-                        console.log('Clearing ' + valueKey + ' (read from ' + arnKey + ')');
-                        v.ParameterValue = '';
-                        changed = true;
-                      }
-                    }
-                    if (pins.some(([, envName]) => process.env[envName])) apply('SecretsKmsKeyArns', process.env.MSAI_SECRETS_KMS_KEY_ARNS, 'stack');
-                    const overrides = JSON.parse(process.env.MSAI_PARAM_OVERRIDES || '{}');
-                    for (const [k, v] of Object.entries(overrides)) apply(k, v, 'JSON');
-                    if (changed) {
-                      fs.writeFileSync('parameters.json', JSON.stringify(params, null, 2));
-                      console.log('parameters.json updated with overrides');
-                    } else {
-                      console.log('No overrides to apply');
-                    }
-                  "
+                  node scripts/pipeline/apply-params.js
 
             build:
               commands:
@@ -1005,7 +857,7 @@ Resources:
                 - |
                   cd "$PROJECT_DIR"
                   if [ -f parameters.json ]; then
-                    if ! node -e "$SSM_CONFIG_JS" > /tmp/ssm-config.json || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString \
+                    if ! node scripts/pipeline/ssm-config.js > /tmp/ssm-config.json || ! aws ssm put-parameter --name "$SSM_CONFIG_PARAM" --type SecureString \
                       --value file:///tmp/ssm-config.json --overwrite \
                       --description "Deployment parameters - updated by deploy"; then
                       echo "ERROR: could not save parameters.json to $SSM_CONFIG_PARAM ($(wc -c < /tmp/ssm-config.json) of 4096 chars)."
