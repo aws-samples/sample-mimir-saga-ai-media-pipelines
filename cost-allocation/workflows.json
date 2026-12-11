@@ -89,16 +89,21 @@
     }
   },
   "bedrockProfiles": {
-    "description": "One application inference profile per workflow and model. 'model' is the model id the caller uses today (a system inference profile id such as us.amazon.nova-pro-v1:0, or a foundation model id); 'agent-model' means the rough-cut agent's configured model (CDK: AGENT_MODEL_ID, Terraform: var.agent_model_id). 'consumers' are the Lambdas (lambda:<key>) and AgentCore runtimes (agentcore:<key>) that receive the profile ARN in BEDROCK_INFERENCE_PROFILES. 'videoConsumers' are consumers that call the deployment's video model (CDK: videoModelId, Terraform: var.video_model_id): they get the profile only when 'model' is that video model. A profile with no consumer left is not created.",
+    "description": "One application inference profile per workflow and model. 'model' is the model id the caller uses today (a system inference profile id such as us.amazon.nova-pro-v1:0, or a foundation model id); 'agent-model' means the rough-cut agent's configured model (CDK: AGENT_MODEL_ID, Terraform: var.agent_model_id). 'consumers' are the Lambdas (lambda:<key>) and AgentCore runtimes (agentcore:<key>) that receive the profile ARN in BEDROCK_INFERENCE_PROFILES. 'videoConsumers' are consumers that call the deployment's video model (CDK: videoModelId, Terraform: var.video_model_id): they get the profile only when 'model' is that video model. 'headlineConsumers' are consumers that call the deployment's headline model (CDK: headlineModelId, Terraform: var.headline_model_id): they get the profile only when 'model' is that headline model. A profile with no consumer left is not created.",
     "profiles": {
       "summarize-nova-pro": { "workflow": "summarize", "model": "us.amazon.nova-pro-v1:0", "consumers": [], "videoConsumers": ["lambda:summarizer-handler-infra"] },
       "summarize-nova-2-lite": { "workflow": "summarize", "model": "us.amazon.nova-2-lite-v1:0", "consumers": [], "videoConsumers": ["lambda:summarizer-handler-infra"] },
       "chapterize-nova-pro": { "workflow": "chapterize", "model": "us.amazon.nova-pro-v1:0", "consumers": [], "videoConsumers": ["lambda:chapterize-handler"] },
       "chapterize-nova-2-lite": { "workflow": "chapterize", "model": "us.amazon.nova-2-lite-v1:0", "consumers": [], "videoConsumers": ["lambda:chapterize-handler"] },
       "story-research-nova-pro": { "workflow": "story-research", "model": "us.amazon.nova-pro-v1:0", "consumers": ["lambda:story-research-handler"] },
-      "reframe-graphics-nova-pro": { "workflow": "reframe-graphics", "model": "us.amazon.nova-pro-v1:0", "consumers": ["lambda:classify-category-handler"] },
-      "reframe-custom-nova-pro": { "workflow": "reframe-custom", "model": "us.amazon.nova-pro-v1:0", "consumers": ["lambda:classify-category-handler"], "videoConsumers": ["lambda:reframe-custom-scene-analysis-handler"] },
-      "reframe-custom-nova-2-lite": { "workflow": "reframe-custom", "model": "us.amazon.nova-2-lite-v1:0", "consumers": [], "videoConsumers": ["lambda:reframe-custom-scene-analysis-handler"] },
+      "reframe-graphics-nova-pro": { "workflow": "reframe-graphics", "model": "us.amazon.nova-pro-v1:0", "consumers": [], "headlineConsumers": ["lambda:classify-category-handler"] },
+      "reframe-graphics-nova-2-lite": { "workflow": "reframe-graphics", "model": "us.amazon.nova-2-lite-v1:0", "consumers": [], "headlineConsumers": ["lambda:classify-category-handler"] },
+      "reframe-graphics-gpt-6-2-sol": { "workflow": "reframe-graphics", "model": "us.openai.gpt-6.2-sol", "consumers": [], "headlineConsumers": ["lambda:classify-category-handler"] },
+      "reframe-graphics-haiku-5-5": { "workflow": "reframe-graphics", "model": "us.anthropic.claude-haiku-5-5", "consumers": [], "headlineConsumers": ["lambda:classify-category-handler"] },
+      "reframe-custom-nova-pro": { "workflow": "reframe-custom", "model": "us.amazon.nova-pro-v1:0", "consumers": [], "videoConsumers": ["lambda:reframe-custom-scene-analysis-handler"], "headlineConsumers": ["lambda:classify-category-handler"] },
+      "reframe-custom-nova-2-lite": { "workflow": "reframe-custom", "model": "us.amazon.nova-2-lite-v1:0", "consumers": [], "videoConsumers": ["lambda:reframe-custom-scene-analysis-handler"], "headlineConsumers": ["lambda:classify-category-handler"] },
+      "reframe-custom-gpt-6-2-sol": { "workflow": "reframe-custom", "model": "us.openai.gpt-6.2-sol", "consumers": [], "headlineConsumers": ["lambda:classify-category-handler"] },
+      "reframe-custom-haiku-5-5": { "workflow": "reframe-custom", "model": "us.anthropic.claude-haiku-5-5", "consumers": [], "headlineConsumers": ["lambda:classify-category-handler"] },
       "rough-cut-agent-model": { "workflow": "rough-cut", "model": "agent-model", "consumers": ["agentcore:rough-cut-agent"] },
       "rough-cut-nova-pro": { "workflow": "rough-cut", "model": "us.amazon.nova-pro-v1:0", "consumers": ["agentcore:rough-cut-agent"] },
       "saga-feeds-nova-pro": { "workflow": "saga-feeds", "model": "amazon.nova-pro-v1:0", "consumers": ["agentcore:xml-processor-agent"] }

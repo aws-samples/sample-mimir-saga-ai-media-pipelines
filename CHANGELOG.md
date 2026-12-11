@@ -14,6 +14,14 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Upgrade steps
+
+- **Pipeline template changed: yes** (the new `HeadlineModelId` parameter,
+  whose default keeps Nova Pro). Update the pipeline stack to pick another
+  headline model; a stack left on an older template keeps Nova Pro. The
+  first build adds `HeadlineModelId` to the saved config from the stack
+  parameter. See [docs/UPGRADING.md](docs/UPGRADING.md#v150).
+
 ### Added
 
 - **Claude Opus 5.5 for the Rough Cut agent.** `AgentModelId` (Terraform
@@ -25,6 +33,19 @@ upgrade to that version; a version without it needs only a redeploy. The
   tokens count against those 16,000. It refuses a forced tool choice; the
   agent never forces one. Update the pipeline stack to see the new value in
   the `AgentModelId` list.
+- **The Reframe + Graphics headline model is a setting.** `HeadlineModelId`
+  (Terraform `headline_model_id`, CDK context `headlineModelId`) picks the
+  model that writes the overlay lines (category, kicker, headline, location)
+  for Reframe + Graphics and Reframe Custom: `us.amazon.nova-pro-v1:0`
+  (default, as before), `us.amazon.nova-2-lite-v1:0`, `us.openai.gpt-6.2-sol`
+  or `us.anthropic.claude-haiku-5-5`. GPT Sol and Claude Haiku 5.5 get no
+  temperature (both refuse one) and 2,048 output tokens instead of 256,
+  because their reasoning counts against the output tokens; Claude Haiku 5.5
+  thinks at the lowest effort. The handler now reads the reply text after a
+  reasoning block instead of only the first block. With inference profiles
+  on, each workflow gets a profile named after the chosen model, so the
+  headline calls stay cost-allocated. The saved pipeline config grows by one
+  key; its worst case is 3,747 characters, split across the two parameters.
 
 ## [1.4.1] - 2026-12-11
 

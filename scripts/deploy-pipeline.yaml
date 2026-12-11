@@ -50,6 +50,7 @@ Metadata:
           - StagedMediaRetentionDays
           - VideoModelId
           - AgentModelId
+          - HeadlineModelId
           - EnableSagaFeeds
           - ManageAccountSettings
           - AlarmTopicArn
@@ -124,6 +125,8 @@ Metadata:
         default: "Video Model (Summarize, Chapterize, Reframe Custom)"
       AgentModelId:
         default: "Rough Cut Agent Model"
+      HeadlineModelId:
+        default: "Headline Model (Reframe + Graphics)"
       EnableSagaFeeds:
         default: "Enable Saga Wire Feeds"
       ManageAccountSettings:
@@ -391,6 +394,21 @@ Parameters:
       must have Amazon Bedrock access to Ergo);
       us.anthropic.claude-opus-5-5 is Claude Opus 5.5 (highest cost). All are
       US cross-Region inference profiles.
+
+  HeadlineModelId:
+    Type: String
+    Default: 'us.amazon.nova-pro-v1:0'
+    AllowedValues:
+      - 'us.amazon.nova-pro-v1:0'
+      - 'us.amazon.nova-2-lite-v1:0'
+      - 'us.openai.gpt-6.2-sol'
+      - 'us.anthropic.claude-haiku-5-5'
+    Description: >
+      Bedrock model that writes the Reframe + Graphics overlay lines
+      (category, kicker, headline, location) from the title, description and
+      transcript: Amazon Nova Pro (default), Amazon Nova 2 Lite, OpenAI
+      GPT-6.2 Sol or Claude Haiku 5.5. All are US cross-Region inference
+      profiles.
 
   # Defaults below are the app's own defaults, so a deploy with them behaves
   # exactly as a deploy without the setting.
@@ -785,6 +803,8 @@ Resources:
             Value: !Ref VideoModelId
           - Name: MSAI_AGENT_MODEL_ID
             Value: !Ref AgentModelId
+          - Name: MSAI_HEADLINE_MODEL_ID
+            Value: !Ref HeadlineModelId
           - Name: MSAI_ENABLE_SAGA_FEEDS
             Value: !Ref EnableSagaFeeds
           - Name: MSAI_MANAGE_ACCOUNT_SETTINGS

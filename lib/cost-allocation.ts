@@ -4,6 +4,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as bedrock from 'aws-cdk-lib/aws-bedrock';
 import { Construct, IConstruct } from 'constructs';
 import { resolveVideoModelId } from './video-model';
+import { resolveHeadlineModelId } from './headline-model';
 import { agentModelProfileSuffix } from './agent-model';
 
 // Cost allocation tags. Two kinds:
@@ -40,7 +41,7 @@ export interface WorkflowMap {
   stacks: Record<string, string>;
   agents: Record<string, string>;
   resources: Record<string, Record<string, string>>;
-  bedrockProfiles: { profiles: Record<string, { workflow: string; model: string; consumers: string[]; videoConsumers?: string[] }> };
+  bedrockProfiles: { profiles: Record<string, { workflow: string; model: string; consumers: string[]; videoConsumers?: string[]; headlineConsumers?: string[] }> };
 }
 
 let cachedMap: WorkflowMap | undefined;
@@ -306,10 +307,15 @@ export interface InferenceProfiles {
 }
 
 // A profile entry's consumers in a deployment whose video model (context
-// videoModelId) is `videoModelId`: its consumers, plus its videoConsumers when
-// the entry is for that model.
-export function profileConsumers(def: WorkflowMap['bedrockProfiles']['profiles'][string], videoModelId: string): string[] {
-  return [...def.consumers, ...(def.model === videoModelId ? def.videoConsumers ?? [] : [])];
+// videoModelId) is `videoModelId` and whose headline model (context
+// headlineModelId) is `headlineModelId`: its consumers, plus its
+// videoConsumers / headlineConsumers when the entry is for that model.
+export function profileConsumers(def: WorkflowMap['bedrockProfiles']['profiles'][string], videoModelId: string, headlineModelId: string): string[] {
+  return [
+    ...def.consumers,
+    ...(def.model === videoModelId ? def.videoConsumers ?? [] : []),
+    ...(def.model === headlineModelId ? def.headlineConsumers ?? [] : []),
+  ];
 }
 
 // Creates the application inference profiles whose consumers match
@@ -327,10 +333,11 @@ export function createInferenceProfiles(
   const stack = cdk.Stack.of(scope);
   const settings = costAllocationSettings(scope);
   const videoModelId = resolveVideoModelId(scope.node.tryGetContext('videoModelId'));
+  const headlineModelId = resolveHeadlineModelId(scope.node.tryGetContext('headlineModelId'));
   const byConsumer: Record<string, Record<string, Record<string, string>>> = {};
   if (settings.inferenceProfiles) {
     for (const [key, def] of Object.entries(loadWorkflowMap().bedrockProfiles.profiles)) {
-      const consumers = profileConsumers(def, videoModelId).filter((c) => c.startsWith(`${consumerKind}:`) && deployed(c));
+      const consumers = profileConsumers(def, videoModelId, headlineModelId).filter((c) => c.startsWith(`${consumerKind}:`) && deployed(c));
       if (!consumers.length) continue;
       const modelId = def.model === 'agent-model' ? agentModelId : def.model;
       const profile = new bedrock.CfnApplicationInferenceProfile(scope, `InferenceProfile-${key}`, {

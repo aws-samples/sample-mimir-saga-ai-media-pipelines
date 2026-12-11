@@ -586,6 +586,21 @@ describe('deploy-pipeline.yaml ManageAccountSettings', () => {
     withBuild(buildEnv(), (dir, values) => assert.equal(values.AgentModelId, SONNET46));
   });
 
+  it('HeadlineModelId is a dropdown of the four headline models (Nova Pro default), labelled, grouped, passed to the build and seeded', () => {
+    const PRO = 'us.amazon.nova-pro-v1:0';
+    const SOL = 'us.openai.gpt-6.2-sol';
+    assert.equal(params.HeadlineModelId.Type, 'String');
+    assert.equal(params.HeadlineModelId.Default, PRO);
+    assert.equal(exampleValues.HeadlineModelId, PRO);
+    assert.deepEqual([...params.HeadlineModelId.block.matchAll(/^      - '([^']+)'$/gm)].map((m) => m[1]),
+      [PRO, 'us.amazon.nova-2-lite-v1:0', SOL, 'us.anthropic.claude-haiku-5-5']);
+    assert.match(section('Metadata'), /^          - AgentModelId\n          - HeadlineModelId$/m);
+    assert.match(section('Metadata'), /^      HeadlineModelId:\n        default: "Headline Model \(Reframe \+ Graphics\)"$/m);
+    assert.equal(envFromParam.HeadlineModelId, 'MSAI_HEADLINE_MODEL_ID');
+    withBuild(buildEnv({ HeadlineModelId: SOL }), (dir, values) => assert.equal(values.HeadlineModelId, SOL));
+    withBuild(buildEnv(), (dir, values) => assert.equal(values.HeadlineModelId, PRO));
+  });
+
   it('ManageAccountSettings=false makes deploy.sh leave the MediaConvert queue alone', () => {
     const deploySh = fs.readFileSync(path.join(root, 'deploy.sh'), 'utf-8');
     const expr = deploySh.match(/^MANAGE_ACCOUNT_SETTINGS=\$\(node -p "(.*)" 2>\/dev\/null/m)[1];
@@ -654,12 +669,24 @@ describe('deploy-pipeline.yaml SSM config save', () => {
     assert.ok(JSON.stringify(example, null, 2).length > 4096, 'the example with Descriptions would not fit');
   });
 
+  // Keys added to parameters.example.json after v1.4.0.
+  const AFTER_V140 = ['HeadlineModelId'];
+
   it('a v1.4.0 worst-case config is all in part 1, as v1.4.0 saved it, and part 2 is empty', () => {
-    const entries = full();
+    const entries = full().filter((p) => !AFTER_V140.includes(p.ParameterKey));
     assert.equal(part(entries, 1), compact(entries));
     assert.equal(part(entries, 2), '[]');
     // 3663 characters in v1.4.0.
     assert.ok(compact(entries).length <= PART_BUDGET, `full config is ${compact(entries).length} characters`);
+  });
+
+  it('the current worst-case config splits across both parts, each within the budget', () => {
+    const entries = full();
+    const [one, two] = [part(entries, 1), part(entries, 2)];
+    assert.ok(compact(entries).length > PART_BUDGET, 'the current worst case no longer fits one part');
+    for (const s of [one, two]) assert.ok(s.length <= PART_BUDGET, `${s.length} characters`);
+    assert.deepEqual(JSON.parse(one).concat(JSON.parse(two)), keysAndValues(entries));
+    assert.ok(JSON.parse(two).length >= 1);
   });
 
   it(`splits a worst-case config with ${FUTURE_KEYS} more settings deterministically, each part 10% under 4096 characters`, () => {

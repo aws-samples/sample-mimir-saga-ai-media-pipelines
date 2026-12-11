@@ -61,7 +61,7 @@ describe('workflows.json video profiles', () => {
     for (const model of VIDEO_MODEL_IDS) {
       const seen = new Set();
       for (const def of Object.values(map.bedrockProfiles.profiles)) {
-        for (const c of profileConsumers(def, model)) {
+        for (const c of profileConsumers(def, model, PRO)) {
           const k = `${def.workflow}|${c}|${def.model === 'agent-model' ? 'agent' : def.model}`;
           assert.ok(!seen.has(k), k);
           seen.add(k);

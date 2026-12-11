@@ -53,6 +53,7 @@ module "pipeline" {
   source_media_bucket_arns    = var.source_media_bucket_arns
   video_model_id              = var.video_model_id
   agent_model_id              = var.agent_model_id
+  headline_model_id           = var.headline_model_id
 
   # Mimir metadata field IDs are unique per tenant; empty field IDs turn off
   # clip classification and the Reframe social-post tag.

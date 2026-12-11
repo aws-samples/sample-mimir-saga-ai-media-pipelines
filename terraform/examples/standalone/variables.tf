@@ -236,6 +236,12 @@ variable "agent_model_id" {
   default     = "us.anthropic.claude-sonnet-4-6"
 }
 
+variable "headline_model_id" {
+  description = "Bedrock model that writes the Reframe + Graphics overlay lines: us.amazon.nova-pro-v1:0 (default), us.amazon.nova-2-lite-v1:0, us.openai.gpt-6.2-sol or us.anthropic.claude-haiku-5-5."
+  type        = string
+  default     = "us.amazon.nova-pro-v1:0"
+}
+
 variable "source_media_bucket_arns" {
   description = "Customer media bucket ARNs (IAM wildcards allowed, e.g. arn:aws:s3:::example-upload-*) that Summarize, Chapterize, Embed and Rough Cut read the Mimir proxy, else the original, from in place (s3:GetObject only). Empty = no grant; they stage the Mimir proxy."
   type        = list(string)

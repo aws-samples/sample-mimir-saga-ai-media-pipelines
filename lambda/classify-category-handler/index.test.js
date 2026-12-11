@@ -12,6 +12,10 @@ const secretReads = [];
 const fetchCalls = [];
 const VALID_REPLY = '{"category":"WEATHER","line1":"STORM","line2":"","line3":"","headline":"Storm","location":""}';
 let modelReply = VALID_REPLY;
+// Converse requests the handler sent, and a reply content array that replaces
+// the single text block when set.
+const converseCalls = [];
+let modelContent = null;
 
 const fakes = {
   '@aws-sdk/client-secrets-manager': {
@@ -20,8 +24,9 @@ const fakes = {
   },
   '@aws-sdk/client-bedrock-runtime': {
     BedrockRuntimeClient: class {
-      async send() {
-        return { output: { message: { content: [{ text: modelReply }] } } };
+      async send(cmd) {
+        converseCalls.push(cmd.input);
+        return { output: { message: { content: modelContent || [{ text: modelReply }] } } };
       }
     },
     ConverseCommand: class { constructor(input) { this.input = input; } },
@@ -33,6 +38,8 @@ const fakes = {
 };
 
 let handler;
+let inferenceSettings;
+let replyText;
 const originalLoad = Module._load;
 const originalFetch = global.fetch;
 
@@ -41,7 +48,7 @@ before(() => {
     return Object.prototype.hasOwnProperty.call(fakes, request) ? fakes[request] : originalLoad.call(this, request, ...rest);
   };
   process.env.MIMIR_API_KEY_SECRET_ARN = 'arn:fake:secret:mimir';
-  ({ handler } = require('./index.js'));
+  ({ handler, inferenceSettings, replyText } = require('./index.js'));
 });
 
 after(() => { Module._load = originalLoad; global.fetch = originalFetch; });
@@ -49,7 +56,9 @@ after(() => { Module._load = originalLoad; global.fetch = originalFetch; });
 beforeEach(() => {
   secretReads.length = 0;
   fetchCalls.length = 0;
+  converseCalls.length = 0;
   modelReply = VALID_REPLY;
+  modelContent = null;
   global.fetch = async (url, opts) => {
     fetchCalls.push({ url, opts });
     return { ok: true, status: 200, json: async () => ({ fullTranscript: 'a storm is coming' }) };
@@ -109,5 +118,45 @@ describe('classify-category-handler fallback category', () => {
     modelReply = 'not json';
     const res = await quiet(() => handler({ itemId: '', title: 'Fair', transcript: 't', userMetadata: { gfxTemplate: 'SPORTS' } }));
     assert.equal(res.category, 'SPORTS');
+  });
+});
+
+describe('classify-category-handler inference settings per HeadlineModelId', () => {
+  it('Nova Pro and Nova 2 Lite keep temperature 0.1 and 256 tokens', () => {
+    for (const id of ['us.amazon.nova-pro-v1:0', 'us.amazon.nova-2-lite-v1:0']) {
+      assert.deepEqual(inferenceSettings(id), { inferenceConfig: { maxTokens: 256, temperature: 0.1 } }, id);
+    }
+  });
+
+  it('GPT Sol gets no temperature and room to reason, and no extra fields', () => {
+    assert.deepEqual(inferenceSettings('us.openai.gpt-6.2-sol'), { inferenceConfig: { maxTokens: 2048 } });
+  });
+
+  it('Claude Haiku 5.5 gets no temperature, room to think, and the lowest effort', () => {
+    assert.deepEqual(inferenceSettings('us.anthropic.claude-haiku-5-5'), {
+      inferenceConfig: { maxTokens: 2048 },
+      additionalModelRequestFields: { thinking: { type: 'adaptive' }, output_config: { effort: 'low' } },
+    });
+  });
+
+  it('the handler sends the default model\'s settings (CLASSIFY_MODEL_ID unset = Nova Pro)', async () => {
+    await handler({ itemId: '', title: 'Storm', transcript: 't' });
+    assert.equal(converseCalls.length, 1);
+    assert.equal(converseCalls[0].modelId, 'us.amazon.nova-pro-v1:0');
+    assert.deepEqual(converseCalls[0].inferenceConfig, { maxTokens: 256, temperature: 0.1 });
+    assert.equal('additionalModelRequestFields' in converseCalls[0], false);
+  });
+
+  it('reads the reply text after a reasoning block', async () => {
+    modelContent = [{ reasoningContent: { reasoningText: { text: 'thinking' } } }, { text: VALID_REPLY }];
+    const res = await handler({ itemId: '', title: 'Storm', transcript: 't' });
+    assert.equal(res.category, 'WEATHER');
+    assert.equal('classificationFallback' in res, false);
+  });
+
+  it('replyText joins text blocks and is empty without any', () => {
+    assert.equal(replyText({ output: { message: { content: [{ text: '{"a":' }, { reasoningContent: {} }, { text: '1}' }] } } }), '{"a":1}');
+    assert.equal(replyText({ output: { message: { content: [{ reasoningContent: {} }] } } }), '');
+    assert.equal(replyText({}), '');
   });
 });

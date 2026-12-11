@@ -21,6 +21,7 @@ const {
   DEFAULT_WORKFLOW_TAG_KEY, profileConsumers,
 } = require('../lib/cost-allocation');
 const { DEFAULT_VIDEO_MODEL_ID } = require('../lib/video-model');
+const { DEFAULT_HEADLINE_MODEL_ID } = require('../lib/headline-model');
 
 const root = path.join(__dirname, '..');
 const map = loadWorkflowMap();
@@ -200,8 +201,9 @@ describe('synthesized app (cdk.out)', () => {
 
   it('creates one inference profile per profile entry with consumers and passes them to their consumers', () => {
     const profiles = resources.filter((r) => r.Type === 'AWS::Bedrock::ApplicationInferenceProfile');
-    // The default synth: video model Nova Pro, so the Nova 2 Lite entries have no consumer.
-    const used = Object.keys(map.bedrockProfiles.profiles).filter((k) => profileConsumers(map.bedrockProfiles.profiles[k], DEFAULT_VIDEO_MODEL_ID).length);
+    // The default synth: video and headline model Nova Pro, so the other
+    // models' entries have no consumer.
+    const used = Object.keys(map.bedrockProfiles.profiles).filter((k) => profileConsumers(map.bedrockProfiles.profiles[k], DEFAULT_VIDEO_MODEL_ID, DEFAULT_HEADLINE_MODEL_ID).length);
     assert.deepEqual(profiles.map((r) => r.Properties.InferenceProfileName.replace(/^msai-/, '')).sort(), used.sort());
     // CloudFormation early validation patterns of AWS::Bedrock::ApplicationInferenceProfile.
     for (const p of profiles) {
