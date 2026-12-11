@@ -124,7 +124,6 @@ webhook token.
   written to a Mimir metadata field, and Nova 2 Lite otherwise answers with
   Markdown headings, bold and bullets; Nova Pro already answered in plain
   prose.
-
 - With `SourceMediaBucketArns` set, a step tries, in order: Mimir's proxy
   in place (`source: proxy-in-place`), the original in place
   (`source: direct-s3`) when there is no usable proxy, then the staged
