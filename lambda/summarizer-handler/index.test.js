@@ -121,6 +121,15 @@ describe('summarizer-handler results', () => {
     assertNoMimirWrite();
   });
 
+  it('asks for plain text, since the summary is written to a Mimir metadata field', async () => {
+    // Nova 2 Lite (VideoModelId) answers in Markdown unless told not to.
+    sentCommands = [];
+    converse = reply('Summary.');
+    await handler(event());
+    const texts = sentCommands[0].input.messages[0].content.filter((c) => c.text).map((c) => c.text);
+    assert.match(texts[texts.length - 1], /plain text .*no Markdown/);
+  });
+
   it('returns status skipped and no summary for a non-video item', async () => {
     converse = () => { throw new Error('Bedrock must not be called'); };
     const out = await handler(event('audio'));

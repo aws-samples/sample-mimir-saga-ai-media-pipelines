@@ -145,7 +145,7 @@ locals {
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         MIMIR_API_BASE           = local.mimir_api_base
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
-        SUMMARIZER_MODEL_ID      = "us.amazon.nova-pro-v1:0"
+        SUMMARIZER_MODEL_ID      = var.video_model_id
         SOURCE_MEDIA_BUCKETS     = local.source_media_buckets
       }
     }
@@ -177,7 +177,7 @@ locals {
         MIMIR_API_KEY_SECRET_ARN = local.secret_arns["mimir-api-key"]
         MIMIR_API_BASE           = local.mimir_api_base
         VIDEO_STAGING_BUCKET     = aws_s3_bucket.this["video-embedding-staging"].id
-        CHAPTERIZE_MODEL_ID      = "us.amazon.nova-pro-v1:0"
+        CHAPTERIZE_MODEL_ID      = var.video_model_id
         SOURCE_MEDIA_BUCKETS     = local.source_media_buckets
       }
     }
@@ -498,7 +498,7 @@ locals {
       layers            = [aws_lambda_layer_version.this["ffmpeg-layer"].arn]
       environment = {
         STAGING_BUCKET        = aws_s3_bucket.this["video-embedding-staging"].id
-        NOVA_MODEL_ID         = "us.amazon.nova-pro-v1:0"
+        NOVA_MODEL_ID         = var.video_model_id
         XY_VARIANCE_THRESHOLD = "5000"
         FFMPEG_PATH           = "/opt/bin/ffmpeg"
       }

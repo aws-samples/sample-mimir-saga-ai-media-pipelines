@@ -194,6 +194,12 @@ variable "rough_cut_embed_concurrency" {
   default     = 10
 }
 
+variable "video_model_id" {
+  description = "Bedrock model for Summarize, Chapterize and the Reframe Custom scene analysis: us.amazon.nova-pro-v1:0 (default) or us.amazon.nova-2-lite-v1:0."
+  type        = string
+  default     = "us.amazon.nova-pro-v1:0"
+}
+
 variable "source_media_bucket_arns" {
   description = "Customer media bucket ARNs (IAM wildcards allowed, e.g. arn:aws:s3:::mimir-upload-*) that Summarize, Chapterize, Embed and Rough Cut read originals from in place (s3:GetObject only). Empty = no grant; they stage the Mimir proxy."
   type        = list(string)

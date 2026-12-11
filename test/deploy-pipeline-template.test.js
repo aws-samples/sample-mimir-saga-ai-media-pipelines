@@ -387,6 +387,20 @@ describe('deploy-pipeline.yaml ManageAccountSettings', () => {
     withBuild(buildEnv(), (dir, values) => assert.equal(values.ManageAccountSettings, 'true'));
   });
 
+  it('VideoModelId is a dropdown of Nova Pro (default) and Nova 2 Lite, labelled, grouped, passed to the build and seeded', () => {
+    const PRO = 'us.amazon.nova-pro-v1:0';
+    const LITE = 'us.amazon.nova-2-lite-v1:0';
+    assert.equal(params.VideoModelId.Type, 'String');
+    assert.equal(params.VideoModelId.Default, PRO);
+    assert.equal(exampleValues.VideoModelId, PRO);
+    assert.match(params.VideoModelId.block, new RegExp(`^    AllowedValues: \\['${PRO}', '${LITE}'\\]$`, 'm'));
+    assert.match(section('Metadata'), /^          - VideoModelId$/m);
+    assert.match(section('Metadata'), /^      VideoModelId:\n        default: "Video Model \(Summarize, Chapterize, Reframe Custom\)"$/m);
+    assert.equal(envFromParam.VideoModelId, 'MSAI_VIDEO_MODEL_ID');
+    withBuild(buildEnv({ VideoModelId: LITE }), (dir, values) => assert.equal(values.VideoModelId, LITE));
+    withBuild(buildEnv(), (dir, values) => assert.equal(values.VideoModelId, PRO));
+  });
+
   it('ManageAccountSettings=false makes deploy.sh leave the MediaConvert queue alone', () => {
     const deploySh = fs.readFileSync(path.join(root, 'deploy.sh'), 'utf-8');
     const expr = deploySh.match(/^MANAGE_ACCOUNT_SETTINGS=\$\(node -p "(.*)" 2>\/dev\/null/m)[1];

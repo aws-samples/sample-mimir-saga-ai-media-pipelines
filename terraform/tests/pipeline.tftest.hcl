@@ -781,6 +781,86 @@ run "rough_cut_embed_concurrency_fraction_is_refused" {
   expect_failures = [var.rough_cut_embed_concurrency]
 }
 
+# ---------------------------------------------------------------- Video model
+
+run "video_model_defaults_to_nova_pro" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["summarizer-handler-infra"].environment[0].variables["SUMMARIZER_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+      && aws_lambda_function.this["chapterize-handler"].environment[0].variables["CHAPTERIZE_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+      && aws_lambda_function.this["reframe-custom-scene-analysis-handler"].environment[0].variables["NOVA_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+    )
+    error_message = "The video calls default to Nova Pro."
+  }
+  assert {
+    condition     = length([for k, _ in aws_bedrock_inference_profile.this : k if endswith(k, "-nova-2-lite")]) == 0
+    error_message = "No Nova 2 Lite profile is created with the default video model."
+  }
+}
+
+run "video_model_nova_2_lite" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    video_model_id              = "us.amazon.nova-2-lite-v1:0"
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["summarizer-handler-infra"].environment[0].variables["SUMMARIZER_MODEL_ID"] == "us.amazon.nova-2-lite-v1:0"
+      && aws_lambda_function.this["chapterize-handler"].environment[0].variables["CHAPTERIZE_MODEL_ID"] == "us.amazon.nova-2-lite-v1:0"
+      && aws_lambda_function.this["reframe-custom-scene-analysis-handler"].environment[0].variables["NOVA_MODEL_ID"] == "us.amazon.nova-2-lite-v1:0"
+      && aws_lambda_function.this["story-research-handler"].environment[0].variables["BEDROCK_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+      && aws_lambda_function.this["classify-category-handler"].environment[0].variables["CLASSIFY_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+    )
+    error_message = "video_model_id sets the three video calls only; the text calls stay on Nova Pro."
+  }
+  assert {
+    condition = (
+      sort(keys(aws_bedrock_inference_profile.this)) == sort(["summarize-nova-2-lite", "chapterize-nova-2-lite", "reframe-custom-nova-2-lite", "reframe-custom-nova-pro", "reframe-graphics-nova-pro", "story-research-nova-pro", "rough-cut-agent-model", "rough-cut-nova-pro", "saga-feeds-nova-pro"])
+      && aws_bedrock_inference_profile.this["summarize-nova-2-lite"].model_source[0].copy_from == "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.nova-2-lite-v1:0"
+      && aws_bedrock_inference_profile.this["reframe-custom-nova-2-lite"].tags["MimirSagaWorkflow"] == "reframe-custom"
+    )
+    error_message = "The video workflows get Nova 2 Lite profiles; Summarize and Chapterize get no Nova Pro profile."
+  }
+}
+
+run "video_model_other_value_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    video_model_id              = "us.amazon.nova-lite-v1:0"
+  }
+
+  expect_failures = [var.video_model_id]
+}
+
 # ---------------------------------------------------------------- Customer media buckets
 
 run "source_media_no_grant_by_default" {

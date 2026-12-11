@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as cdk from 'aws-cdk-lib';
 import * as bedrock from 'aws-cdk-lib/aws-bedrock';
 import { Construct, IConstruct } from 'constructs';
+import { resolveVideoModelId } from './video-model';
 
 // Cost allocation tags. Two kinds:
 //
@@ -38,7 +39,7 @@ export interface WorkflowMap {
   stacks: Record<string, string>;
   agents: Record<string, string>;
   resources: Record<string, Record<string, string>>;
-  bedrockProfiles: { profiles: Record<string, { workflow: string; model: string; consumers: string[] }> };
+  bedrockProfiles: { profiles: Record<string, { workflow: string; model: string; consumers: string[]; videoConsumers?: string[] }> };
 }
 
 let cachedMap: WorkflowMap | undefined;
@@ -303,6 +304,13 @@ export interface InferenceProfiles {
   envFor(consumer: string): Record<string, string>;
 }
 
+// A profile entry's consumers in a deployment whose video model (context
+// videoModelId) is `videoModelId`: its consumers, plus its videoConsumers when
+// the entry is for that model.
+export function profileConsumers(def: WorkflowMap['bedrockProfiles']['profiles'][string], videoModelId: string): string[] {
+  return [...def.consumers, ...(def.model === videoModelId ? def.videoConsumers ?? [] : [])];
+}
+
 // Creates the application inference profiles whose consumers match
 // `consumerKind` ("lambda" or "agentcore") in this stack. Returns no env vars
 // when profiles are turned off, so callers keep calling today's model ids.
@@ -317,10 +325,11 @@ export function createInferenceProfiles(
 ): InferenceProfiles {
   const stack = cdk.Stack.of(scope);
   const settings = costAllocationSettings(scope);
+  const videoModelId = resolveVideoModelId(scope.node.tryGetContext('videoModelId'));
   const byConsumer: Record<string, Record<string, Record<string, string>>> = {};
   if (settings.inferenceProfiles) {
     for (const [key, def] of Object.entries(loadWorkflowMap().bedrockProfiles.profiles)) {
-      const consumers = def.consumers.filter((c) => c.startsWith(`${consumerKind}:`) && deployed(c));
+      const consumers = profileConsumers(def, videoModelId).filter((c) => c.startsWith(`${consumerKind}:`) && deployed(c));
       if (!consumers.length) continue;
       const modelId = def.model === 'agent-model' ? agentModelId : def.model;
       const profile = new bedrock.CfnApplicationInferenceProfile(scope, `InferenceProfile-${key}`, {

@@ -19,6 +19,7 @@ import { stateMachineDefinition } from './state-machine-definition';
 import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { addStateMachineFailureAlarm, createAlarmTopic } from './state-machine-alarms';
 import { createInferenceProfiles, jobTagEnvironment } from './cost-allocation';
+import { resolveVideoModelId } from './video-model';
 import { ssmRoot } from './naming';
 import { resolveSourceMediaBucketArns, sourceMediaBucketPatterns } from './source-media-buckets';
 
@@ -75,6 +76,11 @@ export class InfrastructureStack extends cdk.Stack {
     // the summary. Set to 'false' to keep summaries visual-only (avoids
     // Transcribe cost). Default: true.
     const enableTranscribeFallback = String(this.node.tryGetContext('enableTranscribeFallback') ?? 'true') !== 'false';
+    // The Bedrock model for the calls that send video or images: Summarize,
+    // Chapterize and the Reframe Custom scene analysis (lib/video-model.ts).
+    // Story research and graphics classification send text only and stay on
+    // Nova Pro. Default us.amazon.nova-pro-v1:0.
+    const videoModelId = resolveVideoModelId(this.node.tryGetContext('videoModelId'));
     // How many clips the rough cut embeds at once when a story has clips with
     // no embeddings (EnsureEmbeddings Map). Each clip holds one Nova 2
     // Multimodal Embeddings async job for about 31 s. Bedrock allows 30
@@ -237,7 +243,7 @@ export class InfrastructureStack extends cdk.Stack {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
         MIMIR_API_BASE: mimirApiBase,
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
-        SUMMARIZER_MODEL_ID: 'us.amazon.nova-pro-v1:0',
+        SUMMARIZER_MODEL_ID: videoModelId,
         SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
       },
     });
@@ -269,7 +275,7 @@ export class InfrastructureStack extends cdk.Stack {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
         MIMIR_API_BASE: mimirApiBase,
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
-        CHAPTERIZE_MODEL_ID: 'us.amazon.nova-pro-v1:0',
+        CHAPTERIZE_MODEL_ID: videoModelId,
         SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
       },
     });
@@ -1470,7 +1476,7 @@ export class InfrastructureStack extends cdk.Stack {
       layers: [ffmpegLayer],
       environment: {
         STAGING_BUCKET: videoStagingBucket.bucketName,
-        NOVA_MODEL_ID: 'us.amazon.nova-pro-v1:0',
+        NOVA_MODEL_ID: videoModelId,
         XY_VARIANCE_THRESHOLD: '5000',
         FFMPEG_PATH: '/opt/bin/ffmpeg',
       },

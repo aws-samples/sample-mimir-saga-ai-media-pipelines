@@ -40,8 +40,28 @@ upgrade to that version; a version without it needs only a redeploy. The
   `chapterize_handler_role_arn`, `video_to_s3_handler_role_arn`,
   `transcribe_handler_role_arn`, `embedding_trigger_handler_role_arn`), so a
   media bucket policy can name them.
+- `VideoModelId` (Terraform `video_model_id`): the Bedrock model for the
+  calls that send video or images, Summarize, Chapterize and the Reframe
+  Custom scene analysis. `us.amazon.nova-pro-v1:0` (Amazon Nova Pro, the
+  default and the model used until now) or `us.amazon.nova-2-lite-v1:0`
+  (Amazon Nova 2 Lite); the deploy pipeline offers the two as a dropdown,
+  and CDK and Terraform refuse any other value. Story research and graphics
+  classification send text only and stay on Nova Pro; the rough-cut and
+  Saga feeds agents keep their own models. With
+  `EnableBedrockInferenceProfiles`, each of the three workflows gets an
+  application inference profile wrapping the chosen model, named after it
+  (`<prefix>-summarize-nova-2-lite`, `<prefix>-chapterize-nova-2-lite`,
+  `<prefix>-reframe-custom-nova-2-lite`), so switching the model creates the
+  new profiles and removes the old ones instead of replacing a profile
+  under the same name. The default deploys the same resources as before.
+  The Lambdas' `bedrock:InvokeModel` grant is on `*`, so no IAM change.
 
 ### Changed
+
+- The Summarize prompt asks for plain text with no Markdown. The summary is
+  written to a Mimir metadata field, and Nova 2 Lite otherwise answers with
+  Markdown headings, bold and bullets; Nova Pro already answered in plain
+  prose.
 
 - With `SourceMediaBucketArns` set, a step reads the original in place only
   when its bucket matches an entry, its extension is a format the reading

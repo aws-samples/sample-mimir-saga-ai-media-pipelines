@@ -38,8 +38,8 @@ Five CDK stacks deployed to a single AWS account:
 | **EmbedVideoContent** | Mimir webhook (item creation) | Downloads video → camera-stability analysis (FFmpeg) → Nova multimodal embeddings → S3 Vectors |
 | **RoughCutTimeline** | Saga custom action | Gathers story context → reuses Mimir transcripts (or transcribes) → classifies clips → invokes rough-cut-agent → creates Cutter timeline |
 | **StoryResearch** | Saga custom action | Generates AI research notes for a story (scripts, key facts, interview questions, angles) via Amazon Nova Pro |
-| **SummarizeContent** | Mimir custom action | Transcript + visual video summaries via Amazon Nova Pro; runs Amazon Transcribe as a fallback when an item has no transcript |
-| **ChapterizeContent** | Mimir custom action | Transcript-informed chapters via Amazon Nova Pro, written as Mimir timed metadata |
+| **SummarizeContent** | Mimir custom action | Transcript + visual video summaries via Amazon Nova Pro (or Nova 2 Lite, `VideoModelId`); runs Amazon Transcribe as a fallback when an item has no transcript |
+| **ChapterizeContent** | Mimir custom action | Transcript-informed chapters via Amazon Nova Pro (or Nova 2 Lite, `VideoModelId`), written as Mimir timed metadata |
 | **VerticalReframe** | Mimir custom action | Smart crops video to 9:16, 1:1, or 4:5 using MediaConvert Smart Cropping |
 | **ReframeWithGraphics** | Mimir custom action | Smart crop + Lottie motion-graphics overlay composited per aspect ratio |
 | **ReframeCustom** | Mimir custom action | Per-scene 9:16 reframe: Amazon Rekognition scene detection, CROP or TILE layout per scene, graphics overlay |
@@ -217,6 +217,7 @@ Every deploy setting of `parameters.json` is a parameter of the pipeline stack, 
 | `VisibilityGroupMap` | blank | Mimir visibility group per ingest source (JSON) |
 | `GraphicsTemplatePrefix` | `graphics-overlay` | Reframe + Graphics template name; see [Choosing the template](#choosing-the-template) |
 | `SourceMediaBucketArns` | blank | Customer media buckets that Summarize, Chapterize, Embed Video Content and Rough Cut read originals from in place (comma-separated bucket ARNs, no spaces, `*` and `?` allowed); see [Customer-owned S3 media](#customer-owned-s3-media) |
+| `VideoModelId` | `us.amazon.nova-pro-v1:0` | Bedrock model for the calls that send video or images (Summarize, Chapterize, Reframe Custom scene analysis): `us.amazon.nova-pro-v1:0` (Amazon Nova Pro) or `us.amazon.nova-2-lite-v1:0` (Amazon Nova 2 Lite, lower cost). Story research, graphics classification and the agents keep their own models. With inference profiles on, each of those workflows gets a profile named after the chosen model (for example `msai-summarize-nova-2-lite`). On a test set of local news clips Nova 2 Lite cost about 37% of Nova Pro per call, but it declined to chapterize some clips of firearms in a gun store, which fails the Chapterize action |
 | `EnableSagaFeeds` | `true` | `false` deploys without the Saga wire feeds (SagaFeedsStack is skipped) |
 | `ManageAccountSettings` | `true` | Set `false` when the account already has Bedrock model invocation logging or X-Ray Transaction Search (for example from your own base infrastructure); the deploy then leaves those settings alone. See [Account-wide settings](#account-wide-settings) |
 | `AlarmTopicArn` | blank | Existing SNS topic for the state machine failure alarms; blank creates one |

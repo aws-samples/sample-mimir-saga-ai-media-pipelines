@@ -42,10 +42,18 @@ locals {
   bedrock_profile_models = {
     for k, p in local.cost_allocation.bedrockProfiles.profiles : k => (p.model == "agent-model" ? var.agent_model_id : p.model)
   }
+  # A profile's consumers: its consumers, plus its videoConsumers when the
+  # profile is for var.video_model_id (the model of the calls that send video
+  # or images). A profile with no deployed consumer is not created.
+  bedrock_profile_all_consumers = {
+    for k, p in local.cost_allocation.bedrockProfiles.profiles : k => concat(
+      p.consumers, p.model == var.video_model_id ? lookup(p, "videoConsumers", []) : []
+    )
+  }
   bedrock_profile_definitions = {
-    for k, p in local.cost_allocation.bedrockProfiles.profiles : k => p
+    for k, p in local.cost_allocation.bedrockProfiles.profiles : k => merge(p, { consumers = local.bedrock_profile_all_consumers[k] })
     if var.enable_bedrock_inference_profiles && length([
-      for c in p.consumers : c
+      for c in local.bedrock_profile_all_consumers[k] : c
       if(startswith(c, "lambda:") && contains(keys(local.lambda_definitions), trimprefix(c, "lambda:"))) || (startswith(c, "agentcore:") && contains(keys(local.agent_runtimes), trimprefix(c, "agentcore:")))
     ]) > 0
   }

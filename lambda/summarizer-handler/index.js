@@ -228,7 +228,8 @@ exports.handler = async (event) => {
 3. Any text overlays, graphics, or lower-thirds visible
 4. The general tone and style (news report, interview, B-roll, etc.)
 
-Keep the summary under 200 words. Do not invent facts not supported by the video or transcript.`;
+Keep the summary under 200 words. Do not invent facts not supported by the video or transcript.
+Write plain text for a metadata field: no Markdown (no headings, bold or bullet symbols).`;
 
     // Assemble the Converse content: video first, then the transcript (if any),
     // then the instruction prompt.

@@ -145,6 +145,14 @@ jobs:
         env:
           CDK_OUT: cdk.out.source-media
           EXPECT_SOURCE_MEDIA_BUCKET_ARNS: 'arn:aws:s3:::mimir-upload-*,arn:aws:s3:::media-archive'
+      # A sixth synth with VideoModelId Nova 2 Lite, read by
+      # test/video-model.test.js: the video calls and their inference
+      # profiles move to Nova 2 Lite, the text calls stay on Nova Pro.
+      - run: npx cdk synth --quiet -o cdk.out.video-model -c videoModelId=us.amazon.nova-2-lite-v1:0
+      - run: node --test test/video-model.test.js
+        env:
+          CDK_OUT: cdk.out.video-model
+          EXPECT_VIDEO_MODEL_ID: 'us.amazon.nova-2-lite-v1:0'
       # test/*.test.js read the templates synth just wrote to cdk.out. The two
       # lambda directories have no package.json and use the root node_modules.
       # scripts/ is listed by glob because a bare `node --test` there would also
