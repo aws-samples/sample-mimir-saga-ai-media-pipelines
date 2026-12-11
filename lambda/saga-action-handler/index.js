@@ -10,6 +10,13 @@ const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client
 const { SFNClient, StartExecutionCommand } = require('@aws-sdk/client-sfn');
 
 const secretsClient = new SecretsManagerClient();
+
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
 const sfnClient = new SFNClient();
 
 let cachedSagaActionsApiKey = null;
@@ -52,7 +59,7 @@ function redactEventForLog(event) {
 }
 
 exports.handler = async (event) => {
-  console.log('Saga action request:', JSON.stringify(redactEventForLog(event), null, 2));
+  console.log('Saga action request:', JSON.stringify(redactEventForLog(event), stripUrlQueries, 2));
 
   try {
     // Authenticate the request via the shared x-api-key that Saga sends.

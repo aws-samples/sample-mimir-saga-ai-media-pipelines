@@ -109,6 +109,18 @@ upgrade to that version; a version without it needs only a redeploy. The
   `check-access` steps (Summarize and Chapterize Transcribe fallback, Rough
   Cut `EnsureEmbeddings`) keep their plain `HeadObject`.
 
+### Security
+
+- No log line prints a pre-signed URL's query string (its `X-Amz-Signature`)
+  any more. The event, Mimir and Saga dumps in `item-change-webhook`,
+  `item-create-webhook`, `story-context-handler`, `mimir-logging-handler`,
+  `mimir-update-handler`, `invoke-rough-cut-agent`, `mimir-handler`,
+  `saga-action-handler`, `saga-feed-handler` (the Mimir `highResUrl` and
+  `thumbnailUrl` sent to Saga) and `register-mimir-integrations` (the
+  CloudFormation `ResponseURL`), and the Rough Cut agent's timed-transcript
+  and VO upload lines, show URLs with `?<query omitted>`. What is sent to
+  Mimir, Saga, CloudFormation and the agent is unchanged.
+
 ### Upgrade steps
 
 - **Pipeline template changed: yes** (new `SourceMediaBucketArns`

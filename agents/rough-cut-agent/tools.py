@@ -15,6 +15,16 @@ from strands import tool
 
 logger = logging.getLogger(__name__)
 
+_URL_QUERY = re.compile(r'(https?://[^\s"?#]*)\?[^\s"#]*', re.IGNORECASE)
+
+
+def strip_url_queries(value) -> str:
+    """For log lines: drops the query string of every URL in str(value), where a
+    pre-signed URL carries its signature (X-Amz-*). Same as stripUrlQueries in
+    lambda/*/source-media.js."""
+    return _URL_QUERY.sub(r"\1?<query omitted>", str(value))
+
+
 # --- AWS clients ---
 _secrets_client = boto3.client("secretsmanager")
 _bedrock_client = boto3.client("bedrock-runtime")
@@ -269,7 +279,7 @@ def get_transcript(mimir_item_id: str) -> str:
         return json.dumps({"error": f"No timedTranscriptUrl found for item {mimir_item_id}"})
 
     # Step 2: Fetch the timed transcript
-    logger.info(f"Fetching timed transcript from: {transcript_url}")
+    logger.info(f"Fetching timed transcript from: {strip_url_queries(transcript_url)}")
     transcript_response = requests.get(
         transcript_url, headers=_mimir_auth_headers(), timeout=60
     )

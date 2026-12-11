@@ -4,6 +4,13 @@ const secretsClient = new SecretsManagerClient();
 
 let cachedMimirApiKey = null;
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
 async function getMimirApiKey() {
   if (cachedMimirApiKey) return cachedMimirApiKey;
   
@@ -15,7 +22,7 @@ async function getMimirApiKey() {
 }
 
 exports.handler = async (event) => {
-  console.log('Mimir update handler received:', JSON.stringify(event, null, 2));
+  console.log('Mimir update handler received:', JSON.stringify(event, stripUrlQueries, 2));
   
   try {
     const { itemId, mimirApiKey, formId, formData, summary } = event;
@@ -64,7 +71,7 @@ exports.handler = async (event) => {
     }
     
     const result = await response.json();
-    console.log('Mimir update successful:', result);
+    console.log('Mimir update successful:', JSON.stringify(result, stripUrlQueries));
     
     return {
       itemId,

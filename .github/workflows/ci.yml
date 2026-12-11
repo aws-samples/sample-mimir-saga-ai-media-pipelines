@@ -65,11 +65,14 @@ jobs:
           - lambda/classify-category-handler
           - lambda/embedding-trigger-handler
           - lambda/invoke-rough-cut-agent
+          - lambda/item-change-webhook
+          - lambda/item-create-webhook
           - lambda/mimir-details-handler
           - lambda/mimir-handler
           - lambda/mimir-logging-handler
           - lambda/mimir-update-handler
           - lambda/saga-action-handler
+          - lambda/saga-feed-handler
           - lambda/story-context-handler
           - lambda/story-research-handler
           - lambda/summarizer-handler

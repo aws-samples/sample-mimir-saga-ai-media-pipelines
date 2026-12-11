@@ -132,7 +132,8 @@ export class InfrastructureStack extends cdk.Stack {
     const graphicsTemplatePrefix = resolveGraphicsTemplatePrefix(this.node.tryGetContext('graphicsTemplatePrefix'));
     // Optional: customer media buckets (comma-separated bucket ARNs, IAM
     // wildcards allowed) that Summarize, Chapterize, Embed and Rough Cut may
-    // read originals from in place (grantSourceMediaRead lists the roles).
+    // read the Mimir proxy (first) or the original from in place
+    // (grantSourceMediaRead lists the roles).
     // Blank = no grant. Throws on a bad value.
     const sourceMediaBucketArns = resolveSourceMediaBucketArns(this.node.tryGetContext('sourceMediaBucketArns'));
     const sourceMediaBuckets = JSON.stringify(sourceMediaBucketPatterns(sourceMediaBucketArns));
@@ -285,7 +286,7 @@ export class InfrastructureStack extends cdk.Stack {
     // role on update.
     const grantSourceMediaRead = (fn: lambda.Function, roleName: string) => {
       (fn.role!.node.defaultChild as iam.CfnRole).roleName = roleName;
-      // Read originals in place: s3:GetObject on objects only (no list, no write).
+      // Read the proxy or original in place: s3:GetObject on objects only (no list, no write).
       if (sourceMediaBucketArns.length > 0) {
         fn.addToRolePolicy(new iam.PolicyStatement({
           actions: ['s3:GetObject'],
@@ -373,7 +374,7 @@ export class InfrastructureStack extends cdk.Stack {
         SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
       },
     });
-    // HeadObject on the original (video-to-s3); Amazon Transcribe reads the
+    // HeadObject on the proxy or original (video-to-s3); Amazon Transcribe reads the
     // media with the caller's permissions (transcribe-handler).
     grantSourceMediaRead(videoToS3Handler, `${resourcePrefix}-video-to-s3-handler`);
     grantSourceMediaRead(transcribeHandler, `${resourcePrefix}-transcribe-handler`);
@@ -1898,17 +1899,17 @@ export class InfrastructureStack extends cdk.Stack {
 
     new cdk.CfnOutput(this, 'VideoToS3HandlerRoleArn', {
       value: videoToS3Handler.role!.roleArn,
-      description: 'Role of the video-to-s3 Lambda (HeadObject on originals for Embed and Rough Cut); grant it s3:GetObject in a media bucket policy that names roles',
+      description: 'Role of the video-to-s3 Lambda (HeadObject on the proxy or original for Embed and Rough Cut); grant it s3:GetObject in a media bucket policy that names roles',
     });
 
     new cdk.CfnOutput(this, 'TranscribeHandlerRoleArn', {
       value: transcribeHandler.role!.roleArn,
-      description: 'Role of the Transcribe Lambda (Amazon Transcribe reads originals as this role); grant it s3:GetObject in a media bucket policy that names roles',
+      description: 'Role of the Transcribe Lambda (Amazon Transcribe reads the proxy or original as this role); grant it s3:GetObject in a media bucket policy that names roles',
     });
 
     new cdk.CfnOutput(this, 'EmbeddingTriggerHandlerRoleArn', {
       value: embeddingTriggerHandler.role!.roleArn,
-      description: 'Role of the embedding trigger Lambda (Bedrock reads originals as this role); grant it s3:GetObject in a media bucket policy that names roles',
+      description: 'Role of the embedding trigger Lambda (Bedrock reads the proxy or original as this role); grant it s3:GetObject in a media bucket policy that names roles',
     });
 
     new cdk.CfnOutput(this, 'RoughCutStateMachineArn', {

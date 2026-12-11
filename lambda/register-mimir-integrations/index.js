@@ -25,6 +25,13 @@ const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client
 
 const secretsClient = new SecretsManagerClient();
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*), such as the
+// CloudFormation ResponseURL. Same as stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
 // ---------------------------------------------------------------------------
 // MDF schema for the Reframe + Graphics custom action.
 //
@@ -586,7 +593,7 @@ async function reconcile(requestType, props) {
 const TERRAFORM_ACTIONS = { create: 'Create', update: 'Update', delete: 'Delete' };
 
 exports.handler = async (event, context) => {
-  console.log('Event:', JSON.stringify(event, null, 2));
+  console.log('Event:', JSON.stringify(event, stripUrlQueries, 2));
 
   // Terraform aws_lambda_invocation with lifecycle_scope = "CRUD": the input
   // is the properties plus tf = { action, prev_input }.

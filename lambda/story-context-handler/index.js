@@ -10,6 +10,13 @@ const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 // Module-level cache for secrets
 const secretCache = {};
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
 /**
  * Retrieves a secret value from Secrets Manager with caching.
  * @param {string} secretArn - The ARN of the secret to retrieve
@@ -192,7 +199,7 @@ exports.handler = async (event) => {
   if (event && event.action === 'roughCutWarningNote') {
     return writeWarningNote(event, { getSecret: getSecretValue });
   }
-  console.log('Story context handler received:', JSON.stringify(event, null, 2));
+  console.log('Story context handler received:', JSON.stringify(event, stripUrlQueries, 2));
 
   const { storyId, sagaApiKeySecretArn, sagaApiUrlSecretArn, mimirApiKeySecretArn, mimirApiKey } = event;
 

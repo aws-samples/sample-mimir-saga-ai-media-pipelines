@@ -5,6 +5,13 @@ const secretsClient = new SecretsManagerClient();
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 let cachedMimirApiKey = null;
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
 async function getMimirApiKey() {
   if (cachedMimirApiKey) return cachedMimirApiKey;
   
@@ -74,7 +81,7 @@ async function updateMimirTitle(apiKey, itemId, newTitle) {
 
 exports.handler = async (event) => {
     console.log('=== STEP FUNCTIONS PAYLOAD ===');
-    console.log(JSON.stringify(event, null, 2));
+    console.log(JSON.stringify(event, stripUrlQueries, 2));
     console.log('=== END PAYLOAD ===');
     
     try {
@@ -110,14 +117,14 @@ exports.handler = async (event) => {
         // Copy media from existing Mimir item to new Saga item
         console.log(`Copying media from Mimir item ${mimirItemId} to Saga item ${newSagaItemId}`);
         const copyResult = await copyMediaToPlaceholder(mimirApiKey, mimirItemId, newSagaItemId);
-        console.log('Media copy result:', JSON.stringify(copyResult, null, 2));
+        console.log('Media copy result:', JSON.stringify(copyResult, stripUrlQueries, 2));
         
         // Update title if slugline exists
         let titleUpdateResult = null;
         if (slugline) {
             console.log(`Updating title for item ${newSagaItemId} to: ${slugline}`);
             titleUpdateResult = await updateMimirTitle(mimirApiKey, newSagaItemId, slugline);
-            console.log('Title update result:', JSON.stringify(titleUpdateResult, null, 2));
+            console.log('Title update result:', JSON.stringify(titleUpdateResult, stripUrlQueries, 2));
         }
         
         return {
