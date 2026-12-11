@@ -14,6 +14,22 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Added
+
+- `AgentModelId` (Terraform `agent_model_id`, CDK context `agentModelId`):
+  the Bedrock model the Rough Cut agent plans with, offered as a dropdown in
+  the deploy pipeline. `us.anthropic.claude-sonnet-4-6` (Claude Sonnet 4.6,
+  the default and the model before this change),
+  `us.anthropic.claude-sonnet-5-5` (Claude Sonnet 5.5),
+  `us.anthropic.claude-haiku-5-5` (Claude Haiku 5.5) or `us.amazon.ergo-1.0`
+  (Amazon Ergo 1.0; the account needs Bedrock access to Ergo). CDK and
+  Terraform refuse other values. With the default nothing changes: the same
+  model, request settings and `msai-rough-cut-agent-model` inference
+  profile. Another model gets a profile named after it
+  (`msai-rough-cut-agent-model-<model>`). The agent sends no temperature to
+  Claude 5.x models, which refuse one, or to Ergo, and gives Ergo 32,000 max
+  tokens because its reasoning counts as output.
+
 ## [1.3.4] - 2026-12-11
 
 Summarize, Chapterize, Embed Video Content and the Rough Cut actions can read

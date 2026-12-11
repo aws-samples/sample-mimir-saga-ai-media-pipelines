@@ -4,6 +4,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as bedrock from 'aws-cdk-lib/aws-bedrock';
 import { Construct, IConstruct } from 'constructs';
 import { resolveVideoModelId } from './video-model';
+import { agentModelProfileSuffix } from './agent-model';
 
 // Cost allocation tags. Two kinds:
 //
@@ -333,7 +334,9 @@ export function createInferenceProfiles(
       if (!consumers.length) continue;
       const modelId = def.model === 'agent-model' ? agentModelId : def.model;
       const profile = new bedrock.CfnApplicationInferenceProfile(scope, `InferenceProfile-${key}`, {
-        inferenceProfileName: `${prefix}-${key}`,
+        // The agent-model profile is named after the model unless it is the
+        // default (lib/agent-model.ts agentModelProfileSuffix).
+        inferenceProfileName: `${prefix}-${key}${def.model === 'agent-model' ? agentModelProfileSuffix(modelId) : ''}`,
         // Description allows only ^([0-9a-zA-Z:.][ _-]?)+$ (no parentheses or commas).
         description: `Cost allocation for the ${def.workflow} workflow calling ${modelId}`,
         modelSource: { copyFrom: modelSourceArn(stack, modelId) },

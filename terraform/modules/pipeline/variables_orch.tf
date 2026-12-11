@@ -55,9 +55,14 @@ variable "cognito_domain_prefix" {
 }
 
 variable "agent_model_id" {
-  description = "Bedrock model (inference profile) id the rough-cut agent uses."
+  description = "Bedrock model the Rough Cut agent plans with (CDK agentModelId, deploy pipeline AgentModelId): us.anthropic.claude-sonnet-4-6 (Claude Sonnet 4.6, default), us.anthropic.claude-sonnet-5-5 (Claude Sonnet 5.5), us.anthropic.claude-haiku-5-5 (Claude Haiku 5.5) or us.amazon.ergo-1.0 (Amazon Ergo 1.0; the account needs Bedrock access to Ergo)."
   type        = string
   default     = "us.anthropic.claude-sonnet-4-6"
+
+  validation {
+    condition     = contains(["us.anthropic.claude-sonnet-4-6", "us.anthropic.claude-sonnet-5-5", "us.anthropic.claude-haiku-5-5", "us.amazon.ergo-1.0"], var.agent_model_id)
+    error_message = "agent_model_id must be us.anthropic.claude-sonnet-4-6, us.anthropic.claude-sonnet-5-5, us.anthropic.claude-haiku-5-5 or us.amazon.ergo-1.0."
+  }
 }
 
 variable "agent_memory_event_expiry_days" {

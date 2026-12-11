@@ -37,6 +37,9 @@ locals {
 
   # ---------------------------------------------------------------- Bedrock
 
+  # "" for the default agent model, else "-<model>" ("-sonnet-5-5", "-ergo-1-0").
+  agent_model_profile_suffix = var.agent_model_id == "us.anthropic.claude-sonnet-4-6" ? "" : "-${replace(trimprefix(join(".", slice(split(".", var.agent_model_id), 2, length(split(".", var.agent_model_id)))), "claude-"), "/[^0-9a-zA-Z]+/", "-")}"
+
   # Model id -> the ARN the profile copies from: a system inference profile
   # (geography prefix such as "us.") or a foundation model.
   bedrock_profile_models = {
@@ -101,7 +104,10 @@ locals {
 resource "aws_bedrock_inference_profile" "this" {
   for_each = local.bedrock_profile_definitions
 
-  name = "${var.name_prefix}-${each.key}"
+  # The agent-model profile is named after the model unless it is the default
+  # (CDK: agentModelProfileSuffix in lib/agent-model.ts), so a model switch
+  # creates a new profile and deletes the old one.
+  name = "${var.name_prefix}-${each.key}${each.value.model == "agent-model" ? local.agent_model_profile_suffix : ""}"
   # The API allows only ^([0-9a-zA-Z:.][ _-]?)+$ here (no parentheses or commas).
   description = "Cost allocation for the ${each.value.workflow} workflow calling ${local.bedrock_profile_models[each.key]}"
 

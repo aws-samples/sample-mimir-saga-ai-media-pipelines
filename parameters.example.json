@@ -80,6 +80,11 @@
     "Description": "Bedrock model for the calls that send video or images: Summarize, Chapterize and the Reframe Custom scene analysis. 'us.amazon.nova-pro-v1:0' (Amazon Nova Pro, default) or 'us.amazon.nova-2-lite-v1:0' (Amazon Nova 2 Lite, lower cost). Both are US cross-Region inference profiles (us-east-1, us-east-2, us-west-2). Story research, graphics classification and the agents keep their own models."
   },
   {
+    "ParameterKey": "AgentModelId",
+    "ParameterValue": "us.anthropic.claude-sonnet-4-6",
+    "Description": "Bedrock model the Rough Cut agent plans the cut with: 'us.anthropic.claude-sonnet-4-6' (Claude Sonnet 4.6, default), 'us.anthropic.claude-sonnet-5-5' (Claude Sonnet 5.5), 'us.anthropic.claude-haiku-5-5' (Claude Haiku 5.5, lowest cost) or 'us.amazon.ergo-1.0' (Amazon Ergo 1.0; the account must have Bedrock access to Ergo). All are US cross-Region inference profiles. Any other value fails the synth."
+  },
+  {
     "ParameterKey": "RoughCutEmbedConcurrency",
     "ParameterValue": "10",
     "Description": "How many clips the rough cut (Generate VO / VOSOT / AI VO / Package) embeds at once when a story has clips with no embeddings yet. Integer 1-30. Bedrock allows 30 concurrent Nova 2 Multimodal Embeddings async jobs per account and Region (quota L-44704E61, not adjustable), shared with the Embed Video Content pipeline and any other rough cut running at the same time; the default 10 leaves 20 for those. Throttled jobs are retried with backoff."

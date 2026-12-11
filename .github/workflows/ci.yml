@@ -156,6 +156,14 @@ jobs:
         env:
           CDK_OUT: cdk.out.video-model
           EXPECT_VIDEO_MODEL_ID: 'us.amazon.nova-2-lite-v1:0'
+      # A seventh synth with AgentModelId Amazon Ergo, read by
+      # test/agent-model.test.js: the rough-cut agent and its agent-model
+      # profile (named after the model) move to Ergo.
+      - run: npx cdk synth --quiet -o cdk.out.agent-model -c agentModelId=us.amazon.ergo-1.0
+      - run: node --test test/agent-model.test.js
+        env:
+          CDK_OUT: cdk.out.agent-model
+          EXPECT_AGENT_MODEL_ID: 'us.amazon.ergo-1.0'
       # test/*.test.js read the templates synth just wrote to cdk.out. The two
       # lambda directories have no package.json and use the root node_modules.
       # scripts/ is listed by glob because a bare `node --test` there would also

@@ -861,6 +861,92 @@ run "video_model_other_value_is_refused" {
   expect_failures = [var.video_model_id]
 }
 
+# ---------------------------------------------------------------- Rough Cut agent model
+
+run "agent_model_defaults_to_sonnet_4_6" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_agent_runtime.this["rough-cut-agent"].environment_variables["AGENT_MODEL_ID"] == "us.anthropic.claude-sonnet-4-6"
+      && aws_bedrock_inference_profile.this["rough-cut-agent-model"].name == "msaitest-rough-cut-agent-model"
+    )
+    error_message = "The default agent model is Claude Sonnet 4.6 and keeps the profile name msaitest-rough-cut-agent-model."
+  }
+}
+
+run "agent_model_ergo" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    agent_model_id              = "us.amazon.ergo-1.0"
+  }
+
+  assert {
+    condition = (
+      aws_bedrockagentcore_agent_runtime.this["rough-cut-agent"].environment_variables["AGENT_MODEL_ID"] == "us.amazon.ergo-1.0"
+      && aws_bedrock_inference_profile.this["rough-cut-agent-model"].name == "msaitest-rough-cut-agent-model-ergo-1-0"
+      && aws_bedrock_inference_profile.this["rough-cut-agent-model"].model_source[0].copy_from == "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.ergo-1.0"
+      && aws_bedrock_inference_profile.this["rough-cut-nova-pro"].name == "msaitest-rough-cut-nova-pro"
+    )
+    error_message = "agent_model_id sets the agent's model and an agent-model profile named after it; the Nova Pro fallback profile stays."
+  }
+}
+
+run "agent_model_sonnet_5_5_profile_name" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    agent_model_id              = "us.anthropic.claude-sonnet-5-5"
+  }
+
+  assert {
+    condition     = aws_bedrock_inference_profile.this["rough-cut-agent-model"].name == "msaitest-rough-cut-agent-model-sonnet-5-5"
+    error_message = "The CDK and Terraform agent-model profile suffixes match (lib/agent-model.ts)."
+  }
+}
+
+run "agent_model_other_value_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    agent_model_id              = "global.amazon.ergo-1.0"
+  }
+
+  expect_failures = [var.agent_model_id]
+}
+
 # ---------------------------------------------------------------- Customer media buckets
 
 run "source_media_no_grant_by_default" {

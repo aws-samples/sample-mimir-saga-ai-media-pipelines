@@ -443,6 +443,28 @@ _TRANSIENT_BEDROCK_ERRORS = (
 _DEFAULT_MODEL_ID = "us.amazon.nova-pro-v1:0"
 _DEFAULT_MAX_TOKENS = 10000
 _CLAUDE_MAX_TOKENS = 16000
+# Amazon Ergo always reasons, and its reasoning tokens count against maxTokens
+# (its model card asks for at least 8,192). The JSON stages need room after it.
+_ERGO_MAX_TOKENS = 32000
+_TEMPERATURE = 0.3
+# Models that get no temperature: Claude 5.x refuses one ("`temperature` is
+# deprecated for this model") and Ergo always reasons (its card recommends the
+# default 1.0). Every other model keeps 0.3.
+_NO_TEMPERATURE_MODELS = re.compile(r"claude-(sonnet|haiku|opus)-5|amazon\.ergo", re.IGNORECASE)
+
+
+def _model_settings(model_id: str) -> dict:
+    """BedrockModel max_tokens / temperature for ``model_id`` (AgentModelId)."""
+    if "ergo" in model_id.lower():
+        max_tokens = _ERGO_MAX_TOKENS
+    elif "claude" in model_id.lower():
+        max_tokens = _CLAUDE_MAX_TOKENS
+    else:
+        max_tokens = _DEFAULT_MAX_TOKENS
+    settings = {"max_tokens": max_tokens}
+    if not _NO_TEMPERATURE_MODELS.search(model_id):
+        settings["temperature"] = _TEMPERATURE
+    return settings
 
 
 def _get_bedrock_model(env_key: str = "AGENT_MODEL_ID") -> BedrockModel:
@@ -457,12 +479,14 @@ def _get_bedrock_model(env_key: str = "AGENT_MODEL_ID") -> BedrockModel:
     1. Read the model ID from ``os.environ[env_key]``, falling back to
        ``AGENT_MODEL_ID`` if empty.
     2. If empty or not set → return BedrockModel with the default Nova Pro.
-    3. If set and contains "claude" (case-insensitive) → set max_tokens to 16000.
+    3. max_tokens and temperature come from ``_model_settings``: 16000 for
+       Claude, 32000 for Ergo, 10000 otherwise; temperature 0.3 except for
+       Claude 5.x and Ergo, which get none.
     4. Attempt a lightweight Bedrock validation call to verify the model is
        accessible.
     5. On failure → log a warning and fall back to the default model.
 
-    The returned model always uses ``temperature=0.3`` and ``streaming=False``.
+    The returned model always uses ``streaming=False``.
     """
     model_id = os.environ.get(env_key, "").strip()
     if not model_id and env_key != "AGENT_MODEL_ID":
@@ -472,16 +496,9 @@ def _get_bedrock_model(env_key: str = "AGENT_MODEL_ID") -> BedrockModel:
         logger.info(f"AGENT_MODEL_ID not set, using default model: {_DEFAULT_MODEL_ID}")
         return BedrockModel(
             model_id=bedrock_model_id(_DEFAULT_MODEL_ID),
-            temperature=0.3,
             streaming=False,
-            max_tokens=_DEFAULT_MAX_TOKENS,
+            **_model_settings(_DEFAULT_MODEL_ID),
         )
-
-    # Determine max_tokens based on model family
-    max_tokens = _DEFAULT_MAX_TOKENS
-    if "claude" in model_id.lower():
-        max_tokens = _CLAUDE_MAX_TOKENS
-        logger.info(f"Claude model detected, setting max_tokens to {_CLAUDE_MAX_TOKENS}")
 
     # What to call, in order: the model through the rough-cut workflow's
     # tagged application inference profile (cost allocation, when configured),
@@ -521,13 +538,13 @@ def _get_bedrock_model(env_key: str = "AGENT_MODEL_ID") -> BedrockModel:
 
     if chosen[0] != model_id:
         logger.error(f"Model {model_id} is not accessible, falling back to default: {_DEFAULT_MODEL_ID}")
-        max_tokens = _DEFAULT_MAX_TOKENS
 
+    settings = _model_settings(chosen[0])
+    logger.info(f"Model {chosen[0]}: {settings}")
     return BedrockModel(
         model_id=chosen[1],
-        temperature=0.3,
         streaming=False,
-        max_tokens=max_tokens,
+        **settings,
     )
 
 

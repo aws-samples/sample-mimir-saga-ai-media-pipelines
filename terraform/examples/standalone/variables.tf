@@ -200,6 +200,12 @@ variable "video_model_id" {
   default     = "us.amazon.nova-pro-v1:0"
 }
 
+variable "agent_model_id" {
+  description = "Bedrock model the Rough Cut agent plans with: us.anthropic.claude-sonnet-4-6 (default), us.anthropic.claude-sonnet-5-5, us.anthropic.claude-haiku-5-5 or us.amazon.ergo-1.0 (needs Bedrock access to Ergo)."
+  type        = string
+  default     = "us.anthropic.claude-sonnet-4-6"
+}
+
 variable "source_media_bucket_arns" {
   description = "Customer media bucket ARNs (IAM wildcards allowed, e.g. arn:aws:s3:::mimir-upload-*) that Summarize, Chapterize, Embed and Rough Cut read the Mimir proxy, else the original, from in place (s3:GetObject only). Empty = no grant; they stage the Mimir proxy."
   type        = list(string)

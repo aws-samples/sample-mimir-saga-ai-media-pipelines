@@ -42,6 +42,7 @@ Metadata:
           - GraphicsTemplatePrefix
           - SourceMediaBucketArns
           - VideoModelId
+          - AgentModelId
           - EnableSagaFeeds
           - ManageAccountSettings
           - AlarmTopicArn
@@ -106,6 +107,8 @@ Metadata:
         default: "Customer Media Bucket ARNs (optional, comma-separated)"
       VideoModelId:
         default: "Video Model (Summarize, Chapterize, Reframe Custom)"
+      AgentModelId:
+        default: "Rough Cut Agent Model"
       EnableSagaFeeds:
         default: "Enable Saga Wire Feeds"
       ManageAccountSettings:
@@ -327,6 +330,24 @@ Parameters:
       US cross-Region inference profiles. Story research, graphics
       classification and the agents keep their own models. Seeds SSM on the
       first build only; later, change it with MSAI_PARAM_OVERRIDES.
+
+  AgentModelId:
+    Type: String
+    Default: 'us.anthropic.claude-sonnet-4-6'
+    AllowedValues:
+      - 'us.anthropic.claude-sonnet-4-6'
+      - 'us.anthropic.claude-sonnet-5-5'
+      - 'us.anthropic.claude-haiku-5-5'
+      - 'us.amazon.ergo-1.0'
+    Description: >
+      Bedrock model the Rough Cut agent plans the cut with (script analysis,
+      source material, timeline assembly). us.anthropic.claude-sonnet-4-6 is
+      Claude Sonnet 4.6 (default); us.anthropic.claude-sonnet-5-5 is Claude
+      Sonnet 5.5; us.anthropic.claude-haiku-5-5 is Claude Haiku 5.5 (lowest
+      cost); us.amazon.ergo-1.0 is Amazon Ergo 1.0 (open weights; the account
+      must have Amazon Bedrock access to Ergo). All are US cross-Region
+      inference profiles. Seeds SSM on the first build only; later, change it
+      with MSAI_PARAM_OVERRIDES.
 
   # Each setting below seeds parameters.json (and so SSM) on the first build
   # only, like the ones above. Defaults are the app's own defaults, so a
@@ -711,6 +732,8 @@ Resources:
             Value: !Ref SourceMediaBucketArns
           - Name: MSAI_VIDEO_MODEL_ID
             Value: !Ref VideoModelId
+          - Name: MSAI_AGENT_MODEL_ID
+            Value: !Ref AgentModelId
           - Name: MSAI_ENABLE_SAGA_FEEDS
             Value: !Ref EnableSagaFeeds
           - Name: MSAI_MANAGE_ACCOUNT_SETTINGS
@@ -839,6 +862,7 @@ Resources:
                         GraphicsTemplatePrefix: process.env.MSAI_GRAPHICS_TEMPLATE_PREFIX || 'graphics-overlay',
                         SourceMediaBucketArns: process.env.MSAI_SOURCE_MEDIA_BUCKET_ARNS || '',
                         VideoModelId: process.env.MSAI_VIDEO_MODEL_ID || 'us.amazon.nova-pro-v1:0',
+                        AgentModelId: process.env.MSAI_AGENT_MODEL_ID || 'us.anthropic.claude-sonnet-4-6',
                         EnableSagaFeeds: process.env.MSAI_ENABLE_SAGA_FEEDS || 'true',
                         ManageAccountSettings: process.env.MSAI_MANAGE_ACCOUNT_SETTINGS || 'true',
                         AlarmTopicArn: process.env.MSAI_ALARM_TOPIC_ARN || '',

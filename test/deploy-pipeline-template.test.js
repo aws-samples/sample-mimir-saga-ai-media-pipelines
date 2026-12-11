@@ -401,6 +401,21 @@ describe('deploy-pipeline.yaml ManageAccountSettings', () => {
     withBuild(buildEnv(), (dir, values) => assert.equal(values.VideoModelId, PRO));
   });
 
+  it('AgentModelId is a dropdown of the four agent models (Sonnet 4.6 default), labelled, grouped, passed to the build and seeded', () => {
+    const SONNET46 = 'us.anthropic.claude-sonnet-4-6';
+    const ERGO = 'us.amazon.ergo-1.0';
+    assert.equal(params.AgentModelId.Type, 'String');
+    assert.equal(params.AgentModelId.Default, SONNET46);
+    assert.equal(exampleValues.AgentModelId, SONNET46);
+    assert.deepEqual([...params.AgentModelId.block.matchAll(/^      - '([^']+)'$/gm)].map((m) => m[1]),
+      [SONNET46, 'us.anthropic.claude-sonnet-5-5', 'us.anthropic.claude-haiku-5-5', ERGO]);
+    assert.match(section('Metadata'), /^          - VideoModelId\n          - AgentModelId$/m);
+    assert.match(section('Metadata'), /^      AgentModelId:\n        default: "Rough Cut Agent Model"$/m);
+    assert.equal(envFromParam.AgentModelId, 'MSAI_AGENT_MODEL_ID');
+    withBuild(buildEnv({ AgentModelId: ERGO }), (dir, values) => assert.equal(values.AgentModelId, ERGO));
+    withBuild(buildEnv(), (dir, values) => assert.equal(values.AgentModelId, SONNET46));
+  });
+
   it('ManageAccountSettings=false makes deploy.sh leave the MediaConvert queue alone', () => {
     const deploySh = fs.readFileSync(path.join(root, 'deploy.sh'), 'utf-8');
     const expr = deploySh.match(/^MANAGE_ACCOUNT_SETTINGS=\$\(node -p "(.*)" 2>\/dev\/null/m)[1];
