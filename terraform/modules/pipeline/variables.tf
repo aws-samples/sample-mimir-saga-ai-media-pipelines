@@ -98,6 +98,34 @@ variable "summary_field_name" {
   default     = "description"
 }
 
+variable "mimir_content_type_field_id" {
+  description = "ID of your tenant's Mimir content type metadata field (CDK mimirContentTypeFieldId; IDs are unique per tenant). Empty turns off clip classification and the social-post tag on Reframe outputs."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "mimir_clip_type_field_id" {
+  description = "ID of your tenant's Mimir clip type metadata field that clip classification writes to (CDK mimirClipTypeFieldId). Empty turns off clip classification."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "mimir_raw_content_type_value" {
+  description = "Content type value of the items clip classification classifies, compared case-insensitively (CDK mimirRawContentTypeValue). Empty means raw."
+  type        = string
+  default     = "raw"
+  nullable    = false
+}
+
+variable "mimir_social_post_content_type_value" {
+  description = "Content type value Reframe writes on its outputs (CDK mimirSocialPostContentTypeValue). Must be an allowed value of the content type field. Empty means 02_social_post."
+  type        = string
+  default     = "02_social_post"
+  nullable    = false
+}
+
 variable "mimir_allowed_issuer" {
   description = "Expected iss claim of Mimir custom-action JWTs (CDK mimirAllowedIssuer). Empty reads it from https://<mimir_instance>.mjoll.no/api/v1; the plan fails if no issuer results."
   type        = string

@@ -64,25 +64,31 @@ for (const key of Object.keys(STACK_PARAMS)) {
 // Existing secrets named on the pipeline stack apply on every build, not only
 // the first: the stack points the build at them, and parameters.json (so SSM)
 // must keep no copy of a value they hold. MSAI_PARAM_OVERRIDES below still
-// wins.
+// wins for the ARN; a value next to an ARN is cleared after it.
 const pins = [
   ['MimirApiKeySecretArn', 'MSAI_MIMIR_API_KEY_SECRET_ARN', 'MimirApiKey'],
   ['SagaApiKeySecretArn', 'MSAI_SAGA_API_KEY_SECRET_ARN', 'SagaApiKey'],
   ['SagaApiUrlSecretArn', 'MSAI_SAGA_API_URL_SECRET_ARN', 'SagaApiUrl'],
 ];
-for (const [arnKey, envName, valueKey] of pins) {
-  if (!process.env[envName]) continue;
-  apply(arnKey, process.env[envName], 'stack');
+for (const [arnKey, envName] of pins) {
+  if (process.env[envName]) apply(arnKey, process.env[envName], 'stack');
+}
+if (pins.some(([, envName]) => process.env[envName])) apply('SecretsKmsKeyArns', process.env.MSAI_SECRETS_KMS_KEY_ARNS, 'stack');
+const overrides = JSON.parse(process.env.MSAI_PARAM_OVERRIDES || '{}');
+for (const [k, v] of Object.entries(overrides)) apply(k, v, 'JSON');
+// After the overrides, whatever set the ARN (the stack, an override or an SSM
+// edit): the app reads an existing secret and ignores a value next to it, so
+// the config keeps no copy. A saved config therefore never holds both, which
+// the SSM size budget relies on.
+for (const [arnKey, , valueKey] of pins) {
+  const arn = params.find(p => p.ParameterKey === arnKey);
   const v = params.find(p => p.ParameterKey === valueKey);
-  if (v && v.ParameterValue) {
+  if (arn && arn.ParameterValue && v && v.ParameterValue) {
     console.log('Clearing ' + valueKey + ' (read from ' + arnKey + ')');
     v.ParameterValue = '';
     changed = true;
   }
 }
-if (pins.some(([, envName]) => process.env[envName])) apply('SecretsKmsKeyArns', process.env.MSAI_SECRETS_KMS_KEY_ARNS, 'stack');
-const overrides = JSON.parse(process.env.MSAI_PARAM_OVERRIDES || '{}');
-for (const [k, v] of Object.entries(overrides)) apply(k, v, 'JSON');
 if (changed) {
   fs.writeFileSync('parameters.json', JSON.stringify(params, null, 2));
   console.log('parameters.json updated with overrides');

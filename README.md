@@ -237,6 +237,8 @@ Every deploy setting of `parameters.json` is a parameter of the pipeline stack, 
 | `MimirInstance` | `us` | Mimir API host, `https://<MimirInstance>.mjoll.no` |
 | `SagaApiUrl` | blank | Saga REST API base URL. Required unless `SagaApiUrlSecretArn` is set |
 | `SummaryFieldName` | `description` | Mimir field the summary is written to |
+| `MimirContentTypeFieldId`, `MimirClipTypeFieldId` | blank | Optional. IDs of your Mimir content type and clip type fields, if your metadata form has them. Blank turns off clip labelling and the Reframe social-post tag; see [Mimir metadata field IDs](#mimir-metadata-field-ids-optional) |
+| `MimirRawContentTypeValue`, `MimirSocialPostContentTypeValue` | `raw`, `02_social_post` | Content type values for those two steps; see [Mimir metadata field IDs](#mimir-metadata-field-ids-optional) |
 | `EnableTranscribeFallback` | `true` | Transcribe items with no Mimir transcript |
 | `MimirAllowedIssuer`, `MimirAllowedAudience` | blank (derived) | Mimir token issuer and app client IDs; see [Mimir custom action authentication](#mimir-custom-action-authentication) |
 | `MimirAllowedTenant` | blank | Your Mimir tenant id (recommended) |
@@ -510,6 +512,47 @@ The handler reads the original's bucket (`ingestSourceS3Bucket`, with the object
 - **Logs.** The list response carries storage access keys, so it is never logged; the handler keeps only `id`, `sourceBucket`, `sourceKeyPrefix` and `isDisabled`. The signed upload URL is never logged.
 
 **Retention.** Mimir keeps the uploaded copy, so the reframed-videos bucket expires every object after `StagedMediaRetentionDays` (default 3), current and noncurrent versions (the bucket is versioned). In the staging bucket the staged video copies (`videos/`, `summarizer/`, `chapterize/`, `vertical-reframe/`, `reframe-custom/`, `live-flat/`) expire after the same number of days; transcripts, embeddings and everything else there keep the 7-day rule, because Rough Cut reuses them. A run after expiry downloads the video again (Rough Cut re-stages a clip whose `videos/` copy expired), and a reframe output can no longer be fetched from S3 after expiry, only from Mimir.
+
+### Mimir metadata field IDs (Optional)
+
+These four settings are optional. They matter only if your Mimir item metadata form has a content type field, a clip type field, or both. If it has neither, leave them blank: nothing else in the pipeline depends on them.
+
+| Setting | Default | What the pipeline does with it |
+|---|---|---|
+| `MimirContentTypeFieldId` | blank | ID of a dropdown field that says what kind of asset an item is (for example raw footage, package, SOT, social post). Used twice: (1) the Rough Cut actions' ClassifyAssets step (`state-machines/rough-cut-timeline.asl.json`, which calls `lambda/classify-clip-handler`) labels only clips whose value equals `MimirRawContentTypeValue`; (2) Reframe, Reframe + Graphics and Reframe Custom set it to `MimirSocialPostContentTypeValue` on each new reframed item, so producers can find the social versions in Mimir. |
+| `MimirClipTypeFieldId` | blank | ID of a multi-value field that classify-clip-handler adds `interview`, `b_roll` or `camera` to. It appends the label and never removes values already there. |
+| `MimirRawContentTypeValue` | `raw` | The content type value of the clips to label, compared case-insensitively. |
+| `MimirSocialPostContentTypeValue` | `02_social_post` | The content type value Reframe writes on its outputs. |
+
+**How a clip is labelled.** classify-clip-handler reads the clip's generated transcript from the staging bucket. Fewer than 50 words (or no transcript), or under 0.5 words per second on a clip over 5 seconds, is `b_roll`. More than 200 words with two or more questions or signs of several speakers (three or more pauses over 2 seconds between sentences), or over 1.5 words per second with more than 50 words, is `interview`. Anything else is `camera`.
+
+**Who reads the label.** It is written to Mimir for people browsing and searching there. No part of this sample reads it back: no later step of the state machine reads the ClassifyAssets output, and the Rough Cut agent picks B-roll cover from transcript word counts itself (`_broll_eligible_item_ids` in `agents/rough-cut-agent/rough_cut_agent.py`).
+
+**Values must be dropdown options.** The two value settings must match an option of your content type dropdown exactly, as stored (the option's value, not its display label). Mimir accepts any string, but its UI shows the field blank when the value is not an option. A tenant's options may be capitalized (for example `Raw`); the raw value is compared case-insensitively, so `raw` matches `Raw`, but the social-post value is written exactly as given.
+
+**When they are blank.** No errors. The Rough Cut actions still run the ClassifyAssets step, but each clip is skipped with a log line (`Skipping clip classification for <item>: MimirContentTypeFieldId not set ...`) and the cut is unaffected. With only `MimirClipTypeFieldId` blank, clips are skipped the same way, because the label would have nowhere to go. Reframe outputs get no content type value from the pipeline (they keep any value copied from the original item) and the Reframe log says `Skipping the social-post content type tag`.
+
+**If you want the labels but have no such fields**, a Mimir administrator can add them to the item metadata form first (a dropdown for the content type, a multi-value field for the clip type), then put their IDs here.
+
+**Finding a field ID.** Field IDs are unique per Mimir tenant, so copy yours from your own tenant. `node scripts/get-mimir-metadata-fields.js` (reads `MimirApiKey` and `MimirInstance` from `parameters.json`) prints every field of the default metadata form with its label and, for choice fields, its `Field UUID`: that UUID is the ID to use. It reads `GET https://<MimirInstance>.mjoll.no/api/v1/mdfs/default`; in that response the ID is the field's `id`, not its `fieldId` name, and the field's allowed values are listed with it. Your Mimir administrator can also tell you the IDs. An ID looks like `11111111-aaaa-4bbb-8ccc-000000000001`.
+
+On a new pipeline stack, set them as stack parameters. On a deployment that already saved its config, start a build with an override file (the value holds a comma, so it cannot go in the `name=...,value=...` form; see [Pipeline stack parameters](#pipeline-stack-parameters)):
+
+```bash
+cat > overrides.json <<'EOF'
+[
+  {
+    "name": "MSAI_PARAM_OVERRIDES",
+    "type": "PLAINTEXT",
+    "value": "{\"MimirContentTypeFieldId\":\"11111111-aaaa-4bbb-8ccc-000000000001\",\"MimirClipTypeFieldId\":\"22222222-aaaa-4bbb-8ccc-000000000002\"}"
+  }
+]
+EOF
+aws codebuild start-build --project-name <name> \
+  --environment-variables-override file://overrides.json
+```
+
+Terraform: `mimir_content_type_field_id`, `mimir_clip_type_field_id`, `mimir_raw_content_type_value`, `mimir_social_post_content_type_value`. CDK context: `mimirContentTypeFieldId` and so on, or the same keys in `parameters.json`.
 
 ### Embeddings Filter (Optional)
 

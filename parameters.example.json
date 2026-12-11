@@ -45,6 +45,26 @@
     "Description": "Mimir metadata field name where the AI-generated summary is written. Must be a valid field in the tenant's MDF. Common values: 'description', 'summary', 'ai_summary'."
   },
   {
+    "ParameterKey": "MimirContentTypeFieldId",
+    "ParameterValue": "",
+    "Description": "ID of your tenant's Mimir content type metadata field (field IDs are unique per Mimir tenant; see README 'Mimir metadata field IDs'). Clip classification reads it and Reframe tags its outputs with MimirSocialPostContentTypeValue in it. Blank turns off both."
+  },
+  {
+    "ParameterKey": "MimirClipTypeFieldId",
+    "ParameterValue": "",
+    "Description": "ID of your tenant's Mimir clip type metadata field (a multi-value field) that clip classification adds interview, b_roll or camera to. Blank turns off clip classification."
+  },
+  {
+    "ParameterKey": "MimirRawContentTypeValue",
+    "ParameterValue": "raw",
+    "Description": "Value of the content type field on the items clip classification classifies, compared case-insensitively. Items with any other content type are skipped."
+  },
+  {
+    "ParameterKey": "MimirSocialPostContentTypeValue",
+    "ParameterValue": "02_social_post",
+    "Description": "Value Reframe writes in the content type field of its outputs. Must be an allowed value (not the display label) of that field, or the Mimir dropdown shows blank."
+  },
+  {
     "ParameterKey": "MimirAllowedIssuer",
     "ParameterValue": "",
     "Description": "Usually leave blank: ./deploy.sh derives it from Mimir's public config at https://<MimirInstance>.mjoll.no/api/v1 (clientConfig.cognitoEndpoint). Set it only to override, e.g. https://cognito-idp.us-east-1.amazonaws.com/us-east-1_XXXXXXXXX. If it is blank at deploy time (derivation failed, or you deploy without deploy.sh), every Mimir custom action is rejected with 401."

@@ -110,6 +110,30 @@ variable "mimir_allowed_tenant" {
   default     = ""
 }
 
+variable "mimir_content_type_field_id" {
+  description = "ID of your tenant's Mimir content type metadata field (field IDs are unique per tenant; see GET /api/v1/mdfs/default). Empty turns off clip classification and the social-post tag on Reframe outputs."
+  type        = string
+  default     = ""
+}
+
+variable "mimir_clip_type_field_id" {
+  description = "ID of your tenant's Mimir clip type metadata field that clip classification writes to. Empty turns off clip classification."
+  type        = string
+  default     = ""
+}
+
+variable "mimir_raw_content_type_value" {
+  description = "Content type value of the items clip classification classifies, compared case-insensitively (default raw)."
+  type        = string
+  default     = "raw"
+}
+
+variable "mimir_social_post_content_type_value" {
+  description = "Content type value Reframe writes on its outputs (default 02_social_post); must be an allowed value of the content type field."
+  type        = string
+  default     = "02_social_post"
+}
+
 variable "mimir_allowed_issuer" {
   description = "Expected issuer of Mimir custom-action JWTs. Empty reads it from https://<mimir_instance>.mjoll.no/api/v1 (clientConfig.cognitoEndpoint), as deploy.sh does."
   type        = string

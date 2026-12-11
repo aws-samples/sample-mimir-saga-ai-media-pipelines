@@ -202,6 +202,10 @@ from an earlier release, also read the v1.3.4 steps in the
 |---|---|---|---|---|
 | `AgentModelId` | v1.4.0 | `agent_model_id` | `agentModelId` | `us.anthropic.claude-sonnet-4-6` (the model before) |
 | `StagedMediaRetentionDays` | v1.4.0 | `staged_media_retention_days` | `stagedMediaRetentionDays` | `3` (whole number, 1 or more) |
+| `MimirContentTypeFieldId` | v1.4.0 | `mimir_content_type_field_id` | `mimirContentTypeFieldId` | blank (clip labelling and the Reframe social-post tag off) |
+| `MimirClipTypeFieldId` | v1.4.0 | `mimir_clip_type_field_id` | `mimirClipTypeFieldId` | blank (clip labelling off) |
+| `MimirRawContentTypeValue` | v1.4.0 | `mimir_raw_content_type_value` | `mimirRawContentTypeValue` | `raw` (compared case-insensitively) |
+| `MimirSocialPostContentTypeValue` | v1.4.0 | `mimir_social_post_content_type_value` | `mimirSocialPostContentTypeValue` | `02_social_post` |
 | `SourceMediaBucketArns` | v1.3.4 | `source_media_bucket_arns` | `sourceMediaBucketArns` | blank (nothing read in place) |
 | `VideoModelId` | v1.3.4 | `video_model_id` | `videoModelId` | `us.amazon.nova-pro-v1:0` |
 
@@ -220,7 +224,8 @@ alone.
   (`Adding parameter (stack, new key): <key>`); a key already saved is
   changed only with an override.
 - **Keeping the v1.3.4 template.** It applies stack parameters on the first
-  build only and has no `AgentModelId` or `StagedMediaRetentionDays`. Start
+  build only and has no `AgentModelId`, `StagedMediaRetentionDays` or Mimir
+  field settings. Start
   a build of the new release with the branch and the values in one override
   file (values may contain commas):
   ```bash
@@ -241,6 +246,38 @@ alone.
   applies to this build only: a later build, or one a stack update starts,
   clones the stack's `GitBranch` again, so set `GitBranch` to `v1.4.0` on
   the stack too. Never put API keys in a `PLAINTEXT` override.
+
+**Mimir field IDs.** These are optional and matter only if your Mimir
+metadata form has a content type field or a clip type field; read
+[Mimir metadata field IDs](../README.md#mimir-metadata-field-ids-optional)
+first. Before v1.4.0 the Rough Cut clip labelling and the Reframe
+social-post tag used field IDs of one Mimir tenant built into the code, so
+on any other tenant they did nothing useful. From v1.4.0 they take your
+tenant's IDs, and with the two field IDs blank (the default) both steps are
+off: Rough Cut skips each clip with a log line and the cut is unaffected,
+and Reframe outputs get no content type value. To keep them on, set
+`MimirContentTypeFieldId` and `MimirClipTypeFieldId` (and the two values
+if your dropdown uses others) on the stack when you update it, or with an
+override file (made-up IDs shown):
+```bash
+cat > overrides.json <<'EOF'
+[
+  {
+    "name": "MSAI_PARAM_OVERRIDES",
+    "type": "PLAINTEXT",
+    "value": "{\"MimirContentTypeFieldId\":\"11111111-aaaa-4bbb-8ccc-000000000001\",\"MimirClipTypeFieldId\":\"22222222-aaaa-4bbb-8ccc-000000000002\"}"
+  }
+]
+EOF
+aws codebuild start-build --project-name "$PROJECT" \
+  --environment-variables-override file://overrides.json
+```
+A blank field ID on the stack is not added to the saved config (the app
+reads a missing key as blank), so set the IDs explicitly. Terraform and
+local CDK deployments set the variables or context keys in the table above.
+`scripts/update-chapter-mdf-rule.js` is removed: it overwrote one tenant's
+Chapter metadata form, and Chapterize's v1.4.0 repair of the Chapter Marker
+model replaces it.
 
 **IAM permissions for the stack update.** The pipeline template creates IAM
 roles with custom names (`CAPABILITY_NAMED_IAM`), and the build's CoreStack

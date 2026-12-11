@@ -1040,6 +1040,89 @@ run "staged_media_retention_fraction_is_refused" {
   expect_failures = [var.staged_media_retention_days]
 }
 
+# ---------------------------------------------------------------- Mimir field IDs
+# Field IDs are unique per Mimir tenant (made-up IDs here). Same settings as
+# CDK mimirContentTypeFieldId, mimirClipTypeFieldId, mimirRawContentTypeValue
+# and mimirSocialPostContentTypeValue.
+
+run "mimir_field_ids_default_blank" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_CONTENT_TYPE_FIELD_ID"] == ""
+      && aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_CLIP_TYPE_FIELD_ID"] == ""
+      && aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_RAW_CONTENT_TYPE_VALUE"] == "raw"
+      && aws_lambda_function.this["vertical-reframe-handler"].environment[0].variables["MIMIR_CONTENT_TYPE_FIELD_ID"] == ""
+      && aws_lambda_function.this["vertical-reframe-handler"].environment[0].variables["MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE"] == "02_social_post"
+    )
+    error_message = "By default the field IDs are blank (classification and the social-post tag off) and the values are raw and 02_social_post."
+  }
+}
+
+run "mimir_field_ids_are_passed_through" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings              = false
+    register_mimir_integrations          = false
+    manage_secret_values                 = false
+    mimir_content_type_field_id          = " 11111111-aaaa-4bbb-8ccc-000000000001 "
+    mimir_clip_type_field_id             = "22222222-aaaa-4bbb-8ccc-000000000002"
+    mimir_raw_content_type_value         = "Camera_Original"
+    mimir_social_post_content_type_value = "social"
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_CONTENT_TYPE_FIELD_ID"] == "11111111-aaaa-4bbb-8ccc-000000000001"
+      && aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_CLIP_TYPE_FIELD_ID"] == "22222222-aaaa-4bbb-8ccc-000000000002"
+      && aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_RAW_CONTENT_TYPE_VALUE"] == "Camera_Original"
+      && aws_lambda_function.this["vertical-reframe-handler"].environment[0].variables["MIMIR_CONTENT_TYPE_FIELD_ID"] == "11111111-aaaa-4bbb-8ccc-000000000001"
+      && aws_lambda_function.this["vertical-reframe-handler"].environment[0].variables["MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE"] == "social"
+    )
+    error_message = "The Mimir field IDs (trimmed) and content type values must reach classify-clip-handler and vertical-reframe-handler."
+  }
+}
+
+run "mimir_field_values_blank_mean_default" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings              = false
+    register_mimir_integrations          = false
+    manage_secret_values                 = false
+    mimir_raw_content_type_value         = " "
+    mimir_social_post_content_type_value = ""
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["classify-clip-handler"].environment[0].variables["MIMIR_RAW_CONTENT_TYPE_VALUE"] == "raw"
+      && aws_lambda_function.this["vertical-reframe-handler"].environment[0].variables["MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE"] == "02_social_post"
+    )
+    error_message = "Blank content type values must fall back to raw and 02_social_post, as CDK does."
+  }
+}
+
 # ---------------------------------------------------------------- Customer media buckets
 
 run "source_media_no_grant_by_default" {

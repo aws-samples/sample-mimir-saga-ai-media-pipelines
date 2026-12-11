@@ -51,6 +51,18 @@ upgrade to that version; a version without it needs only a redeploy. The
   `chapterize/`, `vertical-reframe/`, `reframe-custom/`, and the live
   recording windows in `live-flat/`) expire after this many days.
   Transcripts, embeddings and other derived data keep 7 days.
+- `MimirContentTypeFieldId` and `MimirClipTypeFieldId` (default blank),
+  `MimirRawContentTypeValue` (default `raw`) and
+  `MimirSocialPostContentTypeValue` (default `02_social_post`); Terraform
+  `mimir_content_type_field_id` and the others, CDK context
+  `mimirContentTypeFieldId` and the others. Optional: they matter only if
+  your Mimir metadata form has a content type or clip type field. The Rough
+  Cut ClassifyAssets step labels raw clips `interview`, `b_roll` or
+  `camera` in the clip type field, for people browsing Mimir (nothing in the
+  pipeline reads the label back), and Reframe tags its outputs with the
+  social-post value. With the field IDs blank both steps are off, with a
+  log line and no error. See
+  [Mimir metadata field IDs](README.md#mimir-metadata-field-ids-optional).
 - `AgentModelId` (Terraform `agent_model_id`, CDK context `agentModelId`):
   the Bedrock model the Rough Cut agent plans with, offered as a dropdown in
   the deploy pipeline. `us.anthropic.claude-sonnet-4-6` (Claude Sonnet 4.6,
@@ -106,6 +118,19 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ### Changed
 
+- Clip labelling and the Reframe social-post tag no longer use Mimir field
+  IDs built into the code. Field IDs are unique per Mimir tenant, so on any
+  other tenant clip labelling skipped every clip and Reframe wrote the tag
+  to a field that does not exist. The raw content type is now compared
+  case-insensitively, so a dropdown that stores `Raw` matches the default
+  `raw`.
+- `scripts/update-chapter-mdf-rule.js` is removed. It overwrote one
+  tenant's Chapter metadata form; Chapterize's repair of the Chapter Marker
+  model (under Fixed) replaces it.
+- The deploy pipeline clears a Mimir or Saga key or URL value saved next to
+  its existing-secret ARN on every build, also when the ARN came from
+  `MSAI_PARAM_OVERRIDES` or an SSM edit (the app already ignored such a
+  value), so the saved config stays within its SSM size.
 - Summarize and Chapterize: a live recording without a flat file goes
   through the new live window step before the model step, also when Mimir
   has its transcript (`LiveRecordingChoice*`, after `HasMimirTranscript*`
@@ -236,6 +261,14 @@ upgrade to that version; a version without it needs only a redeploy. The
   `MSAI_PARAM_OVERRIDES` from a file
   ([Set new parameters](docs/UPGRADING.md#set-new-parameters)), for example
   `[{"name":"MSAI_PARAM_OVERRIDES","type":"PLAINTEXT","value":"{\"AgentModelId\":\"us.anthropic.claude-sonnet-4-6\",\"StagedMediaRetentionDays\":\"7\"}"}]`.
+- **Set the Mimir field IDs if you use those fields.** Clip labelling and
+  the Reframe social-post tag are off until `MimirContentTypeFieldId` and
+  `MimirClipTypeFieldId` are set to your tenant's field IDs; blank IDs on
+  the stack are not added to the saved config, so set them on the stack
+  update or with an override file. Leave them blank if your metadata form
+  has no such fields. See
+  [Mimir metadata field IDs](README.md#mimir-metadata-field-ids-optional)
+  and [docs/UPGRADING.md](docs/UPGRADING.md#v140).
 - **The first CoreStack update replaces three roles** that now have fixed
   names (`<prefix>-vertical-reframe-handler`,
   `<prefix>-reframe-custom-cmaf-handler`, `<prefix>-media-convert-role`); a

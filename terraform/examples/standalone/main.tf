@@ -54,6 +54,13 @@ module "pipeline" {
   video_model_id              = var.video_model_id
   agent_model_id              = var.agent_model_id
 
+  # Mimir metadata field IDs are unique per tenant; empty field IDs turn off
+  # clip classification and the Reframe social-post tag.
+  mimir_content_type_field_id          = var.mimir_content_type_field_id
+  mimir_clip_type_field_id             = var.mimir_clip_type_field_id
+  mimir_raw_content_type_value         = var.mimir_raw_content_type_value
+  mimir_social_post_content_type_value = var.mimir_social_post_content_type_value
+
   # Cost allocation (README "Cost allocation"): var.tags reach every resource
   # and the MediaConvert/Transcribe jobs; the workflow tag and Bedrock
   # inference profiles split the cost by workflow.

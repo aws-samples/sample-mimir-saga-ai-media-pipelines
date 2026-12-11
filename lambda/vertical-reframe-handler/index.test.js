@@ -143,6 +143,49 @@ describe('vertical-reframe-handler upload', () => {
   });
 });
 
+// The content type field ID is unique per Mimir tenant (made-up IDs here).
+describe('vertical-reframe-handler upload: social-post content type tag', () => {
+  const FIELD = '11111111-aaaa-4bbb-8ccc-000000000001';
+  const KEYS = ['MIMIR_CONTENT_TYPE_FIELD_ID', 'MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE'];
+  const saved = {};
+  let logs;
+  beforeEach(() => {
+    for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
+    logs = [];
+    console.log = (...a) => logs.push(a.join(' '));
+    originalItem = { metadata: { formId: 'default', formData: { default_title: 'Clip', [FIELD]: 'Raw', station: 'x' } } };
+  });
+  after(() => {
+    for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    console.log = () => {};
+  });
+  const written = () => sent.metadata[0].metadataDelta.formData;
+
+  it('blank MIMIR_CONTENT_TYPE_FIELD_ID: copies the metadata, no tag, logs why', async () => {
+    const out = await handler(upload());
+    assert.equal(out.status, 'complete');
+    assert.equal(written()[FIELD], 'Raw', 'the source value is kept');
+    assert.equal(written().station, 'x');
+    assert.ok(logs.includes('Skipping the social-post content type tag: MimirContentTypeFieldId not set'), logs.join('\n'));
+  });
+
+  it('set: writes 02_social_post (the default value) into that field', async () => {
+    process.env.MIMIR_CONTENT_TYPE_FIELD_ID = FIELD;
+    await handler(upload());
+    assert.equal(written()[FIELD], '02_social_post');
+    assert.equal(written().station, 'x');
+    assert.ok(!logs.some((l) => l.startsWith('Skipping the social-post')));
+  });
+
+  it('honours a custom MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE', async () => {
+    process.env.MIMIR_CONTENT_TYPE_FIELD_ID = FIELD;
+    process.env.MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE = 'social_clip';
+    await handler(upload());
+    assert.equal(written()[FIELD], 'social_clip');
+    assert.ok(!logs.some((l) => l.includes('FAKE-MIMIR-KEY')));
+  });
+});
+
 describe('vertical-reframe-handler other actions', () => {
   it('throws a MediaConvert error from start instead of returning status error', async () => {
     createJob = () => { throw Object.assign(new Error('Invalid aspect ratio'), { name: 'BadRequestException' }); };

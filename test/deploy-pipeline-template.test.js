@@ -291,6 +291,24 @@ describe('deploy-pipeline.yaml buildspec', () => {
     }
   });
 
+  it('never keeps a value next to its ARN, whatever set the ARN (SSM edit or override)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-pin-'));
+    try {
+      // The ARNs reached the saved config by an SSM edit, not the stack, and
+      // an override pastes a key next to one of them.
+      const saved = example.map((p) => ({ ...p, ParameterValue: { ...ARNS, MimirApiKey: 'old-key', SagaApiUrl: 'https://old.example/v1' }[p.ParameterKey] ?? p.ParameterValue }));
+      fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(saved));
+      const out = run(dir, PIN, { ...buildEnv(), MSAI_PARAM_OVERRIDES: '{"SagaApiKey":"override-key"}' });
+      const values = readParams(dir);
+      for (const key of ['MimirApiKeySecretArn', 'SagaApiKeySecretArn', 'SagaApiUrlSecretArn']) assert.equal(values[key], ARNS[key], key);
+      for (const key of ['MimirApiKey', 'SagaApiKey', 'SagaApiUrl']) assert.equal(values[key], '', key);
+      assert.match(out, /Clearing MimirApiKey \(read from MimirApiKeySecretArn\)/);
+      for (const v of ['old-key', 'override-key']) assert.ok(!out.includes(v), 'a secret value was logged');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('a later build without existing secrets changes nothing', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-pin-'));
     try {
@@ -390,6 +408,41 @@ describe('deploy-pipeline.yaml buildspec', () => {
     for (const key of drop) assert.ok(!(key in pinned.values), key);
     assert.equal(pinned.values.MimirApiKeySecretArn, ARNS.MimirApiKeySecretArn);
     for (const v of Object.values(RESOLVED)) assert.ok(!pinned.out.includes(v), 'a secret value was logged');
+  });
+
+  // Field IDs are made up; real ones are unique per Mimir tenant.
+  it('the Mimir field IDs (blank) and content type values (raw, 02_social_post) are labelled, grouped, passed to the build, seeded and added to an older config', () => {
+    const FIELDS = {
+      MimirContentTypeFieldId: ['', 'MSAI_MIMIR_CONTENT_TYPE_FIELD_ID', '11111111-aaaa-4bbb-8ccc-000000000001'],
+      MimirClipTypeFieldId: ['', 'MSAI_MIMIR_CLIP_TYPE_FIELD_ID', '22222222-aaaa-4bbb-8ccc-000000000002'],
+      MimirRawContentTypeValue: ['raw', 'MSAI_MIMIR_RAW_CONTENT_TYPE_VALUE', 'Camera_Original'],
+      MimirSocialPostContentTypeValue: ['02_social_post', 'MSAI_MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE', 'social'],
+    };
+    assert.match(section('Metadata'), new RegExp(`^          - SummaryFieldName\\n${Object.keys(FIELDS).map((k) => `          - ${k}\\n`).join('')}`, 'm'));
+    const set = {};
+    for (const [key, [dflt, env, value]] of Object.entries(FIELDS)) {
+      assert.equal(params[key].Type, 'String', key);
+      assert.equal(params[key].Default ?? '', dflt, key);
+      assert.equal(exampleValues[key], dflt, key);
+      assert.match(section('Metadata'), new RegExp(`^      ${key}:\\n        default: "`, 'm'), key);
+      assert.equal(envFromParam[key], env, key);
+      set[key] = value;
+    }
+    withBuild(buildEnv(set), (dir, values) => { for (const key of Object.keys(FIELDS)) assert.equal(values[key], set[key], key); });
+    withBuild(buildEnv(), (dir, values) => { for (const [key, [dflt]] of Object.entries(FIELDS)) assert.equal(values[key], dflt, key); });
+    // A config saved by an older release lacks all four: the stack values are
+    // added, blank field IDs are not (the app reads a missing key as blank).
+    const drop = Object.keys(FIELDS);
+    const older = laterBuild(buildEnv(), { drop });
+    assert.ok(!('MimirContentTypeFieldId' in older.values) && !('MimirClipTypeFieldId' in older.values));
+    assert.equal(older.values.MimirRawContentTypeValue, 'raw');
+    assert.equal(older.values.MimirSocialPostContentTypeValue, '02_social_post');
+    const fromStack = laterBuild(buildEnv(set), { drop });
+    for (const key of drop) assert.equal(fromStack.values[key], set[key], key);
+    // MSAI_PARAM_OVERRIDES sets the IDs on a config that holds them blank.
+    const overridden = laterBuild({ ...buildEnv(), MSAI_PARAM_OVERRIDES: JSON.stringify({ MimirContentTypeFieldId: set.MimirContentTypeFieldId, MimirClipTypeFieldId: set.MimirClipTypeFieldId }) });
+    assert.equal(overridden.values.MimirContentTypeFieldId, set.MimirContentTypeFieldId);
+    assert.equal(overridden.values.MimirClipTypeFieldId, set.MimirClipTypeFieldId);
   });
 
   it('seeds the cost allocation settings, and a blank tag list is one the app accepts', () => {
@@ -540,10 +593,13 @@ describe('deploy-pipeline.yaml SSM config save', () => {
     }
   };
   // A full config: every example key plus up to 30 parameters, with long
-  // ARNs, tags and keys.
+  // ARNs, tags and keys. A saved config never holds a key or URL value next to
+  // its existing secret ARN (apply-params.js clears it on every build, tested
+  // below), and each ARN is longer than its value, so the worst case is the
+  // three ARNs with the three values blank.
   const full = () => {
     const long = {
-      MimirApiKey: 'k'.repeat(64), SagaApiKey: 'k'.repeat(64), SagaApiUrl: 'https://abcdefghij.execute-api.ap-southeast-2.amazonaws.com/production',
+      MimirApiKey: '', SagaApiKey: '', SagaApiUrl: '',
       MimirApiKeySecretArn: `arn:aws:secretsmanager:ap-southeast-2:123456789012:secret:${'m'.repeat(60)}-AbCdEf`,
       SagaApiKeySecretArn: `arn:aws:secretsmanager:ap-southeast-2:123456789012:secret:${'s'.repeat(60)}-GhIjKl`,
       SagaApiUrlSecretArn: `arn:aws:secretsmanager:ap-southeast-2:123456789012:secret:${'u'.repeat(60)}-MnOpQr`,
@@ -567,7 +623,9 @@ describe('deploy-pipeline.yaml SSM config save', () => {
     const saved = compact(entries);
     assert.deepEqual(JSON.parse(saved), entries.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
     assert.doesNotMatch(saved, /Description|\n/);
-    // About 3.6 KB today: keep at least 10% of the 4096 free.
+    // 3663 characters in v1.4.0, 23 under this guard: keep at least 10% of
+    // the 4096 free. A further setting needs the config split across two SSM
+    // parameters, or another approach.
     assert.ok(saved.length <= 4096 * 0.9, `full config is ${saved.length} characters`);
     assert.ok(JSON.stringify(example, null, 2).length > 4096, 'the example with Descriptions would not fit');
   });

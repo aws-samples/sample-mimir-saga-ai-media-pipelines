@@ -58,6 +58,13 @@ export class InfrastructureStack extends cdk.Stack {
     // https://us.mjoll.no when MimirInstance is blank). See lib/mimir-api-base.ts.
     const mimirApiBase = resolveMimirApiBase(this.node.tryGetContext('mimirInstance'), process.env.MIMIR_API_BASE);
     const summaryFieldName = this.node.tryGetContext('summaryFieldName') || 'description';
+    // Mimir metadata field IDs are unique per tenant (GET /api/v1/mdfs/default).
+    // Blank content type field: no clip classification and no social-post tag
+    // on Reframe outputs. Blank clip type field: no clip classification.
+    const mimirContentTypeFieldId = String(this.node.tryGetContext('mimirContentTypeFieldId') ?? '').trim();
+    const mimirClipTypeFieldId = String(this.node.tryGetContext('mimirClipTypeFieldId') ?? '').trim();
+    const mimirRawContentTypeValue = String(this.node.tryGetContext('mimirRawContentTypeValue') ?? '').trim() || 'raw';
+    const mimirSocialPostContentTypeValue = String(this.node.tryGetContext('mimirSocialPostContentTypeValue') ?? '').trim() || '02_social_post';
     // Required for Mimir custom actions: the Cognito issuer of your Mimir
     // tenant. mimir-handler rejects every request (401) while it is blank,
     // because any AWS account can mint valid tokens from its own Cognito pool.
@@ -882,6 +889,9 @@ export class InfrastructureStack extends cdk.Stack {
         TRANSCRIPT_STAGING_BUCKET: videoStagingBucket.bucketName,
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
         MIMIR_API_BASE: mimirApiBase,
+        MIMIR_CONTENT_TYPE_FIELD_ID: mimirContentTypeFieldId,
+        MIMIR_CLIP_TYPE_FIELD_ID: mimirClipTypeFieldId,
+        MIMIR_RAW_CONTENT_TYPE_VALUE: mimirRawContentTypeValue,
       },
     });
 
@@ -1354,6 +1364,8 @@ export class InfrastructureStack extends cdk.Stack {
         MEDIACONVERT_ROLE_ARN: mediaConvertRole.roleArn,
         MIMIR_API_BASE: mimirApiBase,
         SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
+        MIMIR_CONTENT_TYPE_FIELD_ID: mimirContentTypeFieldId,
+        MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE: mimirSocialPostContentTypeValue,
         // Tags for the MediaConvert jobs it starts; each state machine passes
         // its own workflow as costWorkflow.
         ...jobTagEnvironment(this, 'shared'),

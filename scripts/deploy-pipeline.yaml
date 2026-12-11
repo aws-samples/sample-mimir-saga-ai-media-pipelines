@@ -32,6 +32,10 @@ Metadata:
           - MimirInstance
           - SagaApiUrl
           - SummaryFieldName
+          - MimirContentTypeFieldId
+          - MimirClipTypeFieldId
+          - MimirRawContentTypeValue
+          - MimirSocialPostContentTypeValue
           - EnableTranscribeFallback
           - MimirAllowedIssuer
           - MimirAllowedAudience
@@ -92,6 +96,14 @@ Metadata:
         default: "Saga API Base URL"
       SummaryFieldName:
         default: "Mimir Summary Field Name"
+      MimirContentTypeFieldId:
+        default: "Mimir Content Type Field ID (blank = off)"
+      MimirClipTypeFieldId:
+        default: "Mimir Clip Type Field ID (blank = off)"
+      MimirRawContentTypeValue:
+        default: "Raw Content Type Value"
+      MimirSocialPostContentTypeValue:
+        default: "Social Post Content Type Value"
       EnableTranscribeFallback:
         default: "Enable Transcribe Fallback"
       MimirAllowedIssuer:
@@ -239,6 +251,35 @@ Parameters:
     Description: >
       Mimir metadata field where AI-generated summaries are written. Must be a
       valid field in your tenant's MDF (e.g., description, summary, ai_summary).
+
+  # Mimir field IDs are unique per tenant (README "Mimir metadata field IDs").
+  MimirContentTypeFieldId:
+    Type: String
+    Default: ''
+    Description: >
+      ID of your tenant's content type metadata field. Blank turns off clip
+      classification and the social-post tag on Reframe outputs.
+
+  MimirClipTypeFieldId:
+    Type: String
+    Default: ''
+    Description: >
+      ID of the clip type field that clip classification writes to. Blank
+      turns off clip classification.
+
+  MimirRawContentTypeValue:
+    Type: String
+    Default: raw
+    Description: >
+      Content type value of the items clip classification classifies
+      (case-insensitive).
+
+  MimirSocialPostContentTypeValue:
+    Type: String
+    Default: 02_social_post
+    Description: >
+      Content type value Reframe writes on its outputs; must be an allowed
+      value of the content type field.
 
   EnableTranscribeFallback:
     Type: String
@@ -714,6 +755,14 @@ Resources:
               Value: !Ref SagaApiUrl
           - Name: MSAI_SUMMARY_FIELD
             Value: !Ref SummaryFieldName
+          - Name: MSAI_MIMIR_CONTENT_TYPE_FIELD_ID
+            Value: !Ref MimirContentTypeFieldId
+          - Name: MSAI_MIMIR_CLIP_TYPE_FIELD_ID
+            Value: !Ref MimirClipTypeFieldId
+          - Name: MSAI_MIMIR_RAW_CONTENT_TYPE_VALUE
+            Value: !Ref MimirRawContentTypeValue
+          - Name: MSAI_MIMIR_SOCIAL_POST_CONTENT_TYPE_VALUE
+            Value: !Ref MimirSocialPostContentTypeValue
           - Name: MSAI_TRANSCRIBE_FALLBACK
             Value: !Ref EnableTranscribeFallback
           - Name: MSAI_ALLOWED_ISSUER
