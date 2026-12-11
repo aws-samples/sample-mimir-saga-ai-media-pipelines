@@ -46,6 +46,16 @@ upgrade to that version; a version without it needs only a redeploy. The
   they are the same story. Script Analysis is told that the script leads the
   VO and that quotes come word for word from the story's media. Stories whose
   text and media agree produce the same cut and scripts as before.
+- The one-click pipeline fails the build when Mimir would reject the stack's
+  calls or custom actions. After the Saga check, `scripts/mimir-smoke-test.sh`
+  reads `/api/v1/mdfs/default` with the Mimir API key and fails on HTTP 401
+  (key rejected), 403 (missing permissions), a DNS or network error for the
+  Mimir URL, or a non-JSON answer. It also fails when `MimirAllowedIssuer` is
+  blank and the lookup from Mimir's public config yields no issuer, which
+  before left the build SUCCEEDED while every custom action returned 401
+  ([#32](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/32)).
+  Both checks run after the config is saved to SSM, and the key is never
+  printed.
 
 ## [1.3.4] - 2026-12-11
 

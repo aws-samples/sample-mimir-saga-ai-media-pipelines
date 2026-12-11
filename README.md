@@ -356,6 +356,8 @@ Deployer steps:
 
 If the issuer lookup fails at deploy time, `./deploy.sh` prints a warning and deploys with the issuer blank: every custom action is then rejected with `401` until you set `MimirAllowedIssuer` (the `clientConfig.cognitoEndpoint` value at that URL) and redeploy. Deploying with plain `cdk deploy` skips the lookup, so set both values yourself.
 
+Troubleshooting: the one-click pipeline's build ends with a Mimir smoke test (`scripts/mimir-smoke-test.sh`), so a build that fails with `Mimir smoke test FAILED` names the cause: HTTP 401 means the Mimir API key was rejected, HTTP 403 that the key lacks permissions, `could not resolve the host` a wrong `MimirInstance`, and `MimirAllowedIssuer is blank` the failed issuer lookup above. The config is saved to SSM before the check, so fix the key secret or the saved value and re-run the build.
+
 ### Customer-owned S3 media
 
 When Mimir stores media in your own S3 buckets, the AI steps can read it straight from S3 instead of downloading Mimir's proxy and staging a copy. They prefer the **proxy** in place: Mimir's proxy is a small H.264 MP4, so it is within every service's size limit and in a format every service reads, and it is cheaper for Nova to process than a full-resolution original. They use the **original** in place only when there is no usable proxy (for example, Mimir has not made it yet), and stage the proxy as before when neither can be read. Rendering does not change: Reframe and Reframe + Graphics still render the high-resolution original through MediaConvert.
@@ -604,6 +606,7 @@ Two constraints worth knowing before you design anything:
 | `create-mimir-webhook.sh` | Interactive webhook creation |
 | `derive-mimir-auth.js` | Called by `deploy.sh`: reads the Mimir token issuer and audience from `https://<MimirInstance>.mjoll.no/api/v1` when `parameters.json` leaves them blank |
 | `saga-smoke-test.sh` | Called by the one-click pipeline after `deploy.sh` and the config save: `GET <SagaApiUrl>/stories/msai-smoke-check` with the key must answer 2xx or a JSON "not found" (404, or Saga's 400 "Entity ... not found") |
+| `mimir-smoke-test.sh` | Called by the one-click pipeline after the Saga smoke test: `GET <Mimir base URL>/api/v1/mdfs/default` with the Mimir key must answer 2xx or a JSON "not found", and the Mimir token issuer must be set or derivable (`derive-mimir-auth.js`) |
 | `clear-timed-metadata.js` | Clear chapter/marker data from a Mimir item (for testing) |
 | `test-vector-search.js` | Test embedding search queries |
 | `get-mimir-item-details.js` | Fetch item details from Mimir API |

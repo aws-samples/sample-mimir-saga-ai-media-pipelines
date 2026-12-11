@@ -985,13 +985,17 @@ Resources:
                   fi
                 # Saga API smoke test (scripts/saga-smoke-test.sh): GET
                 # <SagaApiUrl>/stories/msai-smoke-check must answer 2xx or a
-                # JSON "not found".
+                # JSON "not found". Mimir smoke test (scripts/mimir-smoke-test.sh):
+                # GET <Mimir base URL>/api/v1/mdfs/default with the Mimir key must
+                # answer 2xx or a JSON "not found", and the Mimir token issuer
+                # must be set. Both run, so one build shows both failures.
                 - |
                   cd "$PROJECT_DIR"
                   if [ "$CODEBUILD_BUILD_SUCCEEDING" = "0" ]; then
-                    echo "Build failed: skipping the Saga API smoke test"
+                    echo "Build failed: skipping the Saga and Mimir API smoke tests"
                   else
-                    bash scripts/saga-smoke-test.sh
+                    bash scripts/saga-smoke-test.sh; SAGA_SMOKE=$?
+                    bash scripts/mimir-smoke-test.sh && [ "$SAGA_SMOKE" = 0 ]
                   fi
                 - |
                   cd "$PROJECT_DIR"

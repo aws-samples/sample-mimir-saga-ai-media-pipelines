@@ -524,15 +524,17 @@ describe('deploy-pipeline.yaml SSM config save', () => {
     });
   }
 
-  it('post_build saves the config before the smoke test, and skips the smoke test after a failed build', () => {
+  it('post_build saves the config before the smoke tests, and skips them after a failed build', () => {
     const post = template.slice(template.indexOf('            post_build:'));
-    assert.match(post, /if \[ "\$CODEBUILD_BUILD_SUCCEEDING" = "0" \]; then\n\s+echo "Build failed: skipping the Saga API smoke test"\n\s+else\n\s+bash scripts\/saga-smoke-test\.sh\n/);
+    assert.match(post, /if \[ "\$CODEBUILD_BUILD_SUCCEEDING" = "0" \]; then\n\s+echo "Build failed: skipping the Saga and Mimir API smoke tests"\n\s+else\n\s+bash scripts\/saga-smoke-test\.sh; SAGA_SMOKE=\$\?\n\s+bash scripts\/mimir-smoke-test\.sh && \[ "\$SAGA_SMOKE" = 0 \]\n/);
     assert.ok(post.indexOf('if ! node -e "$SSM_CONFIG_JS"') < post.indexOf('bash scripts/saga-smoke-test.sh'));
+    assert.ok(post.indexOf('bash scripts/saga-smoke-test.sh') < post.indexOf('bash scripts/mimir-smoke-test.sh'));
   });
 
   // Runs the post_build commands in order, as CodeBuild does (stop at the first
-  // failing one), with aws as a shell function and a smoke test that fails.
-  it('post_build: a failed smoke test still leaves the config saved', () => {
+  // failing one), with aws as a shell function and smoke tests stubbed by
+  // their exit codes.
+  const runPost = (sagaExit, mimirExit) => {
     const post = template.slice(template.indexOf('            post_build:'), template.indexOf('  BuildTriggerRole:'));
     const blocks = post.split(/^ {16}- \|\n/m).slice(1)
       .map((b) => b.split('\n').filter((l) => l.startsWith(' '.repeat(18)) || l === '').map((l) => l.slice(18)).join('\n'));
@@ -541,20 +543,34 @@ describe('deploy-pipeline.yaml SSM config save', () => {
     try {
       fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(example, null, 2));
       fs.mkdirSync(path.join(dir, 'scripts'));
-      fs.writeFileSync(path.join(dir, 'scripts', 'saga-smoke-test.sh'), 'echo SMOKE-RAN; exit 1\n');
+      fs.writeFileSync(path.join(dir, 'scripts', 'saga-smoke-test.sh'), `echo SAGA-SMOKE-RAN; exit ${sagaExit}\n`);
+      fs.writeFileSync(path.join(dir, 'scripts', 'mimir-smoke-test.sh'), `echo MIMIR-SMOKE-RAN; exit ${mimirExit}\n`);
       const aws = 'aws() { for a in "$@"; do case "$a" in file://*) cat "${a#file://}" > "$PROJECT_DIR/got.json";; esac; done; }';
       const run = blocks.map((b) => `( ${b.replaceAll('/tmp/ssm-config.json', '"$PROJECT_DIR/ssm-config.json"')}\n) || exit 1`).join('\n');
       const r = require('node:child_process').spawnSync('bash', ['-c', `${aws}\n${run}\necho POST-OK`], {
         cwd: dir, env: { PATH: process.env.PATH, PROJECT_DIR: dir, CODEBUILD_BUILD_SUCCEEDING: '1', ACRONYM: 'MSAI', SSM_CONFIG_JS: js, SSM_CONFIG_PARAM: '/MimirSagaReframer/DeploymentConfig/parameters' },
       });
       const out = r.stdout.toString() + r.stderr.toString();
-      assert.equal(r.status, 1, out);
-      assert.match(out, /Configuration saved to SSM[\s\S]*SMOKE-RAN/);
-      assert.doesNotMatch(out, /POST-OK|Deployment Complete/);
       const got = JSON.parse(fs.readFileSync(path.join(dir, 'got.json'), 'utf-8'));
-      assert.deepEqual(got, example.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
+      return { status: r.status, out, got };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  };
+
+  for (const [saga, mimir] of [[1, 0], [0, 1], [1, 1]]) {
+    it(`post_build: a failed smoke test (Saga exit ${saga}, Mimir exit ${mimir}) fails the build, runs both checks and still leaves the config saved`, () => {
+      const r = runPost(saga, mimir);
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /Configuration saved to SSM[\s\S]*SAGA-SMOKE-RAN[\s\S]*MIMIR-SMOKE-RAN/);
+      assert.doesNotMatch(r.out, /POST-OK|Deployment Complete/);
+      assert.deepEqual(r.got, example.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
+    });
+  }
+
+  it('post_build: both smoke tests passing completes the build', () => {
+    const r = runPost(0, 0);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /SAGA-SMOKE-RAN[\s\S]*MIMIR-SMOKE-RAN[\s\S]*Deployment Complete[\s\S]*POST-OK/);
   });
 });

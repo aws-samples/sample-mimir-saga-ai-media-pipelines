@@ -134,8 +134,10 @@ BUILD=$(aws codebuild list-builds-for-project --project-name "$PROJECT" --query 
 aws codebuild batch-get-builds --ids "$BUILD" --query 'builds[0].[buildStatus,currentPhase]' --output text
 ```
 
-The build ends with a Saga API smoke test; if that fails, the build log
-names the `SagaApiUrl` it tried.
+The build ends with a Saga API smoke test and a Mimir smoke test; if one
+fails, the build log names the `SagaApiUrl` or Mimir URL it tried and the
+cause (key rejected, missing permissions, unknown host, or no Mimir token
+issuer).
 
 ## Local deploy
 
