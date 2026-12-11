@@ -88,6 +88,18 @@ upgrade to that version; a version without it needs only a redeploy. The
   ([#32](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/32)).
   Both checks run after the config is saved to SSM, and the key is never
   printed.
+- Chapterize titles show in the item Logging table's `chapterTitle` column
+  again. Mimir's table reads each cell by the id of the field's entry in the
+  model's item view, and the event form reads it by the field's own id. On a
+  Chapter Marker model where the two ids differ, the column showed `-` while
+  the form showed the title. The next Chapterize run now checks every view
+  entry of `chapterTitle` against the field id and repairs a mismatch, and
+  existing markers then show their titles with no rerun. The repair keeps the
+  rest of the model as Mimir has it, including fields a Mimir admin added and
+  their layout, and changes only the `chapterTitle` field and its view
+  entries. `chapterTitle` is now multiline (2 minimum lines) on the Logging
+  form. When Mimir cannot return the model, the run uses it as it is instead
+  of overwriting it.
 
 ## [1.3.4] - 2026-12-11
 
