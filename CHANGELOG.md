@@ -14,6 +14,88 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-11
+
+Reframe, Reframe + Graphics and Reframe Custom read the Mimir original in
+place from the customer's media buckets and put the reframed item in the
+original's folders and station upload location; Summarize and Chapterize
+handle segmented live recordings (MP4 windows cut with FFmpeg) and items
+with no readable video (transcript only)
+([#105](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/105)).
+New settings pick the Rough Cut agent's model (`AgentModelId`), how long
+staged media is kept (`StagedMediaRetentionDays`, default 3 days) and the
+Mimir metadata field IDs used for clip labelling and the Reframe
+social-post tag, which were built into the code before. Examples, fixtures
+and docs no longer use one customer's bucket, station or tenant names.
+
+### Upgrade steps
+
+- **Pipeline template changed: yes** (new `AgentModelId`,
+  `StagedMediaRetentionDays`, `MimirContentTypeFieldId`,
+  `MimirClipTypeFieldId`, `MimirRawContentTypeValue` and
+  `MimirSocialPostContentTypeValue` parameters; the template needs a
+  `GitBranch` at v1.4.0 or later). Update the pipeline stack to set them from
+  the console, or leave the stack as it is: with none set, a build deploys
+  with `AgentModelId` at Claude Sonnet 4.6 (unchanged),
+  `StagedMediaRetentionDays` at 3 and the field IDs blank. To set them on a
+  deployment whose pipeline stack still runs the v1.3.4 template, start a
+  build with `GIT_BRANCH` and `MSAI_PARAM_OVERRIDES` from a file
+  ([Set new parameters](docs/UPGRADING.md#set-new-parameters)), for example
+  `[{"name":"MSAI_PARAM_OVERRIDES","type":"PLAINTEXT","value":"{\"AgentModelId\":\"us.anthropic.claude-sonnet-4-6\",\"StagedMediaRetentionDays\":\"7\"}"}]`.
+- **Set the Mimir field IDs if you use those fields.** Clip labelling and
+  the Reframe social-post tag are off until `MimirContentTypeFieldId` and
+  `MimirClipTypeFieldId` are set to your tenant's field IDs; blank IDs on
+  the stack are not added to the saved config, so set them on the stack
+  update or with an override file. Leave them blank if your metadata form
+  has no such fields. See
+  [Mimir metadata field IDs](README.md#mimir-metadata-field-ids-optional)
+  and [docs/UPGRADING.md](docs/UPGRADING.md#v140).
+- **The first CoreStack update replaces three roles** that now have fixed
+  names (`<prefix>-vertical-reframe-handler`,
+  `<prefix>-reframe-custom-cmaf-handler`, `<prefix>-media-convert-role`); a
+  reframe running at that moment can fail once; rerun it. It also creates
+  the new `<prefix>-live-flatten-handler` role and Lambda. The stack update
+  needs IAM permissions (`PowerUserAccess` is not enough). A bucket policy
+  that names roles must add these four role ARNs (outputs
+  `LiveFlattenHandlerRoleArn`, `VerticalReframeHandlerRoleArn`,
+  `ReframeCustomCmafHandlerRoleArn`, `MediaConvertRoleArn`) for live
+  recordings and Reframe to read in place. Terraform roles keep their
+  names.
+- **List the live segment buckets.** To summarize or chapterize live
+  recordings from their video, `SourceMediaBucketArns` must include the
+  bucket that holds the segments (for example `arn:aws:s3:::example-proxy-*`);
+  without it those items use the transcript alone (`LiveBucketNotListed`).
+- **Retention deletes older copies.** Reframe outputs older than
+  `StagedMediaRetentionDays` (default 3) are deleted from the
+  reframed-videos bucket after the update, and staged video copies and live
+  windows from the staging bucket. Mimir keeps the uploaded copies. Set a
+  larger value first if you rely on the S3 copies.
+- **Check the Mimir upload locations.** A Reframe upload now fails when the
+  original's bucket or station has no enabled Mimir upload location, or
+  several that `sourceKeyPrefix` cannot tell apart. Before the update, make
+  sure each station has exactly one enabled upload location for its upload
+  bucket, and that the Mimir API key can read
+  `/config/api/v1/config/uploadLocations` (otherwise the default upload
+  location is used, with a warning). See
+  [docs/UPGRADING.md](docs/UPGRADING.md#v140).
+
+### Known issues
+
+- In-place reads from a customer bucket (Reframe's MediaConvert input,
+  Summarize, Chapterize, Embed and Rough Cut) and the live recording windows
+  were tested with unit tests and a deploy with `SourceMediaBucketArns`
+  blank only. A cross-account read of a real Mimir original or live
+  recording (bucket policy, SSE, Region) has not been run on the test
+  stack.
+- The station key behind the upload-location rule assumes a station's
+  bucket families differ only by their prefix.
+- The MCP gateway name (`MimirSagaMcpGateway`) and its Cognito domain are
+  still fixed, so two deployments with the MCP gateway cannot share an
+  account (unchanged from v1.3.2).
+- An AI voice-over rough cut fails with `States.DataLimitExceeded` when the
+  story's context is larger than 256 KiB, and Saga custom actions still
+  answer `200` when a run could not be started (unchanged from v1.3.0).
+
 ### Added
 
 - Reframe, Reframe + Graphics and Reframe Custom read the Mimir high-res
@@ -248,54 +330,6 @@ upgrade to that version; a version without it needs only a redeploy. The
   upload-location list, whose response carries storage access keys; the
   handler keeps only each location's `id`, `sourceBucket`,
   `sourceKeyPrefix` and `isDisabled`.
-
-### Upgrade steps
-
-- **Pipeline template changed: yes** (new `AgentModelId` and
-  `StagedMediaRetentionDays` parameters; the template needs a `GitBranch` at
-  v1.4.0 or later). Update the pipeline stack to set them from the console,
-  or leave the stack as it is: with neither set, a build deploys with
-  `AgentModelId` at Claude Sonnet 4.6 (unchanged) and
-  `StagedMediaRetentionDays` at 3. To set them on a deployment whose
-  pipeline stack still runs the v1.3.4 template, start a build with
-  `MSAI_PARAM_OVERRIDES` from a file
-  ([Set new parameters](docs/UPGRADING.md#set-new-parameters)), for example
-  `[{"name":"MSAI_PARAM_OVERRIDES","type":"PLAINTEXT","value":"{\"AgentModelId\":\"us.anthropic.claude-sonnet-4-6\",\"StagedMediaRetentionDays\":\"7\"}"}]`.
-- **Set the Mimir field IDs if you use those fields.** Clip labelling and
-  the Reframe social-post tag are off until `MimirContentTypeFieldId` and
-  `MimirClipTypeFieldId` are set to your tenant's field IDs; blank IDs on
-  the stack are not added to the saved config, so set them on the stack
-  update or with an override file. Leave them blank if your metadata form
-  has no such fields. See
-  [Mimir metadata field IDs](README.md#mimir-metadata-field-ids-optional)
-  and [docs/UPGRADING.md](docs/UPGRADING.md#v140).
-- **The first CoreStack update replaces three roles** that now have fixed
-  names (`<prefix>-vertical-reframe-handler`,
-  `<prefix>-reframe-custom-cmaf-handler`, `<prefix>-media-convert-role`); a
-  reframe running at that moment can fail once; rerun it. It also creates
-  the new `<prefix>-live-flatten-handler` role and Lambda. A bucket policy
-  that names roles must add these four role ARNs (outputs
-  `LiveFlattenHandlerRoleArn`, `VerticalReframeHandlerRoleArn`,
-  `ReframeCustomCmafHandlerRoleArn`, `MediaConvertRoleArn`) for live
-  recordings and Reframe to read in place. Terraform roles keep their
-  names.
-- **List the live segment buckets.** To summarize or chapterize live
-  recordings from their video, `SourceMediaBucketArns` must include the
-  bucket that holds the segments (for example `arn:aws:s3:::example-proxy-*`);
-  without it those items use the transcript alone (`LiveBucketNotListed`).
-- **Retention deletes older copies.** Reframe outputs older than
-  `StagedMediaRetentionDays` (default 3) are deleted from the
-  reframed-videos bucket after the update, and staged video copies and live
-  windows from the staging bucket. Mimir keeps the uploaded copies. Set a
-  larger value first if you rely on the S3 copies.
-- **Check the Mimir upload locations.** A Reframe upload now fails when the
-  original's bucket or station has no enabled Mimir upload location, or
-  several that `sourceKeyPrefix` cannot tell apart. Before the update, make
-  sure each station has exactly one enabled upload location for its upload
-  bucket, and that the Mimir API key can read
-  `/config/api/v1/config/uploadLocations` (otherwise the default upload
-  location is used, with a warning). See
-  [docs/UPGRADING.md](docs/UPGRADING.md#v140).
 
 ## [1.3.4] - 2026-12-11
 
@@ -1673,7 +1707,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.4...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.4...v1.4.0
 [1.3.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.1...v1.3.2
