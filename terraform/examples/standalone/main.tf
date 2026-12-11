@@ -49,6 +49,8 @@ module "pipeline" {
   enable_embeddings_webhook   = var.enable_embeddings_webhook
   enable_saga_feeds           = var.enable_saga_feeds
   rough_cut_embed_concurrency = var.rough_cut_embed_concurrency
+  source_media_bucket_arns    = var.source_media_bucket_arns
+  video_model_id              = var.video_model_id
 
   # Cost allocation (README "Cost allocation"): var.tags reach every resource
   # and the MediaConvert/Transcribe jobs; the workflow tag and Bedrock

@@ -38,8 +38,8 @@ Five CDK stacks deployed to a single AWS account:
 | **EmbedVideoContent** | Mimir webhook (item creation) | Downloads video → camera-stability analysis (FFmpeg) → Nova multimodal embeddings → S3 Vectors |
 | **RoughCutTimeline** | Saga custom action | Gathers story context → reuses Mimir transcripts (or transcribes) → classifies clips → invokes rough-cut-agent → creates Cutter timeline |
 | **StoryResearch** | Saga custom action | Generates AI research notes for a story (scripts, key facts, interview questions, angles) via Amazon Nova Pro |
-| **SummarizeContent** | Mimir custom action | Transcript + visual video summaries via Amazon Nova Pro; runs Amazon Transcribe as a fallback when an item has no transcript |
-| **ChapterizeContent** | Mimir custom action | Transcript-informed chapters via Amazon Nova Pro, written as Mimir timed metadata |
+| **SummarizeContent** | Mimir custom action | Transcript + visual video summaries via Amazon Nova Pro (or Nova 2 Lite, `VideoModelId`); runs Amazon Transcribe as a fallback when an item has no transcript |
+| **ChapterizeContent** | Mimir custom action | Transcript-informed chapters via Amazon Nova Pro (or Nova 2 Lite, `VideoModelId`), written as Mimir timed metadata |
 | **VerticalReframe** | Mimir custom action | Smart crops video to 9:16, 1:1, or 4:5 using MediaConvert Smart Cropping |
 | **ReframeWithGraphics** | Mimir custom action | Smart crop + Lottie motion-graphics overlay composited per aspect ratio |
 | **ReframeCustom** | Mimir custom action | Per-scene 9:16 reframe: Amazon Rekognition scene detection, CROP or TILE layout per scene, graphics overlay |
@@ -49,7 +49,7 @@ Five CDK stacks deployed to a single AWS account:
 
 The summarizer uses Amazon Nova Pro to generate concise video summaries. It intelligently handles video storage:
 
-- **Customer-owned S3**: If the video is stored in an S3 bucket accessible to the Lambda (e.g., customer-managed storage configured in Mimir), the summarizer uses the S3 URI directly — no data movement required.
+- **Customer-owned S3**: If Mimir's proxy, or else the original, is in an S3 bucket the Lambda can read (customer-managed storage configured in Mimir, listed in `SourceMediaBucketArns`; see [Customer-owned S3 media](#customer-owned-s3-media)), the summarizer uses the S3 URI directly — no data movement required.
 - **Mimir-managed storage**: If the video is in Mimir's storage tenancy (not directly accessible via S3), the summarizer downloads the video via Mimir's proxy URL and stages it to a temporary S3 bucket before sending to Nova.
 
 This means the pipeline works out-of-the-box with Mimir's hosted storage, but also optimizes for zero-copy when customers bring their own S3 buckets.
@@ -216,6 +216,8 @@ Every deploy setting of `parameters.json` is a parameter of the pipeline stack, 
 | `ProductName` | `Mimir Saga AI` | Stack and SSM naming |
 | `VisibilityGroupMap` | blank | Mimir visibility group per ingest source (JSON) |
 | `GraphicsTemplatePrefix` | `graphics-overlay` | Reframe + Graphics template name; see [Choosing the template](#choosing-the-template) |
+| `SourceMediaBucketArns` | blank | Customer media buckets that Summarize, Chapterize, Embed Video Content and Rough Cut read the Mimir proxy, else the original, from in place; list the proxy and the original buckets (comma-separated bucket ARNs, no spaces, `*` and `?` allowed); see [Customer-owned S3 media](#customer-owned-s3-media) |
+| `VideoModelId` | `us.amazon.nova-pro-v1:0` | Bedrock model for the calls that send video or images (Summarize, Chapterize, Reframe Custom scene analysis): `us.amazon.nova-pro-v1:0` (Amazon Nova Pro) or `us.amazon.nova-2-lite-v1:0` (Amazon Nova 2 Lite, lower cost). Story research, graphics classification and the agents keep their own models. With inference profiles on, each of those workflows gets a profile named after the chosen model (for example `msai-summarize-nova-2-lite`). On a test set of local news clips Nova 2 Lite cost about 37% of Nova Pro per call, but it declined to chapterize some clips of firearms in a gun store, which fails the Chapterize action |
 | `EnableSagaFeeds` | `true` | `false` deploys without the Saga wire feeds (SagaFeedsStack is skipped) |
 | `ManageAccountSettings` | `true` | Set `false` when the account already has Bedrock model invocation logging or X-Ray Transaction Search (for example from your own base infrastructure); the deploy then leaves those settings alone. See [Account-wide settings](#account-wide-settings) |
 | `AlarmTopicArn` | blank | Existing SNS topic for the state machine failure alarms; blank creates one |
@@ -348,6 +350,85 @@ Deployer steps:
 3. Redeploy. For the CodeBuild deployment, pass `MSAI_PARAM_OVERRIDES='{"MimirAllowedTenant":"<id>"}'` to `start-build`.
 
 If the issuer lookup fails at deploy time, `./deploy.sh` prints a warning and deploys with the issuer blank: every custom action is then rejected with `401` until you set `MimirAllowedIssuer` (the `clientConfig.cognitoEndpoint` value at that URL) and redeploy. Deploying with plain `cdk deploy` skips the lookup, so set both values yourself.
+
+### Customer-owned S3 media
+
+When Mimir stores media in your own S3 buckets, the AI steps can read it straight from S3 instead of downloading Mimir's proxy and staging a copy. They prefer the **proxy** in place: Mimir's proxy is a small H.264 MP4, so it is within every service's size limit and in a format every service reads, and it is cheaper for Nova to process than a full-resolution original. They use the **original** in place only when there is no usable proxy (for example, Mimir has not made it yet), and stage the proxy as before when neither can be read. Rendering does not change: Reframe and Reframe + Graphics still render the high-resolution original through MediaConvert.
+
+- **Proxy:** Mimir's pre-signed proxy URL is a plain S3 URL in your bucket (for example `https://mimir-kelda-<station>-<n>-us-east-1.s3.us-east-1.amazonaws.com/<itemId>/proxy_1.mp4?X-Amz-…`). The pipeline takes the bucket and key from it (virtual-hosted, legacy `<bucket>.s3.amazonaws.com` and path-style URLs; the key is URL-decoded and the query string ignored). A proxy URL on any other host, such as CloudFront or a Mimir host, is not read in place.
+- **Original:** Mimir reports its location in the item's ingest source fields (`ingestSourceS3Bucket`, `ingestSourceFullPath`).
+
+These steps can read the proxy or the original in place:
+
+| Action | Step | Reads the video with |
+|---|---|---|
+| Summarize, Chapterize | the Nova call (`SummarizeContent`, `ChapterizeContent`) | the Summarize / Chapterize Lambda role |
+| Summarize, Chapterize | the Amazon Transcribe fallback (`CheckSourceAccessFor*`, `StartTranscribeFor*`) | the transcribe-handler role (Amazon Transcribe reads the media as the caller) |
+| Embed Video Content | `StageVideoToS3`, then `TriggerEmbedding` | video-to-s3-handler (`HeadObject`), then the embedding-trigger-handler role (Bedrock reads the input as the caller) |
+| Rough Cut (Generate VO, VOSOT, AI VO, Package) | `TranscribeAssets`: `DownloadVideo`, then `StartTranscribeJob` | video-to-s3-handler (`HeadObject`), then the transcribe-handler role |
+| Rough Cut | `EnsureEmbeddings`: `CheckSourceAccess`, then `StartEmbedding` | the embedding-trigger-handler role |
+
+The camera-stability analysis in Embed Video Content and the rough-cut agent do not get this grant. The stability Lambda already had `s3:GetObject` on every bucket (an older grant this setting does not change), so it reads the video Embed read in place (proxy or original) when the bucket policy lets it and otherwise uses the Mimir proxy URL; the agent reads only transcripts and stability maps from the staging bucket.
+
+**Parameter.** Set `SourceMediaBucketArns` (Terraform: `source_media_bucket_arns`, a list) to the buckets, as comma-separated S3 bucket ARNs with no key part and no spaces. List the proxy buckets as well as the original buckets: a proxy in a bucket that matches no entry is not read in place. The IAM wildcards `*` and `?` are allowed in the bucket name, so one entry can cover many buckets:
+
+```
+arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*
+arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*,arn:aws:s3:::media-archive
+```
+
+Prefer wildcards to one ARN per bucket: the deploy keeps its whole configuration in one SSM parameter of at most 4096 characters. Blank (the default) grants nothing. Embed and the Rough Cut `TranscribeAssets` step then always stage the proxy with no `HeadObject`; Summarize, Chapterize and the Rough Cut `EnsureEmbeddings` step keep their earlier behaviour (a plain `HeadObject`, which only succeeds when the original is readable another way, for example in the same account).
+
+**Permissions.** The deploy grants five Lambda roles `s3:GetObject` on `<arn>/*` for each entry, and nothing else: no `s3:ListBucket`, no writes, no tagging, no deletes. Other roles get no access to these buckets. The roles have fixed names (`msai-…` with the default product name):
+
+| Role name | CDK output (CoreStack) | Terraform output |
+|---|---|---|
+| `<prefix>-summarizer-handler-infra` | `SummarizerHandlerRoleArn` | `summarizer_handler_role_arn` |
+| `<prefix>-chapterize-handler` | `ChapterizeHandlerRoleArn` | `chapterize_handler_role_arn` |
+| `<prefix>-video-to-s3-handler` | `VideoToS3HandlerRoleArn` | `video_to_s3_handler_role_arn` |
+| `<prefix>-transcribe-handler` | `TranscribeHandlerRoleArn` | `transcribe_handler_role_arn` |
+| `<prefix>-embedding-trigger-handler` | `EmbeddingTriggerHandlerRoleArn` | `embedding_trigger_handler_role_arn` |
+
+**Bucket policies (buckets in other accounts).** A bucket in another account, proxy or original, must also allow the read in its own bucket policy. A policy that already grants the deploy account (`arn:aws:iam::<deploy account>:root`) `s3:GetObject` needs no change. A policy that grants specific roles must add the five role ARNs, for example:
+
+```json
+{
+  "Sid": "MimirSagaReadMedia",
+  "Effect": "Allow",
+  "Principal": { "AWS": [
+    "arn:aws:iam::<deploy account>:role/msai-summarizer-handler-infra",
+    "arn:aws:iam::<deploy account>:role/msai-chapterize-handler",
+    "arn:aws:iam::<deploy account>:role/msai-video-to-s3-handler",
+    "arn:aws:iam::<deploy account>:role/msai-transcribe-handler",
+    "arn:aws:iam::<deploy account>:role/msai-embedding-trigger-handler"
+  ] },
+  "Action": "s3:GetObject",
+  "Resource": "arn:aws:s3:::<bucket>/*"
+}
+```
+
+Objects encrypted with SSE-S3 (AES256) need nothing more. Objects encrypted with a customer managed KMS key would also need `kms:Decrypt` for these roles, which this setting does not grant.
+
+**What a run does.** For each item, a step tries, in order:
+
+1. **The proxy in place** (source `proxy-in-place`), when the proxy URL is an S3 URL and the checks below hold for the proxy object.
+2. **The original in place** (source `direct-s3`), when there is no usable proxy and the checks hold for the original.
+3. **The staged proxy** (source `staged-from-proxy`), as before.
+
+The checks, for the proxy and the original alike:
+
+1. The object's bucket matches an entry of `SourceMediaBucketArns`. A bucket that matches no entry costs no `HeadObject` and no 403.
+2. Its extension is a format the reading service takes: Amazon Transcribe AMR, FLAC, M4A, MP3, MP4, Ogg, WebM, WAV; Nova embeddings and the Nova Summarize and Chapterize call MP4, MOV, MKV, WEBM, FLV, MPEG, MPG, WMV, 3GP (checked before the `HeadObject`). For the original, the Summarize and Chapterize Nova call sends any extension and relies on the retry below.
+3. `HeadObject` on the object succeeds.
+4. The object is within the service's size limit: 1 GB for the Nova Summarize and Chapterize call, 2 GB for Amazon Transcribe and for Nova embeddings (decimal GB). Duration limits (Transcribe 8 hours, Nova embeddings 2 hours) are not checked, because the proxy and the original have the same duration.
+
+In Summarize and Chapterize (the Transcribe fallback) and in the Rough Cut `EnsureEmbeddings` step, the proxy is tried for items that have ingest source fields; an item without them goes straight to the staged copy as before. An original that is readable does not need Mimir's proxy, so these steps do not wait for one: Summarize and Chapterize check in place before the v1.3.3 proxy wait, and in Rough Cut `DownloadVideo` checks in place before it requires the proxy. Embed Video Content still waits for the Mimir item to be `complete` before it starts.
+
+**Fallback.** When the service cannot use a video read in place, proxy or original (Nova rejects it, the embedding job fails, Amazon Transcribe refuses or fails the job), the step retries once with the staged copy of the proxy. After a failed proxy read it does not try the original. Throttling and quota errors (`ThrottlingException`, `ServiceQuotaExceededException`, Transcribe `LimitExceededException`) are not retried with the proxy. The retry stages the proxy whatever the bucket, so it runs at most once. A step that could not stage a proxy either fails with the original error, as before.
+
+**Which video a run used.** The Lambda logs say so on every path, for example `Using the proxy in place for nova-embeddings: s3://… (source: proxy-in-place)`, `Not reading in place for transcribe: proxy: HeadObject failed (AccessDenied); original: format 'mov' is not one transcribe reads; staging the Mimir proxy`, `Video staged to s3://… (source: staged-from-proxy)`, and for Summarize and Chapterize `Using video at: s3://… (source: proxy-in-place | direct-s3 | staged-from-proxy)`. Logs name a proxy as `s3://bucket/key` and never print a pre-signed URL's query string (its signature); event and Mimir-response dumps show URLs with `?<query omitted>`. In the executions: Summarize and Chapterize record `transcribeVideo.source` and `videoSource`; Embed records `stageResult.Payload.source`; Rough Cut records `videoSource` in each `TranscribeAssets` and `EnsureEmbeddings` result (`proxy-in-place`, `direct-s3`, `staged-cache` for a copy already in the staging bucket, or `staged-from-proxy`).
+
+**Nothing is written next to the proxy or the original.** Staged proxies go to `videos/<itemId>/` in the staging bucket, transcripts to `transcripts/<itemId>/` and embeddings to `embeddings/<itemId>/` there. The staged-copy checks (`CheckExistingVideo`, `CheckStagedVideo`, `CheckVideoFor*`) list only that staging prefix, so a video in a customer bucket is never taken for a staged copy, and only the staging bucket's lifecycle rule removes staged videos.
 
 ### Embeddings Filter (Optional)
 

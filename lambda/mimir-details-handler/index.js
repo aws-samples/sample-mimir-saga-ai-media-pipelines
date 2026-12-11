@@ -5,6 +5,13 @@ const secretsClient = new SecretsManagerClient();
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 let cachedMimirApiKey = null;
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
 async function getMimirApiKey() {
   if (cachedMimirApiKey) return cachedMimirApiKey;
   
@@ -54,7 +61,7 @@ exports.handler = async (event) => {
     const mimirApiKey = event.mimirApiKey || await getMimirApiKey();
     const details = await getMimirItemDetails(mimirApiKey, event.id);
     
-    console.log('Mimir API response:', JSON.stringify(details, null, 2));
+    console.log('Mimir API response:', JSON.stringify(details, stripUrlQueries, 2));
     
     // Normalise technical_media_duration onto a stable top-level field so
     // Step Functions `.$:` references never hard-fail on items whose

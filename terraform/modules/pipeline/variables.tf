@@ -138,6 +138,28 @@ variable "rough_cut_embed_concurrency" {
   }
 }
 
+variable "source_media_bucket_arns" {
+  description = "Customer media bucket ARNs (IAM wildcards allowed in the name, e.g. arn:aws:s3:::mimir-upload-*) Summarize, Chapterize, Embed and Rough Cut may read the Mimir proxy, else the original, from in place: s3:GetObject on <arn>/* for five Lambda roles (CDK sourceMediaBucketArns, comma-separated there). Empty = no grant; they stage the Mimir proxy."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for a in var.source_media_bucket_arns : can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9.*?-]{1,63}$", a))])
+    error_message = "Each entry must be an S3 bucket ARN with no key part, e.g. arn:aws:s3:::mimir-upload-*; \"*\" and \"?\" are allowed in the bucket name."
+  }
+}
+
+variable "video_model_id" {
+  description = "Bedrock model for the calls that send video or images: Summarize, Chapterize and the Reframe Custom scene analysis (CDK videoModelId). us.amazon.nova-pro-v1:0 (Amazon Nova Pro, default) or us.amazon.nova-2-lite-v1:0 (Amazon Nova 2 Lite). Story research and graphics classification stay on Nova Pro."
+  type        = string
+  default     = "us.amazon.nova-pro-v1:0"
+
+  validation {
+    condition     = contains(["us.amazon.nova-pro-v1:0", "us.amazon.nova-2-lite-v1:0"], var.video_model_id)
+    error_message = "video_model_id must be us.amazon.nova-pro-v1:0 or us.amazon.nova-2-lite-v1:0."
+  }
+}
+
 variable "visibility_group_map" {
   description = "JSON string mapping Saga visibility values to Mimir groups, passed as VISIBILITY_GROUP_MAP (CDK visibilityGroupMap)."
   type        = string

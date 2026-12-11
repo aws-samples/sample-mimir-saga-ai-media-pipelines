@@ -5,6 +5,32 @@ const secretsClient = new SecretsManagerClient();
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 let cachedMimirApiKey = null;
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
+// The API Gateway event carries x-mimir-webhook-token, the shared secret the
+// WebhookTokenAuthorizer checks, so header values are masked before the event
+// is logged. Same as redactEventForLog in lambda/mimir-handler/index.js, for
+// headers only (this body has no userToken).
+const REDACTED = '***REDACTED***';
+const SENSITIVE_HEADERS = new Set(['authorization', 'x-api-key', 'cookie', 'x-mimir-cognito-id-token', 'x-mimir-webhook-token']);
+function redactEventForLog(event) {
+  const redacted = { ...event };
+  for (const field of ['headers', 'multiValueHeaders']) {
+    if (event[field]) {
+      redacted[field] = {};
+      for (const [k, v] of Object.entries(event[field])) {
+        redacted[field][k] = SENSITIVE_HEADERS.has(k.toLowerCase()) ? REDACTED : v;
+      }
+    }
+  }
+  return redacted;
+}
+
 async function getMimirApiKey() {
   if (cachedMimirApiKey) return cachedMimirApiKey;
   
@@ -105,7 +131,7 @@ async function copyMediaToPlaceholder(apiKey, sourceItemId, targetItemId) {
 }
 
 exports.handler = async (event) => {
-  console.log('Item Change Webhook received:', JSON.stringify(event, null, 2));
+  console.log('Item Change Webhook received:', JSON.stringify(redactEventForLog(event), stripUrlQueries, 2));
   
   try {
     // Parse the webhook body
@@ -150,7 +176,7 @@ exports.handler = async (event) => {
       // Search for items with the same originalFileName in the provider folder
       console.log(`Searching for items with originalFileName "${title}.mp4" in folder ${folderId}`);
       const searchResults = await searchMimirItems(mimirApiKey, `${title}.mp4`, folderId);
-      console.log('Search results:', JSON.stringify(searchResults, null, 2));
+      console.log('Search results:', JSON.stringify(searchResults, stripUrlQueries, 2));
       
       // Find the complete item (not the current item)
       const completeItem = searchResults._embedded?.collection?.find(item => 
@@ -166,7 +192,7 @@ exports.handler = async (event) => {
         
         // Copy media from complete item to placeholder
         const copyResult = await copyMediaToPlaceholder(mimirApiKey, completeItem.id, itemId);
-        console.log('Media copy result:', JSON.stringify(copyResult, null, 2));
+        console.log('Media copy result:', JSON.stringify(copyResult, stripUrlQueries, 2));
       } else {
         console.log('No complete item found to copy media from');
       }

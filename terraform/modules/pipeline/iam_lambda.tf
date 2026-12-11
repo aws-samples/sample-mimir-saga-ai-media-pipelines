@@ -56,9 +56,28 @@ locals {
     Resource = local.secret_arns["mimir-api-key"]
   }] : []
 
+  # Summarize, Chapterize, Embed and Rough Cut read originals in place from the
+  # customer media buckets in var.source_media_bucket_arns: s3:GetObject on
+  # objects only (CDK sourceMediaBucketArns, grantSourceMediaRead), for the
+  # Summarize and Chapterize Lambdas, video-to-s3-handler (HeadObject),
+  # transcribe-handler (Amazon Transcribe reads as the caller) and
+  # embedding-trigger-handler (Bedrock reads as the caller). The Lambdas get
+  # the bucket name patterns in SOURCE_MEDIA_BUCKETS and skip the HeadObject
+  # for any other bucket.
+  source_media_buckets = jsonencode([for a in var.source_media_bucket_arns : split(":::", a)[1]])
+  source_media_read = length(var.source_media_bucket_arns) > 0 ? [{
+    Action   = "s3:GetObject"
+    Effect   = "Allow"
+    Resource = [for a in var.source_media_bucket_arns : "${a}/*"]
+  }] : []
+
   lambda_policy_documents_with_filter = merge(local.lambda_policy_documents, {
     "embedding-trigger-handler" = merge(local.lambda_policy_documents["embedding-trigger-handler"], {
-      Statement = concat(local.lambda_policy_documents["embedding-trigger-handler"].Statement, local.embedding_trigger_mimir_read)
+      Statement = concat(local.lambda_policy_documents["embedding-trigger-handler"].Statement, local.embedding_trigger_mimir_read, local.source_media_read)
+    })
+    }, {
+    for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler"] : k => merge(local.lambda_policy_documents[k], {
+      Statement = concat(local.lambda_policy_documents[k].Statement, local.source_media_read)
     })
   })
 

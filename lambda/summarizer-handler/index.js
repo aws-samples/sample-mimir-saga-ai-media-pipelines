@@ -10,6 +10,8 @@ const STAGING_BUCKET = process.env.VIDEO_STAGING_BUCKET;
 const AWS_ACCOUNT_ID = process.env.AWS_ACCOUNT_ID || '';
 const MODEL_ID = process.env.SUMMARIZER_MODEL_ID || 'us.amazon.nova-pro-v1:0';
 const { bedrockModelId, costWorkflow } = require('./cost-allocation');
+const { NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, bucketAllowed, checkProxyInPlace, converseWithProxyFallback, stripUrlQueries } = require('./source-media');
+const SOURCE_MEDIA_BUCKETS = sourceMediaBucketPatterns();
 
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 
@@ -117,31 +119,51 @@ function videoFormatFromKey(key) {
 }
 
 async function resolveVideoLocation(itemDetails) {
-  // Prefer the customer's original object in S3. Mimir reports it via the ingest
-  // source fields (surfaced by mimir-details-handler). When the custom action is
-  // deployed in the customer's own account this is directly readable and we skip
-  // the proxy download entirely; when running cross-account (our test setup) the
-  // HeadObject fails and we fall back to staging the pre-signed proxy.
-  const sourceBucket = itemDetails.ingestSourceS3Bucket || itemDetails.mimirDetails?.ingestSourceS3Bucket;
-  const sourcePath = itemDetails.ingestSourceFullPath || itemDetails.mimirDetails?.ingestSourceFullPath;
-  const s3Location = sourceBucket && sourcePath ? `s3://${sourceBucket}/${sourcePath}` : null;
+  // 1. The Mimir proxy in place, when SourceMediaBucketArns is set and the
+  //    pre-signed proxy URL is an S3 URL in a listed bucket (source-media.js).
+  const proxy = await checkProxyInPlace({
+    proxyUrl: itemDetails.proxyUrl,
+    consumer: 'nova-video',
+    patterns: SOURCE_MEDIA_BUCKETS,
+    head: (Bucket, Key) => s3Client.send(new HeadObjectCommand({ Bucket, Key })),
+  });
+  if (proxy.inPlace) {
+    console.log(`Proxy readable in place at s3://${proxy.bucket}/${proxy.key}`);
+    return { bucket: proxy.bucket, key: proxy.key, source: 'proxy-in-place', format: videoFormatFromKey(proxy.key) };
+  }
+  if (SOURCE_MEDIA_BUCKETS.length > 0) console.log(`Not reading the proxy in place: ${proxy.reason}`);
 
-  if (s3Location) {
-    const parsed = s3Location.replace('s3://', '').split('/');
-    const bucket = parsed[0];
-    const key = parsed.slice(1).join('/');
+  // 2. The customer's original object in S3. Mimir reports it via the ingest
+  // source fields (surfaced by mimir-details-handler). The original is read in
+  // place when its bucket matches SourceMediaBucketArns (or no list is set),
+  // HeadObject succeeds (this role can read it) and it is within Nova's 1 GB S3
+  // limit. 3. Otherwise we stage the pre-signed Mimir proxy.
+  const bucket = itemDetails.ingestSourceS3Bucket || itemDetails.mimirDetails?.ingestSourceS3Bucket;
+  const key = itemDetails.ingestSourceFullPath || itemDetails.mimirDetails?.ingestSourceFullPath;
 
-    // Test direct read access (works when we're in the customer's account).
-    try {
-      await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-      console.log(`Video accessible directly at s3://${bucket}/${key}`);
-      return { bucket, key, source: 'direct-s3', format: videoFormatFromKey(key) };
-    } catch (err) {
-      console.log(`Cannot access s3://${bucket}/${key} directly (${err.name}), will stage from proxy`);
+  if (bucket && key) {
+    if (!bucketAllowed(bucket, SOURCE_MEDIA_BUCKETS)) {
+      console.log(`s3://${bucket} matches no SourceMediaBucketArns pattern, will stage from proxy`);
+    } else {
+      try {
+        const head = await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+        if (head.ContentLength > NOVA_S3_VIDEO_MAX_BYTES) {
+          console.log(`Original s3://${bucket}/${key} is ${(head.ContentLength / 1e9).toFixed(2)} GB, over Nova's 1 GB S3 video limit, will stage from proxy`);
+        } else {
+          console.log(`Video accessible directly at s3://${bucket}/${key}`);
+          return { bucket, key, source: 'direct-s3', format: videoFormatFromKey(key) };
+        }
+      } catch (err) {
+        console.log(`Cannot access s3://${bucket}/${key} directly (${err.name}), will stage from proxy`);
+      }
     }
   }
 
-  // Fall back: download from Mimir proxy URL and stage to our S3 bucket
+  return stageProxy(itemDetails);
+}
+
+// Download from the Mimir proxy URL and stage to our S3 bucket.
+async function stageProxy(itemDetails) {
   const videoUrl = itemDetails.proxyUrl || itemDetails.highResUrl;
   if (!videoUrl) {
     throw new Error('No video URL available (no proxy or highRes URL, and no accessible S3 location)');
@@ -171,7 +193,7 @@ async function resolveVideoLocation(itemDetails) {
 }
 
 exports.handler = async (event) => {
-  console.log('Summarizer handler received:', JSON.stringify(event, null, 2));
+  console.log('Summarizer handler received:', JSON.stringify(event, stripUrlQueries, 2));
   
   try {
     const { itemDetails, mimirApiKey } = event;
@@ -191,9 +213,8 @@ exports.handler = async (event) => {
     }
 
     // Resolve video location (direct S3 or stage from Mimir)
-    const videoLocation = await resolveVideoLocation(itemDetails);
-    const s3Uri = `s3://${videoLocation.bucket}/${videoLocation.key}`;
-    console.log(`Using video at: ${s3Uri} (source: ${videoLocation.source})`);
+    const firstLocation = await resolveVideoLocation(itemDetails);
+    console.log(`Using video at: s3://${firstLocation.bucket}/${firstLocation.key} (source: ${firstLocation.source})`);
 
     // Fetch the spoken-word transcript (if any) so the summary reflects both
     // what is shown and what is said. Cap length to keep the prompt bounded.
@@ -221,31 +242,39 @@ exports.handler = async (event) => {
 3. Any text overlays, graphics, or lower-thirds visible
 4. The general tone and style (news report, interview, B-roll, etc.)
 
-Keep the summary under 200 words. Do not invent facts not supported by the video or transcript.`;
+Keep the summary under 200 words. Do not invent facts not supported by the video or transcript.
+Write plain text for a metadata field: no Markdown (no headings, bold or bullet symbols).`;
 
     // Assemble the Converse content: video first, then the transcript (if any),
     // then the instruction prompt.
-    const content = [
-      { video: { format: videoLocation.format || 'mp4', source: { s3Location: { uri: s3Uri } } } },
-    ];
-    if (transcriptExcerpt) {
-      content.push({ text: `Transcript of the spoken audio:\n"""\n${transcriptExcerpt}\n"""` });
-    }
-    content.push({ text: prompt });
-
     // The workflow's tagged application inference profile when configured
     // (cost allocation), else MODEL_ID; modelUsed still reports MODEL_ID.
-    const converseInput = {
-      modelId: bedrockModelId(MODEL_ID, costWorkflow(event)),
-      messages: [{ role: 'user', content }],
-      inferenceConfig: {
-        maxTokens: 1024,
-        temperature: 0.3
+    const modelId = bedrockModelId(MODEL_ID, costWorkflow(event));
+    const inputFor = (location) => {
+      const content = [
+        { video: { format: location.format || 'mp4', source: { s3Location: { uri: `s3://${location.bucket}/${location.key}` } } } },
+      ];
+      if (transcriptExcerpt) {
+        content.push({ text: `Transcript of the spoken audio:\n"""\n${transcriptExcerpt}\n"""` });
       }
+      content.push({ text: prompt });
+      return {
+        modelId,
+        messages: [{ role: 'user', content }],
+        inferenceConfig: {
+          maxTokens: 1024,
+          temperature: 0.3
+        }
+      };
     };
 
-    console.log(`Calling Bedrock Converse with model: ${MODEL_ID} via ${converseInput.modelId}`);
-    const response = await bedrockClient.send(new ConverseCommand(converseInput));
+    console.log(`Calling Bedrock Converse with model: ${MODEL_ID} via ${modelId}`);
+    const { response, location: videoLocation } = await converseWithProxyFallback({
+      send: (input) => bedrockClient.send(new ConverseCommand(input)),
+      inputFor,
+      location: firstLocation,
+      stageProxy: () => stageProxy(itemDetails),
+    });
     
     const summary = (response.output?.message?.content?.[0]?.text || '').trim();
     if (!summary) {

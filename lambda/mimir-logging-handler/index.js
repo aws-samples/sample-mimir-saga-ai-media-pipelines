@@ -8,6 +8,13 @@ const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 let cachedMimirApiKey = null;
 let cachedChapterFormId = null;
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
 const CHAPTER_FIELD_KEY = 'chapterTitle';
 
 // Builds the per-view layout config Mimir needs to render a timed-metadata model.
@@ -172,7 +179,7 @@ async function getChapterFormId(apiKey) {
 }
 
 exports.handler = async (event) => {
-  console.log('Mimir logging handler received:', JSON.stringify(event, null, 2));
+  console.log('Mimir logging handler received:', JSON.stringify(event, stripUrlQueries, 2));
   
   try {
     const { itemId, chapters, mimirApiKey } = event;

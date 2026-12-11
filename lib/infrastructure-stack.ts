@@ -19,7 +19,9 @@ import { stateMachineDefinition } from './state-machine-definition';
 import { mimirApiBase as resolveMimirApiBase } from './mimir-api-base';
 import { addStateMachineFailureAlarm, createAlarmTopic } from './state-machine-alarms';
 import { createInferenceProfiles, jobTagEnvironment } from './cost-allocation';
+import { resolveVideoModelId } from './video-model';
 import { ssmRoot } from './naming';
+import { resolveSourceMediaBucketArns, sourceMediaBucketPatterns } from './source-media-buckets';
 
 export interface InfrastructureStackProps extends cdk.StackProps {
   // Product display name, e.g. "Mimir Saga AI"
@@ -74,6 +76,11 @@ export class InfrastructureStack extends cdk.Stack {
     // the summary. Set to 'false' to keep summaries visual-only (avoids
     // Transcribe cost). Default: true.
     const enableTranscribeFallback = String(this.node.tryGetContext('enableTranscribeFallback') ?? 'true') !== 'false';
+    // The Bedrock model for the calls that send video or images: Summarize,
+    // Chapterize and the Reframe Custom scene analysis (lib/video-model.ts).
+    // Story research and graphics classification send text only and stay on
+    // Nova Pro. Default us.amazon.nova-pro-v1:0.
+    const videoModelId = resolveVideoModelId(this.node.tryGetContext('videoModelId'));
     // How many clips the rough cut embeds at once when a story has clips with
     // no embeddings (EnsureEmbeddings Map). Each clip holds one Nova 2
     // Multimodal Embeddings async job for about 31 s. Bedrock allows 30
@@ -123,6 +130,13 @@ export class InfrastructureStack extends cdk.Stack {
     // 'graphics-overlay' is the reference template the bucket deployment
     // uploads; give a customer template its own prefix. Throws on a bad value.
     const graphicsTemplatePrefix = resolveGraphicsTemplatePrefix(this.node.tryGetContext('graphicsTemplatePrefix'));
+    // Optional: customer media buckets (comma-separated bucket ARNs, IAM
+    // wildcards allowed) that Summarize, Chapterize, Embed and Rough Cut may
+    // read the Mimir proxy (first) or the original from in place
+    // (grantSourceMediaRead lists the roles).
+    // Blank = no grant. Throws on a bad value.
+    const sourceMediaBucketArns = resolveSourceMediaBucketArns(this.node.tryGetContext('sourceMediaBucketArns'));
+    const sourceMediaBuckets = JSON.stringify(sourceMediaBucketPatterns(sourceMediaBucketArns));
 
     // S3 bucket for processed video outputs
     const outputBucket = new s3.Bucket(this, 'ReframedVideoBucket', {
@@ -230,7 +244,8 @@ export class InfrastructureStack extends cdk.Stack {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
         MIMIR_API_BASE: mimirApiBase,
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
-        SUMMARIZER_MODEL_ID: 'us.amazon.nova-pro-v1:0',
+        SUMMARIZER_MODEL_ID: videoModelId,
+        SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
       },
     });
 
@@ -261,9 +276,26 @@ export class InfrastructureStack extends cdk.Stack {
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
         MIMIR_API_BASE: mimirApiBase,
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
-        CHAPTERIZE_MODEL_ID: 'us.amazon.nova-pro-v1:0',
+        CHAPTERIZE_MODEL_ID: videoModelId,
+        SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
       },
     });
+
+    // Fixed role names (the Terraform module's names), so a customer can name
+    // these roles in their media bucket policies. A name change replaces the
+    // role on update.
+    const grantSourceMediaRead = (fn: lambda.Function, roleName: string) => {
+      (fn.role!.node.defaultChild as iam.CfnRole).roleName = roleName;
+      // Read the proxy or original in place: s3:GetObject on objects only (no list, no write).
+      if (sourceMediaBucketArns.length > 0) {
+        fn.addToRolePolicy(new iam.PolicyStatement({
+          actions: ['s3:GetObject'],
+          resources: sourceMediaBucketArns.map((arn) => `${arn}/*`),
+        }));
+      }
+    };
+    grantSourceMediaRead(summarizerHandler, `${resourcePrefix}-summarizer-handler-infra`);
+    grantSourceMediaRead(chapterizeHandler, `${resourcePrefix}-chapterize-handler`);
 
     // Lambda function for updating Mimir with chapters
     const mimirLoggingHandler = new lambda.Function(this, 'MimirLoggingHandler', {
@@ -321,6 +353,7 @@ export class InfrastructureStack extends cdk.Stack {
       environment: {
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
+        SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
       },
     });
 
@@ -338,8 +371,13 @@ export class InfrastructureStack extends cdk.Stack {
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
         MIMIR_API_KEY_SECRET_ARN: mimirApiKeySecret.secretArn,
         MIMIR_API_BASE: mimirApiBase,
+        SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
       },
     });
+    // HeadObject on the proxy or original (video-to-s3); Amazon Transcribe reads the
+    // media with the caller's permissions (transcribe-handler).
+    grantSourceMediaRead(videoToS3Handler, `${resourcePrefix}-video-to-s3-handler`);
+    grantSourceMediaRead(transcribeHandler, `${resourcePrefix}-transcribe-handler`);
 
     // Transcribe handler IAM permissions
     videoStagingBucket.grantReadWrite(transcribeHandler);
@@ -762,6 +800,7 @@ export class InfrastructureStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(30),
       environment: {
         VIDEO_STAGING_BUCKET: videoStagingBucket.bucketName,
+        SOURCE_MEDIA_BUCKETS: sourceMediaBuckets,
         // Read by the 'filter' action (defensive check in the embedding state machine)
         ...(embeddingsFilter ? {
           EMBEDDINGS_FILTER_FIELD: embeddingsFilter.field,
@@ -777,6 +816,8 @@ export class InfrastructureStack extends cdk.Stack {
     if (embeddingsFilter && !embeddingsFilterFieldKey) {
       grantSecretRead(mimirApiKeySecret, embeddingTriggerHandler);
     }
+    // Bedrock reads the embedding input with the caller's permissions.
+    grantSourceMediaRead(embeddingTriggerHandler, `${resourcePrefix}-embedding-trigger-handler`);
 
     const embeddingStoreHandler = new lambda.Function(this, 'EmbeddingStoreHandler', {
       functionName: `${resourcePrefix}-embedding-store-handler`,
@@ -1436,7 +1477,7 @@ export class InfrastructureStack extends cdk.Stack {
       layers: [ffmpegLayer],
       environment: {
         STAGING_BUCKET: videoStagingBucket.bucketName,
-        NOVA_MODEL_ID: 'us.amazon.nova-pro-v1:0',
+        NOVA_MODEL_ID: videoModelId,
         XY_VARIANCE_THRESHOLD: '5000',
         FFMPEG_PATH: '/opt/bin/ffmpeg',
       },
@@ -1843,6 +1884,32 @@ export class InfrastructureStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ChapterizeStateMachineArn', {
       value: processChapterizeStateMachine.stateMachineArn,
       description: 'Step Functions state machine for content chapterization workflow',
+    });
+
+    // For customer media bucket policies (README "Customer-owned S3 media").
+    new cdk.CfnOutput(this, 'SummarizerHandlerRoleArn', {
+      value: summarizerHandler.role!.roleArn,
+      description: 'Role of the Summarize Lambda; grant it s3:GetObject in a media bucket policy that names roles',
+    });
+
+    new cdk.CfnOutput(this, 'ChapterizeHandlerRoleArn', {
+      value: chapterizeHandler.role!.roleArn,
+      description: 'Role of the Chapterize Lambda; grant it s3:GetObject in a media bucket policy that names roles',
+    });
+
+    new cdk.CfnOutput(this, 'VideoToS3HandlerRoleArn', {
+      value: videoToS3Handler.role!.roleArn,
+      description: 'Role of the video-to-s3 Lambda (HeadObject on the proxy or original for Embed and Rough Cut); grant it s3:GetObject in a media bucket policy that names roles',
+    });
+
+    new cdk.CfnOutput(this, 'TranscribeHandlerRoleArn', {
+      value: transcribeHandler.role!.roleArn,
+      description: 'Role of the Transcribe Lambda (Amazon Transcribe reads the proxy or original as this role); grant it s3:GetObject in a media bucket policy that names roles',
+    });
+
+    new cdk.CfnOutput(this, 'EmbeddingTriggerHandlerRoleArn', {
+      value: embeddingTriggerHandler.role!.roleArn,
+      description: 'Role of the embedding trigger Lambda (Bedrock reads the proxy or original as this role); grant it s3:GetObject in a media bucket policy that names roles',
     });
 
     new cdk.CfnOutput(this, 'RoughCutStateMachineArn', {

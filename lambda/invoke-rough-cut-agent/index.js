@@ -15,6 +15,13 @@ const agentCoreClient = new BedrockAgentCoreClient();
 const sfnClient = new SFNClient();
 const ssmClient = new SSMClient();
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
 // Adds generatedTranscriptS3Uri from the TranscribeAssets Map results to each
 // asset. This used to be a JSONata $map in the state machine, which hit the
 // Step Functions "Expression evaluation memory limit" on a 114-asset story,
@@ -64,7 +71,7 @@ async function sendTaskFailure(taskToken, error, cause) {
 }
 
 exports.handler = async (event) => {
-  console.log('Event:', JSON.stringify(event, null, 2));
+  console.log('Event:', JSON.stringify(event, stripUrlQueries, 2));
 
   const taskToken = event.TaskToken;
   if (!taskToken) throw new Error('TaskToken is required');

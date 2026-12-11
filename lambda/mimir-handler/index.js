@@ -126,6 +126,13 @@ async function validateMimirUserToken(userToken) {
 // an Authorization / X-API-Key value.
 const REDACTED = '***REDACTED***';
 const SENSITIVE_HEADERS = new Set(['authorization', 'x-api-key', 'cookie', 'x-mimir-cognito-id-token']);
+
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
 function redactEventForLog(event) {
   const redacted = { ...event };
   for (const field of ['headers', 'multiValueHeaders']) {
@@ -229,7 +236,7 @@ exports.handler = async (event) => {
     };
   }
 
-  console.log('Received Mimir request:', JSON.stringify(redactEventForLog(event), null, 2));
+  console.log('Received Mimir request:', JSON.stringify(redactEventForLog(event), stripUrlQueries, 2));
   
   try {
     // Extract action type from the resource path

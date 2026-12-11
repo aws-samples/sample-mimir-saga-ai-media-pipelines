@@ -18,8 +18,9 @@ const cdk = require('aws-cdk-lib');
 const s3 = require('aws-cdk-lib/aws-s3');
 const {
   parseCostAllocationTags, resolveWorkflowTagKey, applyCostAllocationTags, createInferenceProfiles, loadWorkflowMap,
-  DEFAULT_WORKFLOW_TAG_KEY,
+  DEFAULT_WORKFLOW_TAG_KEY, profileConsumers,
 } = require('../lib/cost-allocation');
+const { DEFAULT_VIDEO_MODEL_ID } = require('../lib/video-model');
 
 const root = path.join(__dirname, '..');
 const map = loadWorkflowMap();
@@ -197,9 +198,11 @@ describe('synthesized app (cdk.out)', () => {
     for (const k of Object.keys(map.resources.sfn)) assert.ok(sm.has(k), `state machine ${k}`);
   });
 
-  it('creates one inference profile per profile entry and passes them to their consumers', () => {
+  it('creates one inference profile per profile entry with consumers and passes them to their consumers', () => {
     const profiles = resources.filter((r) => r.Type === 'AWS::Bedrock::ApplicationInferenceProfile');
-    assert.equal(profiles.length, Object.keys(map.bedrockProfiles.profiles).length);
+    // The default synth: video model Nova Pro, so the Nova 2 Lite entries have no consumer.
+    const used = Object.keys(map.bedrockProfiles.profiles).filter((k) => profileConsumers(map.bedrockProfiles.profiles[k], DEFAULT_VIDEO_MODEL_ID).length);
+    assert.deepEqual(profiles.map((r) => r.Properties.InferenceProfileName.replace(/^msai-/, '')).sort(), used.sort());
     // CloudFormation early validation patterns of AWS::Bedrock::ApplicationInferenceProfile.
     for (const p of profiles) {
       assert.match(p.Properties.Description, /^([0-9a-zA-Z:.][ _-]?)+$/, p.Properties.Description);

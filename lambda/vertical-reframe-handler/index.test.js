@@ -161,6 +161,22 @@ describe('vertical-reframe-handler other actions', () => {
     const out = await handler({ action: 'start', itemDetails: { id: ITEM_ID, itemType: 'audio' } });
     assert.equal(out.status, 'skipped');
   });
+
+  it('logs the event without pre-signed query strings', async () => {
+    const lines = [];
+    console.log = (...a) => { lines.push(a.map(String).join(' ')); };
+    try {
+      await handler({ action: 'start', itemDetails: {
+        id: ITEM_ID, itemType: 'audio',
+        proxyUrl: 'https://b-1.s3.us-east-1.amazonaws.com/i/proxy_1.mp4?X-Amz-Signature=abc',
+        highResUrl: 'https://b-2.s3.amazonaws.com/o.mov?X-Amz-Security-Token=t',
+      } });
+    } finally {
+      console.log = () => {};
+    }
+    assert.ok(lines.some((l) => l.includes('proxy_1.mp4?<query omitted>')), lines.join('\n'));
+    assert.ok(lines.every((l) => !l.includes('X-Amz-')), lines.join('\n'));
+  });
 });
 
 describe('vertical-reframe-handler cost allocation tags', () => {

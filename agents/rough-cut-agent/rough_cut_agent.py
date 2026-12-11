@@ -3,7 +3,7 @@ from strands import Agent
 from strands.models import BedrockModel
 from prompts import SCRIPT_ANALYSIS_PROMPT, SOURCE_MATERIAL_PROMPT, TIMELINE_ASSEMBLY_PROMPT
 from profiles import get_profile, DEFAULT_ROUGH_CUT_TYPE, ROUGH_CUT_PROFILES, SHORT_FORM_LENGTH_TOLERANCE, PACKAGE_LENGTH_TOLERANCE
-from tools import get_transcript, get_generated_transcript, query_embeddings, get_mimir_item_details, create_timeline, update_story_status, get_word_timing, generate_voiceover, upload_voiceover_to_mimir, create_or_update_linear_instance, _build_linear_instance_slate, sanitize_for_tts, synthesize_speech_mp3
+from tools import get_transcript, get_generated_transcript, query_embeddings, get_mimir_item_details, create_timeline, update_story_status, get_word_timing, generate_voiceover, upload_voiceover_to_mimir, create_or_update_linear_instance, _build_linear_instance_slate, sanitize_for_tts, synthesize_speech_mp3, strip_url_queries
 import json
 import logging
 import math
@@ -1474,7 +1474,8 @@ def _synthesize_voiceovers(
                 else:
                     logger.warning(f"No signed URL returned for VO item {mimir_item_id}")
             except Exception as upload_err:
-                logger.warning(f"Failed to upload VO media to Mimir item {mimir_item_id}: {upload_err}")
+                # requests' HTTPError text names the pre-signed upload URL.
+                logger.warning(f"Failed to upload VO media to Mimir item {mimir_item_id}: {strip_url_queries(upload_err)}")
 
             vo_clips[str(order_index)] = {
                 "mimirItemId": mimir_item_id,

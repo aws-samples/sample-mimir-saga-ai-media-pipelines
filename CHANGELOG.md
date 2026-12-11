@@ -14,6 +14,141 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Added
+
+- `SourceMediaBucketArns` (Terraform `source_media_bucket_arns`): customer
+  media buckets that Summarize, Chapterize, Embed Video Content and the Rough
+  Cut actions (Generate VO, VOSOT, AI VO, Package) read the video from in
+  place, Mimir's proxy first and the original when there is no usable
+  proxy, as comma-separated bucket ARNs with IAM wildcards allowed (for
+  example `arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*`, the
+  original and the proxy buckets). Five Lambda roles get
+  `s3:GetObject` on `<arn>/*` only: Summarize and Chapterize (the Nova call),
+  `video-to-s3-handler` (the `HeadObject` that decides), `transcribe-handler`
+  (Amazon Transcribe reads the media as the caller) and
+  `embedding-trigger-handler` (Bedrock reads the embedding input as the
+  caller). Before this, those roles could read only the staging bucket, so
+  the `HeadObject` on an original in a customer bucket failed with 403
+  (`Unknown`) and every run staged the Mimir proxy; Embed and the Rough Cut
+  Transcribe step always staged it. Blank (the default) grants nothing. See
+  README [Customer-owned S3 media](README.md#customer-owned-s3-media).
+- The five roles have fixed names, `<prefix>-summarizer-handler-infra`,
+  `<prefix>-chapterize-handler`, `<prefix>-video-to-s3-handler`,
+  `<prefix>-transcribe-handler` and `<prefix>-embedding-trigger-handler` (the
+  Terraform module's names), and their ARNs are stack outputs
+  (`SummarizerHandlerRoleArn`, `ChapterizeHandlerRoleArn`,
+  `VideoToS3HandlerRoleArn`, `TranscribeHandlerRoleArn`,
+  `EmbeddingTriggerHandlerRoleArn`; Terraform `summarizer_handler_role_arn`,
+  `chapterize_handler_role_arn`, `video_to_s3_handler_role_arn`,
+  `transcribe_handler_role_arn`, `embedding_trigger_handler_role_arn`), so a
+  media bucket policy can name them.
+- `VideoModelId` (Terraform `video_model_id`): the Bedrock model for the
+  calls that send video or images, Summarize, Chapterize and the Reframe
+  Custom scene analysis. `us.amazon.nova-pro-v1:0` (Amazon Nova Pro, the
+  default and the model used until now) or `us.amazon.nova-2-lite-v1:0`
+  (Amazon Nova 2 Lite); the deploy pipeline offers the two as a dropdown,
+  and CDK and Terraform refuse any other value. Story research and graphics
+  classification send text only and stay on Nova Pro; the rough-cut and
+  Saga feeds agents keep their own models. With
+  `EnableBedrockInferenceProfiles`, each of the three workflows gets an
+  application inference profile wrapping the chosen model, named after it
+  (`<prefix>-summarize-nova-2-lite`, `<prefix>-chapterize-nova-2-lite`,
+  `<prefix>-reframe-custom-nova-2-lite`), so switching the model creates the
+  new profiles and removes the old ones instead of replacing a profile
+  under the same name. The default deploys the same resources as before.
+  The Lambdas' `bedrock:InvokeModel` grant is on `*`, so no IAM change.
+
+### Changed
+
+- The Summarize prompt asks for plain text with no Markdown. The summary is
+  written to a Mimir metadata field, and Nova 2 Lite otherwise answers with
+  Markdown headings, bold and bullets; Nova Pro already answered in plain
+  prose.
+
+- With `SourceMediaBucketArns` set, a step tries, in order: Mimir's proxy
+  in place (`source: proxy-in-place`), the original in place
+  (`source: direct-s3`) when there is no usable proxy, then the staged
+  proxy (`source: staged-from-proxy`), as before. The proxy is a small
+  H.264 MP4, so it carries no size or codec risk. Its bucket and key come
+  from the pre-signed proxy URL when that is an S3 URL (virtual-hosted,
+  legacy global or path-style; the key URL-decoded, the query string
+  ignored); a CloudFront or Mimir URL is not read in place. Each object is
+  read in place only when its bucket matches an entry, its extension is a
+  format the reading service takes, `HeadObject` succeeds and it is within
+  the service's size limit: 1 GB for the Summarize and Chapterize Nova
+  call, 2 GB for Amazon Transcribe (AMR, FLAC, M4A, MP3, MP4, Ogg, WebM,
+  WAV) and for Nova embeddings (MP4, MOV, MKV, WEBM, FLV, MPEG, MPG, WMV,
+  3GP). A bucket that matches no entry gets no `HeadObject`. Reframe and
+  Reframe + Graphics still render the high-resolution original through
+  MediaConvert.
+- Embed Video Content (`StageVideoToS3`) and the Rough Cut Transcribe step
+  (`TranscribeAssets` `DownloadVideo`) ask `video-to-s3-handler` for the
+  video with their service's limits; it returns the proxy's or the
+  original's S3 URI and writes nothing, or stages the proxy. The
+  `check-access` steps (Summarize and Chapterize Transcribe fallback, Rough
+  Cut `EnsureEmbeddings`) get the proxy URL too and return the S3 URI to
+  use. The embedding job is sent the video's format (for example `mov`). In
+  Rough Cut, a readable original no longer needs Mimir's proxy, so an item
+  Mimir is still processing is transcribed instead of failing with
+  `no proxy yet`.
+- When a service cannot use a video read in place, proxy or original
+  (Bedrock rejects it, the embedding job fails, Amazon Transcribe refuses or
+  fails the job), the step retries once with the staged proxy; after a
+  failed proxy read it does not try the original. Throttling and quota
+  errors (`ThrottlingException`, `ServiceQuotaExceededException`,
+  Transcribe `LimitExceededException`) are not retried this way. The
+  executions record which video was used (`videoSource`,
+  `transcribeVideo.source`, `stageResult.Payload.source`).
+- Logs no longer print the query string (the signature) of a pre-signed
+  Mimir URL: the Summarize, Chapterize and vertical-reframe event dumps and
+  the `mimir-details-handler` response dump show URLs with
+  `?<query omitted>`, and the in-place steps name the proxy as
+  `s3://bucket/key`.
+- With `SourceMediaBucketArns` blank, nothing changes: Embed and the Rough
+  Cut Transcribe step stage the proxy with no `HeadObject`, and the existing
+  `check-access` steps (Summarize and Chapterize Transcribe fallback, Rough
+  Cut `EnsureEmbeddings`) keep their plain `HeadObject`.
+
+### Security
+
+- No log line prints a pre-signed URL's query string (its `X-Amz-Signature`)
+  any more. The event, Mimir and Saga dumps in `item-change-webhook`,
+  `item-create-webhook`, `story-context-handler`, `mimir-logging-handler`,
+  `mimir-update-handler`, `invoke-rough-cut-agent`, `mimir-handler`,
+  `saga-action-handler`, `saga-feed-handler` (the Mimir `highResUrl` and
+  `thumbnailUrl` sent to Saga) and `register-mimir-integrations` (the
+  CloudFormation `ResponseURL`), and the Rough Cut agent's timed-transcript
+  and VO upload lines, show URLs with `?<query omitted>`. What is sent to
+  Mimir, Saga, CloudFormation and the agent is unchanged.
+- `item-change-webhook` no longer logs the `x-mimir-webhook-token` header,
+  the shared secret the Mimir Webhooks API authorizer checks. It logged the
+  whole API Gateway event, headers included; header values for
+  `x-mimir-webhook-token`, `authorization`, `x-api-key`, `cookie` and
+  `x-mimir-cognito-id-token` are now shown as `***REDACTED***`, as
+  `mimir-handler` already did.
+- The Rough Cut agent's `get_transcript` tool raises the transcript fetch's
+  HTTP error with the URL's query string removed, so the pre-signed
+  transcript URL no longer reaches the agent's error handling or the model.
+
+### Upgrade steps
+
+- **Pipeline template changed: yes** (new `SourceMediaBucketArns`
+  parameter). Update the pipeline stack to set it from the console; or leave
+  the stack as it is and set it with `MSAI_PARAM_OVERRIDES` or in the SSM
+  config.
+- CloudFormation replaces five Lambda roles on this update, because their
+  names change: Summarize, Chapterize, `video-to-s3-handler`,
+  `transcribe-handler` and `embedding-trigger-handler`. A policy that named
+  the old, generated role ARNs must name the new ones. A Summarize,
+  Chapterize, Embed or Rough Cut run in flight during the CoreStack update
+  can fail once; rerun it. Terraform roles keep their names.
+- **Rotate the Mimir webhook token** if the `<prefix>-item-change-webhook`
+  log group may still hold events from earlier versions, which logged the
+  `x-mimir-webhook-token` header. Put a new value in the
+  `MimirWebhookToken` secret and redeploy (README
+  [Webhook authentication](README.md#webhook-authentication)), or delete
+  the old log streams.
+
 ## [1.3.3] - 2026-12-11
 
 A patch release: Summarize and Chapterize wait for Mimir's own

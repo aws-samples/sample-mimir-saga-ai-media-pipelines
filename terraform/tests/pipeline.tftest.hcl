@@ -781,6 +781,180 @@ run "rough_cut_embed_concurrency_fraction_is_refused" {
   expect_failures = [var.rough_cut_embed_concurrency]
 }
 
+# ---------------------------------------------------------------- Video model
+
+run "video_model_defaults_to_nova_pro" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["summarizer-handler-infra"].environment[0].variables["SUMMARIZER_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+      && aws_lambda_function.this["chapterize-handler"].environment[0].variables["CHAPTERIZE_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+      && aws_lambda_function.this["reframe-custom-scene-analysis-handler"].environment[0].variables["NOVA_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+    )
+    error_message = "The video calls default to Nova Pro."
+  }
+  assert {
+    condition     = length([for k, _ in aws_bedrock_inference_profile.this : k if endswith(k, "-nova-2-lite")]) == 0
+    error_message = "No Nova 2 Lite profile is created with the default video model."
+  }
+}
+
+run "video_model_nova_2_lite" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    video_model_id              = "us.amazon.nova-2-lite-v1:0"
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.this["summarizer-handler-infra"].environment[0].variables["SUMMARIZER_MODEL_ID"] == "us.amazon.nova-2-lite-v1:0"
+      && aws_lambda_function.this["chapterize-handler"].environment[0].variables["CHAPTERIZE_MODEL_ID"] == "us.amazon.nova-2-lite-v1:0"
+      && aws_lambda_function.this["reframe-custom-scene-analysis-handler"].environment[0].variables["NOVA_MODEL_ID"] == "us.amazon.nova-2-lite-v1:0"
+      && aws_lambda_function.this["story-research-handler"].environment[0].variables["BEDROCK_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+      && aws_lambda_function.this["classify-category-handler"].environment[0].variables["CLASSIFY_MODEL_ID"] == "us.amazon.nova-pro-v1:0"
+    )
+    error_message = "video_model_id sets the three video calls only; the text calls stay on Nova Pro."
+  }
+  assert {
+    condition = (
+      sort(keys(aws_bedrock_inference_profile.this)) == sort(["summarize-nova-2-lite", "chapterize-nova-2-lite", "reframe-custom-nova-2-lite", "reframe-custom-nova-pro", "reframe-graphics-nova-pro", "story-research-nova-pro", "rough-cut-agent-model", "rough-cut-nova-pro", "saga-feeds-nova-pro"])
+      && aws_bedrock_inference_profile.this["summarize-nova-2-lite"].model_source[0].copy_from == "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.nova-2-lite-v1:0"
+      && aws_bedrock_inference_profile.this["reframe-custom-nova-2-lite"].tags["MimirSagaWorkflow"] == "reframe-custom"
+    )
+    error_message = "The video workflows get Nova 2 Lite profiles; Summarize and Chapterize get no Nova Pro profile."
+  }
+}
+
+run "video_model_other_value_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = false
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    video_model_id              = "us.amazon.nova-lite-v1:0"
+  }
+
+  expect_failures = [var.video_model_id]
+}
+
+# ---------------------------------------------------------------- Customer media buckets
+
+run "source_media_no_grant_by_default" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+  }
+
+  # transcribe-handler and embedding-trigger-handler already read the staging
+  # bucket (an Action list); the media grant is the lone "s3:GetObject" string.
+  assert {
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"] : (
+      aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS == "[]"
+      && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s if s.Action == "s3:GetObject"]) == 0
+    )])
+    error_message = "Without source_media_bucket_arns there must be no s3:GetObject grant and SOURCE_MEDIA_BUCKETS must be []."
+  }
+
+  assert {
+    condition = (
+      aws_iam_role.lambda["summarizer-handler-infra"].name == "msaitest-summarizer-handler-infra"
+      && aws_iam_role.lambda["chapterize-handler"].name == "msaitest-chapterize-handler"
+      && aws_iam_role.lambda["video-to-s3-handler"].name == "msaitest-video-to-s3-handler"
+      && aws_iam_role.lambda["transcribe-handler"].name == "msaitest-transcribe-handler"
+      && aws_iam_role.lambda["embedding-trigger-handler"].name == "msaitest-embedding-trigger-handler"
+      && output.summarizer_handler_role_arn == aws_iam_role.lambda["summarizer-handler-infra"].arn
+      && output.chapterize_handler_role_arn == aws_iam_role.lambda["chapterize-handler"].arn
+      && output.video_to_s3_handler_role_arn == aws_iam_role.lambda["video-to-s3-handler"].arn
+      && output.transcribe_handler_role_arn == aws_iam_role.lambda["transcribe-handler"].arn
+      && output.embedding_trigger_handler_role_arn == aws_iam_role.lambda["embedding-trigger-handler"].arn
+    )
+    error_message = "The five media-reading roles must have fixed <name_prefix> names and be output."
+  }
+}
+
+run "source_media_grant_is_get_object_only" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    source_media_bucket_arns    = ["arn:aws:s3:::mimir-upload-*", "arn:aws:s3:::media-archive"]
+  }
+
+  assert {
+    condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"] : (
+      jsondecode(aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS) == ["mimir-upload-*", "media-archive"]
+      && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s
+      if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::mimir-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
+    )])
+    error_message = "The five media-reading roles must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
+  }
+
+  assert {
+    condition = alltrue([for k, p in aws_iam_role_policy.lambda : !strcontains(p.policy, "mimir-upload-")
+    if !contains(["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler"], k)])
+    error_message = "Only the five media-reading roles get the media bucket grant (not stability-analysis-handler, not any other)."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in aws_iam_role_policy.service : !strcontains(p.policy, "mimir-upload-")])
+    error_message = "No service role (Step Functions, AgentCore, ...) gets the media bucket grant."
+  }
+}
+
+run "source_media_object_arn_is_refused" {
+  command = plan
+
+  module {
+    source = "./modules/pipeline"
+  }
+
+  variables {
+    manage_account_settings     = true
+    register_mimir_integrations = false
+    manage_secret_values        = false
+    source_media_bucket_arns    = ["arn:aws:s3:::mimir-upload-*/*"]
+  }
+
+  expect_failures = [var.source_media_bucket_arns]
+}
+
 # ---------------------------------------------------------------- Saga feeds switch
 
 run "saga_feeds_on_by_default" {

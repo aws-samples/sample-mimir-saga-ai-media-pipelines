@@ -13,6 +13,31 @@ output "lambda_function_arns" {
   value       = local.lambda_arns
 }
 
+output "summarizer_handler_role_arn" {
+  description = "Role of the Summarize Lambda (<name_prefix>-summarizer-handler-infra); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["summarizer-handler-infra"].arn
+}
+
+output "chapterize_handler_role_arn" {
+  description = "Role of the Chapterize Lambda (<name_prefix>-chapterize-handler); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["chapterize-handler"].arn
+}
+
+output "video_to_s3_handler_role_arn" {
+  description = "Role of the video-to-s3 Lambda (<name_prefix>-video-to-s3-handler; HeadObject on the proxy or original for Embed and Rough Cut); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["video-to-s3-handler"].arn
+}
+
+output "transcribe_handler_role_arn" {
+  description = "Role of the Transcribe Lambda (<name_prefix>-transcribe-handler; Amazon Transcribe reads the proxy or original as this role); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["transcribe-handler"].arn
+}
+
+output "embedding_trigger_handler_role_arn" {
+  description = "Role of the embedding trigger Lambda (<name_prefix>-embedding-trigger-handler; Bedrock reads the proxy or original as this role); grant it s3:GetObject in a media bucket policy that names roles."
+  value       = aws_iam_role.lambda["embedding-trigger-handler"].arn
+}
+
 output "bucket_names" {
   description = "S3 bucket names keyed by bucket key."
   value       = local.bucket_names

@@ -131,7 +131,7 @@
         {
           "Variable": "$.mimirDetails.itemState",
           "StringEquals": "complete",
-          "Next": "StageVideoToS3"
+          "Next": "UseEmbeddingLimits"
         }
       ],
       "Default": "WaitForMimirProcessing"
@@ -192,10 +192,17 @@
         {
           "Variable": "$.mimirDetails.itemState",
           "StringEquals": "complete",
-          "Next": "StageVideoToS3"
+          "Next": "UseEmbeddingLimits"
         }
       ],
       "Default": "WaitForMimirProcessing"
+    },
+    "UseEmbeddingLimits": {
+      "Type": "Pass",
+      "Comment": "video-to-s3-handler returns the Mimir proxy in place (source proxy-in-place), else the original (source direct-s3), when its bucket is in SourceMediaBucketArns and it is within the Nova embeddings limits; else it stages the Mimir proxy",
+      "Result": "nova-embeddings",
+      "ResultPath": "$.consumer",
+      "Next": "StageVideoToS3"
     },
     "StageVideoToS3": {
       "Next": "AnalyzeStability",
@@ -313,10 +320,18 @@
       "Catch": [
         {
           "ErrorEquals": [
-            "States.ALL"
+            "ThrottlingException",
+            "ServiceQuotaExceededException"
           ],
           "ResultPath": "$.error",
           "Next": "EmbeddingFailed"
+        },
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "OriginalFailedChoice"
         }
       ],
       "Type": "Task",
@@ -327,7 +342,9 @@
         "Payload": {
           "action": "start",
           "s3Uri.$": "$.stageResult.Payload.s3Uri",
-          "itemId.$": "$.id"
+          "itemId.$": "$.id",
+          "format.$": "$.stageResult.Payload.format",
+          "source.$": "$.stageResult.Payload.source"
         }
       }
     },
@@ -391,10 +408,77 @@
         {
           "Variable": "$.pollResult.Payload.status",
           "StringEquals": "Failed",
-          "Next": "EmbeddingFailed"
+          "Next": "OriginalFailedChoice"
         }
       ],
       "Default": "WaitForEmbedding"
+    },
+    "OriginalFailedChoice": {
+      "Type": "Choice",
+      "Comment": "The embedding of a video read in place (proxy or original) failed (not throttling): retry once with the staged Mimir proxy",
+      "Choices": [
+        {
+          "Or": [
+            {
+              "Variable": "$.stageResult.Payload.source",
+              "StringEquals": "proxy-in-place"
+            },
+            {
+              "Variable": "$.stageResult.Payload.source",
+              "StringEquals": "direct-s3"
+            }
+          ],
+          "Next": "ForceStageProxy"
+        }
+      ],
+      "Default": "EmbeddingFailed"
+    },
+    "ForceStageProxy": {
+      "Type": "Pass",
+      "Result": true,
+      "ResultPath": "$.forceStage",
+      "Next": "StageProxyAfterOriginalFailed"
+    },
+    "StageProxyAfterOriginalFailed": {
+      "Next": "TriggerEmbedding",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ClientExecutionTimeoutException",
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 6,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "EmbeddingFailed"
+        }
+      ],
+      "Type": "Task",
+      "ResultPath": "$.stageResult",
+      "Resource": "arn:${Partition}:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${VideoToS3HandlerArn}",
+        "Payload.$": "$"
+      }
     },
     "StoreEmbeddings": {
       "Next": "MarkEmbeddingsComplete",

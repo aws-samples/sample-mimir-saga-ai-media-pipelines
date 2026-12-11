@@ -259,6 +259,27 @@
                 "And": [
                   {
                     "Variable": "$.transcribeStatus.status",
+                    "StringEquals": "FAILED"
+                  },
+                  {
+                    "Or": [
+                      {
+                        "Variable": "$.transcribeVideo.source",
+                        "StringEquals": "proxy-in-place"
+                      },
+                      {
+                        "Variable": "$.transcribeVideo.source",
+                        "StringEquals": "direct-s3"
+                      }
+                    ]
+                  }
+                ],
+                "Next": "CheckVideoForTranscript"
+              },
+              {
+                "And": [
+                  {
+                    "Variable": "$.transcribeStatus.status",
                     "StringEquals": "COMPLETED"
                   },
                   {
@@ -345,18 +366,48 @@
             "Catch": [
               {
                 "ErrorEquals": [
-                  "States.ALL"
+                  "LimitExceededException",
+                  "ThrottlingException",
+                  "ServiceQuotaExceededException"
                 ],
                 "ResultPath": "$.error",
                 "Next": "SummaryFailed"
+              },
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "OriginalFailedForTranscript"
               }
             ]
+          },
+          "OriginalFailedForTranscript": {
+            "Type": "Choice",
+            "Comment": "Amazon Transcribe could not use the video read in place, proxy or original (not throttling): retry once with the staged copy or the Mimir proxy",
+            "Choices": [
+              {
+                "Or": [
+                  {
+                    "Variable": "$.transcribeVideo.source",
+                    "StringEquals": "proxy-in-place"
+                  },
+                  {
+                    "Variable": "$.transcribeVideo.source",
+                    "StringEquals": "direct-s3"
+                  }
+                ],
+                "Next": "CheckVideoForTranscript"
+              }
+            ],
+            "Default": "SummaryFailed"
           },
           "UseStagedVideoUri": {
             "Type": "Pass",
             "ResultPath": "$.transcribeVideo",
             "Parameters": {
-              "value.$": "$.videoCheck.s3Uri"
+              "value.$": "$.videoCheck.s3Uri",
+              "source": "staged-cache"
             },
             "Next": "StartTranscribeForSummary"
           },
@@ -513,7 +564,8 @@
             "Type": "Pass",
             "ResultPath": "$.transcribeVideo",
             "Parameters": {
-              "value.$": "$.videoStaging.s3Uri"
+              "value.$": "$.videoStaging.s3Uri",
+              "source": "staged-from-proxy"
             },
             "Next": "StartTranscribeForSummary"
           },
@@ -521,13 +573,31 @@
             "Type": "Pass",
             "ResultPath": "$.transcribeVideo",
             "Parameters": {
-              "value.$": "$.transcribeSource.value"
+              "value.$": "$.transcribeSource.value",
+              "source": "direct-s3"
             },
             "Next": "StartTranscribeForSummary"
           },
           "SourceAccessForTranscript": {
             "Type": "Choice",
             "Choices": [
+              {
+                "And": [
+                  {
+                    "Variable": "$.sourceAccess.accessible",
+                    "BooleanEquals": true
+                  },
+                  {
+                    "Variable": "$.sourceAccess.source",
+                    "IsPresent": true
+                  },
+                  {
+                    "Variable": "$.sourceAccess.source",
+                    "StringEquals": "proxy-in-place"
+                  }
+                ],
+                "Next": "UseProxyVideoUri"
+              },
               {
                 "Variable": "$.sourceAccess.accessible",
                 "BooleanEquals": true,
@@ -556,7 +626,8 @@
             "Resource": "${TranscribeHandlerArn}",
             "Parameters": {
               "action": "check-access",
-              "s3Uri.$": "$.transcribeSource.value"
+              "s3Uri.$": "$.transcribeSource.value",
+              "proxyUrl.$": "$.transcribeSource.proxyUrl"
             },
             "Catch": [
               {
@@ -570,10 +641,9 @@
           },
           "BuildSourceUriForTranscript": {
             "Type": "Pass",
-            "ResultPath": "$.transcribeSource",
-            "Parameters": {
-              "value.$": "States.Format('s3://{}/{}', $.ingestSourceS3Bucket, $.ingestSourceFullPath)"
-            },
+            "QueryLanguage": "JSONata",
+            "Comment": "The original's S3 URI, and the Mimir proxy URL ('' when Mimir has none yet) for check-access to try first",
+            "Output": "{% $merge([$states.input, {'transcribeSource': {'value': 's3://' & $states.input.ingestSourceS3Bucket & '/' & $states.input.ingestSourceFullPath, 'proxyUrl': $states.input.proxyUrl ? $states.input.proxyUrl : ''}}]) %}",
             "Next": "CheckSourceAccessForTranscript"
           },
           "HasSourceUriForTranscript": {
@@ -642,6 +712,15 @@
               "cause": "{% $states.input.error.Cause ? $substring($states.input.error.Cause, 0, 1000) : 'no cause' %}"
             },
             "End": true
+          },
+          "UseProxyVideoUri": {
+            "Type": "Pass",
+            "ResultPath": "$.transcribeVideo",
+            "Parameters": {
+              "value.$": "$.sourceAccess.s3Uri",
+              "source": "proxy-in-place"
+            },
+            "Next": "StartTranscribeForSummary"
           }
         }
       },

@@ -8,6 +8,13 @@ const secretsClient = new SecretsManagerClient();
 let cachedSagaApiKey = null;
 let cachedSagaApiUrl = null;
 
+// JSON.stringify replacer for log lines: drops the query string of every URL,
+// where a pre-signed URL carries its signature (X-Amz-*). Same as
+// stripUrlQueries in lambda/*/source-media.js.
+function stripUrlQueries(_key, value) {
+  return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
+}
+
 async function getSagaApiKey() {
   if (cachedSagaApiKey) return cachedSagaApiKey;
   
@@ -29,7 +36,7 @@ async function getSagaApiUrl() {
 }
 
 exports.handler = async (event) => {
-  console.log('Saga Feed Handler:', JSON.stringify(event, null, 2));
+  console.log('Saga Feed Handler:', JSON.stringify(event, stripUrlQueries, 2));
   
   try {
     // Extract mapped feed data and mimir details
@@ -136,7 +143,7 @@ exports.handler = async (event) => {
     const apiKey = await getSagaApiKey();
     const apiUrl = await getSagaApiUrl();
     
-    console.log('Payload:', JSON.stringify(sagaFeedPayload, null, 2));
+    console.log('Payload:', JSON.stringify(sagaFeedPayload, stripUrlQueries, 2));
     
     // Send to Saga feeds API
     const sagaResponse = await fetch(`${apiUrl}/feeds`, {
@@ -153,7 +160,7 @@ exports.handler = async (event) => {
     }
     
     const responseText = await sagaResponse.text();
-    console.log('Saga response:', responseText);
+    console.log('Saga response:', stripUrlQueries('', responseText));
     
     return {
       statusCode: 200,

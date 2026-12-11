@@ -40,6 +40,8 @@ Metadata:
           - ProductName
           - VisibilityGroupMap
           - GraphicsTemplatePrefix
+          - SourceMediaBucketArns
+          - VideoModelId
           - EnableSagaFeeds
           - ManageAccountSettings
           - AlarmTopicArn
@@ -100,6 +102,10 @@ Metadata:
         default: "Visibility Group Map (optional JSON)"
       GraphicsTemplatePrefix:
         default: "Graphics Template Prefix"
+      SourceMediaBucketArns:
+        default: "Customer Media Bucket ARNs (optional, comma-separated)"
+      VideoModelId:
+        default: "Video Model (Summarize, Chapterize, Reframe Custom)"
       EnableSagaFeeds:
         default: "Enable Saga Wire Feeds"
       ManageAccountSettings:
@@ -293,6 +299,34 @@ Parameters:
       uploads. Use your own name (e.g. my-station) for a customer template
       you upload yourself, so the deploy never overwrites it. Seeds SSM on
       the first build only; later, change it with MSAI_PARAM_OVERRIDES.
+
+  # Same check as lib/source-media-buckets.ts.
+  SourceMediaBucketArns:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:s3:::[a-z0-9.*?-]{1,63}(,arn:aws[a-z-]*:s3:::[a-z0-9.*?-]{1,63})*$'
+    ConstraintDescription: 'Must be blank or comma-separated S3 bucket ARNs with no key part and no spaces'
+    Description: >
+      Optional. Customer media buckets that Summarize, Chapterize, Embed and
+      Rough Cut read the Mimir proxy, else the original, from in place
+      (comma-separated bucket ARNs, no spaces; '*' and '?' allowed in the
+      bucket name, e.g. arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*).
+      Five roles get s3:GetObject on <arn>/* only. Blank = no grant: they
+      stage the Mimir proxy. Seeds SSM on the first build only; later, change
+      it with MSAI_PARAM_OVERRIDES.
+
+  VideoModelId:
+    Type: String
+    Default: 'us.amazon.nova-pro-v1:0'
+    AllowedValues: ['us.amazon.nova-pro-v1:0', 'us.amazon.nova-2-lite-v1:0']
+    Description: >
+      Bedrock model for the calls that send video or images: Summarize,
+      Chapterize and the Reframe Custom scene analysis.
+      us.amazon.nova-pro-v1:0 is Amazon Nova Pro (default);
+      us.amazon.nova-2-lite-v1:0 is Amazon Nova 2 Lite (lower cost). Both are
+      US cross-Region inference profiles. Story research, graphics
+      classification and the agents keep their own models. Seeds SSM on the
+      first build only; later, change it with MSAI_PARAM_OVERRIDES.
 
   # Each setting below seeds parameters.json (and so SSM) on the first build
   # only, like the ones above. Defaults are the app's own defaults, so a
@@ -673,6 +707,10 @@ Resources:
             Value: !Ref VisibilityGroupMap
           - Name: MSAI_GRAPHICS_TEMPLATE_PREFIX
             Value: !Ref GraphicsTemplatePrefix
+          - Name: MSAI_SOURCE_MEDIA_BUCKET_ARNS
+            Value: !Ref SourceMediaBucketArns
+          - Name: MSAI_VIDEO_MODEL_ID
+            Value: !Ref VideoModelId
           - Name: MSAI_ENABLE_SAGA_FEEDS
             Value: !Ref EnableSagaFeeds
           - Name: MSAI_MANAGE_ACCOUNT_SETTINGS
@@ -799,6 +837,8 @@ Resources:
                         MimirAllowedTenant: process.env.MSAI_ALLOWED_TENANT || '',
                         EnableTranscribeFallback: process.env.MSAI_TRANSCRIBE_FALLBACK || 'true',
                         GraphicsTemplatePrefix: process.env.MSAI_GRAPHICS_TEMPLATE_PREFIX || 'graphics-overlay',
+                        SourceMediaBucketArns: process.env.MSAI_SOURCE_MEDIA_BUCKET_ARNS || '',
+                        VideoModelId: process.env.MSAI_VIDEO_MODEL_ID || 'us.amazon.nova-pro-v1:0',
                         EnableSagaFeeds: process.env.MSAI_ENABLE_SAGA_FEEDS || 'true',
                         ManageAccountSettings: process.env.MSAI_MANAGE_ACCOUNT_SETTINGS || 'true',
                         AlarmTopicArn: process.env.MSAI_ALARM_TOPIC_ARN || '',
