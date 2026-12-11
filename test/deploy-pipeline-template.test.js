@@ -86,6 +86,28 @@ const SSM_CONFIG = 'ssm-config.js';
 // Puts scripts/pipeline/ into `dir`, as the clone has it.
 const withPipelineScripts = (dir) => fs.cpSync(PIPELINE, path.join(dir, 'scripts', 'pipeline'), { recursive: true });
 
+// aws and curl as shell functions, so no real AWS CLI or network call can run
+// whatever PATH holds. Every aws call is logged to $PROJECT_DIR/aws-calls.log.
+// For a name ending in -2 the files below take a -2 suffix (saved-2.json):
+// get-parameter answers with saved.json, or the error in saved.err, or
+// ParameterNotFound; put-parameter fails with the error in put.err, or keeps
+// the file it is given as got.json.
+const AWS_STUB = [
+  'aws() { echo "$*" >> "$PROJECT_DIR/aws-calls.log"; local a n= f= prev= s='
+  + '; for a in "$@"; do [ "$prev" = --name ] && n=$a; case "$a" in file://*) f=${a#file://};; esac; prev=$a; done',
+  '  case "$n" in *-2) s=-2;; esac',
+  '  case "$1 $2" in',
+  '  "ssm get-parameter")',
+  '    if [ -f "$PROJECT_DIR/saved$s.err" ]; then cat "$PROJECT_DIR/saved$s.err" >&2; return 254; fi',
+  '    if [ -f "$PROJECT_DIR/saved$s.json" ]; then cat "$PROJECT_DIR/saved$s.json"; return; fi',
+  '    echo "An error occurred (ParameterNotFound) when calling the GetParameter operation: Parameter $n not found." >&2; return 254;;',
+  '  "ssm put-parameter")',
+  '    if [ -f "$PROJECT_DIR/put$s.err" ]; then cat "$PROJECT_DIR/put$s.err" >&2; return 254; fi',
+  '    cat "$f" > "$PROJECT_DIR/got$s.json";;',
+  '  *) return 1;; esac; }',
+  'curl() { return 1; }',
+].join('\n');
+
 // Runs a pipeline script in `dir` (holding parameters.json); returns its
 // stdout. The build runs in the repo clone, so parameters.example.json is
 // there; copy the repo's unless the test wrote its own.
@@ -581,19 +603,20 @@ describe('deploy-pipeline.yaml ManageAccountSettings', () => {
 });
 
 // SSM config save. A Standard parameter holds 4096 characters: the saved
-// config keeps keys and values only, compact, and a failed save fails the build.
+// config keeps keys and values only, compact, split across <name> and
+// <name>-2 (scripts/pipeline/ssm-config.js), and a failed save fails the build.
 describe('deploy-pipeline.yaml SSM config save', () => {
-  const compact = (entries) => {
+  const { PART_BUDGET, split } = require(path.join(PIPELINE, SSM_CONFIG));
+  const compact = (entries, args = []) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-ssm-'));
     try {
       fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(entries, null, 2));
-      return execFileSync(process.execPath, [path.join(PIPELINE, SSM_CONFIG)], { cwd: dir }).toString();
+      return execFileSync(process.execPath, [path.join(PIPELINE, SSM_CONFIG), ...args], { cwd: dir }).toString();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   };
-  // A full config: every example key plus up to 30 parameters, with long
-  // ARNs, tags and keys. A saved config never holds a key or URL value next to
+  // A full config: every example key, with long ARNs, tags and keys. A saved config never holds a key or URL value next to
   // its existing secret ARN (apply-params.js clears it on every build, tested
   // below), and each ARN is longer than its value, so the worst case is the
   // three ARNs with the three values blank.
@@ -613,21 +636,66 @@ describe('deploy-pipeline.yaml SSM config save', () => {
       // Wildcards keep it short: one ARN per bucket would not fit in SSM.
       SourceMediaBucketArns: 'arn:aws:s3:::example-upload-*,arn:aws:s3:::media-archive-*-us-east-1',
     };
-    const entries = example.map((p) => ({ ...p, ParameterValue: long[p.ParameterKey] ?? (p.ParameterValue || 'x'.repeat(30)) }));
-    for (let i = entries.length; i < 30; i++) entries.push({ ParameterKey: `FutureSettingNumber${i}`, ParameterValue: 'x'.repeat(40), Description: 'd'.repeat(300) });
-    return entries;
+    return example.map((p) => ({ ...p, ParameterValue: long[p.ParameterKey] ?? (p.ParameterValue || 'x'.repeat(30)) }));
   };
+  // Room for settings not added yet: each a long key name and a value the
+  // length of an inference profile ARN.
+  const FUTURE_KEYS = 8;
+  const withFuture = (entries) => entries.concat(Array.from({ length: FUTURE_KEYS }, (_, i) => (
+    { ParameterKey: `FutureSettingNumber${i}ModelIdentifier`, ParameterValue: 'x'.repeat(110), Description: 'd'.repeat(300) })));
+  const keysAndValues = (entries) => entries.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue }));
+  const part = (entries, n) => compact(entries, [String(n)]);
 
-  it('saves keys and values only, compact, with a margin under 4096 characters', () => {
+  it('with no argument prints the whole config, keys and values only, compact (the v1.4.0 buildspec saves this)', () => {
     const entries = full();
     const saved = compact(entries);
-    assert.deepEqual(JSON.parse(saved), entries.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
+    assert.deepEqual(JSON.parse(saved), keysAndValues(entries));
     assert.doesNotMatch(saved, /Description|\n/);
-    // 3663 characters in v1.4.0, 23 under this guard: keep at least 10% of
-    // the 4096 free. A further setting needs the config split across two SSM
-    // parameters, or another approach.
-    assert.ok(saved.length <= 4096 * 0.9, `full config is ${saved.length} characters`);
     assert.ok(JSON.stringify(example, null, 2).length > 4096, 'the example with Descriptions would not fit');
+  });
+
+  it('a v1.4.0 worst-case config is all in part 1, as v1.4.0 saved it, and part 2 is empty', () => {
+    const entries = full();
+    assert.equal(part(entries, 1), compact(entries));
+    assert.equal(part(entries, 2), '[]');
+    // 3663 characters in v1.4.0.
+    assert.ok(compact(entries).length <= PART_BUDGET, `full config is ${compact(entries).length} characters`);
+  });
+
+  it(`splits a worst-case config with ${FUTURE_KEYS} more settings deterministically, each part 10% under 4096 characters`, () => {
+    const entries = withFuture(full());
+    const [one, two] = [part(entries, 1), part(entries, 2)];
+    assert.ok(JSON.stringify(keysAndValues(entries)).length > 4096, 'the test config needs both parts');
+    for (const [n, s] of [[1, one], [2, two]]) {
+      assert.ok(s.length <= PART_BUDGET, `part ${n} is ${s.length} characters; the budget is ${PART_BUDGET}`);
+      assert.doesNotMatch(s, /Description|\n/);
+    }
+    // Part 1 is a prefix in file order, so the restore (part 1, then the keys
+    // of part 2 it lacks) gives back the config in its order.
+    assert.deepEqual(JSON.parse(one).concat(JSON.parse(two)), keysAndValues(entries));
+    assert.ok(JSON.parse(two).length >= 1);
+    assert.equal(part(entries, 1), one, 'same config, same split');
+    assert.equal(part(entries, 2), two, 'same config, same split');
+    assert.deepEqual(split(keysAndValues(entries)).map((p) => JSON.stringify(p)), [one, two]);
+  });
+
+  it('exits 1 and prints nothing when a part is over 4096 characters, so no put-parameter runs', () => {
+    const entries = withFuture(full()).concat(Array.from({ length: 40 }, (_, i) => ({ ParameterKey: `Extra${i}`, ParameterValue: 'y'.repeat(100) })));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-ssm-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(entries));
+      for (const args of [['2'], []]) {
+        const r = require('node:child_process').spawnSync(process.execPath, [path.join(PIPELINE, SSM_CONFIG), ...args], { cwd: dir });
+        assert.equal(r.status, 1);
+        assert.equal(r.stdout.toString(), '');
+        assert.match(r.stderr.toString(), /is \d+ characters; an SSM parameter holds 4096/);
+      }
+      const r = require('node:child_process').spawnSync(process.execPath, [path.join(PIPELINE, SSM_CONFIG), '3'], { cwd: dir });
+      assert.equal(r.status, 1);
+      assert.match(r.stderr.toString(), /unknown part 3/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('a config saved before, with Descriptions, restores and saves without them', () => {
@@ -636,21 +704,23 @@ describe('deploy-pipeline.yaml SSM config save', () => {
     assert.deepEqual(Object.fromEntries(JSON.parse(saved).map((p) => [p.ParameterKey, p.ParameterValue])), exampleValues);
   });
 
-  // Both put-parameter steps, run as the buildspec runs them with a stub aws CLI.
+  // Both put-parameter steps, run as the buildspec runs them with aws as a
+  // shell function (AWS_STUB).
   const saveBlocks = [...template.matchAll(/^( +)if ! node scripts\/pipeline\/ssm-config\.js [\s\S]*?^\1fi$/gm)].map((m) => m[0]);
-  // aws is a shell function, so no real AWS CLI can run whatever PATH holds.
-  const runSave = (block, awsScript, entries = example) => {
+  // failPut: '' fails the put of <name>, '-2' the put of <name>-2.
+  const runSave = (block, { entries = example, failPut } = {}) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-save-'));
     try {
       fs.writeFileSync(path.join(dir, 'parameters.json'), JSON.stringify(entries, null, 2));
       withPipelineScripts(dir);
+      if (failPut !== undefined) fs.writeFileSync(path.join(dir, `put${failPut}.err`), 'An error occurred (ThrottlingException) when calling the PutParameter operation: Rate exceeded');
       // The buildspec writes the compact config to /tmp; keep the test's own copy in dir.
-      const script = `aws() { ${awsScript}\n}\n${block.replaceAll('/tmp/ssm-config.json', 'ssm-config.json')}\necho SAVED-OK`;
+      const script = `${AWS_STUB}\n${block.replaceAll('/tmp/', '"$PROJECT_DIR"/')}\necho SAVED-OK`;
       const r = require('node:child_process').spawnSync('bash', ['-c', script], {
-        cwd: dir, env: { PATH: process.env.PATH, SSM_CONFIG_PARAM: '/MimirSagaReframer/DeploymentConfig/parameters' },
+        cwd: dir, env: { PATH: process.env.PATH, PROJECT_DIR: dir, SSM_CONFIG_PARAM: '/MimirSagaReframer/DeploymentConfig/parameters' },
       });
-      const got = fs.existsSync(path.join(dir, 'got.json')) ? fs.readFileSync(path.join(dir, 'got.json'), 'utf-8') : '';
-      return { status: r.status, out: r.stdout.toString() + r.stderr.toString(), got };
+      const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf-8') : '');
+      return { status: r.status, out: r.stdout.toString() + r.stderr.toString(), got: read('got.json'), got2: read('got-2.json'), calls: read('aws-calls.log') };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -662,18 +732,39 @@ describe('deploy-pipeline.yaml SSM config save', () => {
   });
 
   for (const [i, name] of [[0, 'seeding'], [1, 'post_build']]) {
-    it(`${name}: a failed put-parameter fails the build with a clear message`, () => {
-      const r = runSave(saveBlocks[i], 'echo "An error occurred (ValidationException): Standard tier parameters support a maximum parameter value of 4096 characters." >&2; return 254');
+    for (const failPut of ['', '-2']) {
+      it(`${name}: a failed put-parameter of <name>${failPut} fails the build with a clear message`, () => {
+        const r = runSave(saveBlocks[i], { failPut });
+        assert.equal(r.status, 1, r.out);
+        assert.match(r.out, /ERROR: could not (seed|save parameters\.json to) \/MimirSagaReframer\/DeploymentConfig\/parameters and \/MimirSagaReframer\/DeploymentConfig\/parameters-2\./);
+        assert.doesNotMatch(r.out, /SAVED-OK/);
+      });
+    }
+
+    it(`${name}: a part over 4096 characters fails the build before any put-parameter`, () => {
+      const entries = example.concat(Array.from({ length: 60 }, (_, n) => ({ ParameterKey: `Extra${n}`, ParameterValue: 'y'.repeat(100) })));
+      const r = runSave(saveBlocks[i], { entries });
       assert.equal(r.status, 1, r.out);
-      assert.match(r.out, /ERROR: could not (seed|save parameters\.json to) \/MimirSagaReframer\/DeploymentConfig\/parameters \(\d+ of 4096 chars\)/);
-      assert.doesNotMatch(r.out, /SAVED-OK/);
+      assert.match(r.out, /part 2 is \d+ characters; an SSM parameter holds 4096/);
+      assert.equal(r.calls, '');
     });
 
-    it(`${name}: saves the compact config through file://`, () => {
-      const r = runSave(saveBlocks[i], 'for a in "$@"; do case "$a" in file://*) cat "${a#file://}" > got.json;; esac; done; [ -s got.json ]');
+    it(`${name}: saves the compact config through file://, all in <name>, [] in <name>-2`, () => {
+      const r = runSave(saveBlocks[i]);
       assert.equal(r.status, 0, r.out);
       assert.match(r.out, /SAVED-OK/);
-      assert.deepEqual(JSON.parse(r.got), example.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
+      assert.deepEqual(JSON.parse(r.got), keysAndValues(example));
+      assert.equal(r.got2, '[]');
+      assert.match(r.calls, /^ssm put-parameter --name \/MimirSagaReframer\/DeploymentConfig\/parameters --type SecureString .*\nssm put-parameter --name \/MimirSagaReframer\/DeploymentConfig\/parameters-2 --type SecureString /);
+    });
+
+    it(`${name}: saves a config past the first part's budget across both`, () => {
+      const entries = withFuture(full());
+      const r = runSave(saveBlocks[i], { entries });
+      assert.equal(r.status, 0, r.out);
+      assert.deepEqual(JSON.parse(r.got).concat(JSON.parse(r.got2)), keysAndValues(entries));
+      assert.ok(r.got.length <= PART_BUDGET && r.got2.length <= PART_BUDGET);
+      assert.ok(JSON.parse(r.got2).length >= 1);
     });
   }
 
@@ -699,9 +790,8 @@ describe('deploy-pipeline.yaml SSM config save', () => {
       fs.writeFileSync(path.join(dir, 'scripts', 'saga-smoke-test.sh'), `echo SAGA-SMOKE-RAN; exit ${sagaExit}\n`);
       fs.writeFileSync(path.join(dir, 'scripts', 'mimir-smoke-test.sh'), `echo MIMIR-SMOKE-RAN; exit ${mimirExit}\n`);
       withPipelineScripts(dir);
-      const aws = 'aws() { for a in "$@"; do case "$a" in file://*) cat "${a#file://}" > "$PROJECT_DIR/got.json";; esac; done; }';
-      const run = blocks.map((b) => `( ${b.replaceAll('/tmp/ssm-config.json', '"$PROJECT_DIR/ssm-config.json"')}\n) || exit 1`).join('\n');
-      const r = require('node:child_process').spawnSync('bash', ['-c', `${aws}\n${run}\necho POST-OK`], {
+      const run = blocks.map((b) => `( ${b.replaceAll('/tmp/', '"$PROJECT_DIR"/')}\n) || exit 1`).join('\n');
+      const r = require('node:child_process').spawnSync('bash', ['-c', `${AWS_STUB}\n${run}\necho POST-OK`], {
         cwd: dir, env: { PATH: process.env.PATH, PROJECT_DIR: dir, CODEBUILD_BUILD_SUCCEEDING: '1', ACRONYM: 'MSAI', SSM_CONFIG_PARAM: '/MimirSagaReframer/DeploymentConfig/parameters' },
       });
       const out = r.stdout.toString() + r.stderr.toString();
@@ -762,27 +852,24 @@ describe('deploy-pipeline.yaml pre_build', () => {
     assert.doesNotMatch(template, /STACK_PARAMS_JS|SSM_CONFIG_JS/);
   });
 
-  const runPre = (env, { saved, scripts = true } = {}) => {
+  // saved / saved2: what <name> / <name>-2 hold (absent: ParameterNotFound);
+  // saved2Err: the error get-parameter of <name>-2 answers with.
+  const runPre = (env, { saved, saved2, saved2Err, scripts = true } = {}) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-pre-'));
     try {
       fs.copyFileSync(path.join(root, 'parameters.example.json'), path.join(dir, 'parameters.example.json'));
       fs.writeFileSync(path.join(dir, 'cdk.json'), JSON.stringify({ context: {} }));
       if (scripts) withPipelineScripts(dir);
       if (saved) fs.writeFileSync(path.join(dir, 'saved.json'), JSON.stringify(saved));
-      const aws = [
-        'aws() { echo "$*" >> "$PROJECT_DIR/aws-calls.log"; case "$1 $2" in',
-        '  "ssm get-parameter") [ -f "$PROJECT_DIR/saved.json" ] && cat "$PROJECT_DIR/saved.json";;',
-        '  "ssm put-parameter") for a in "$@"; do case "$a" in file://*) cat "${a#file://}" > "$PROJECT_DIR/got.json";; esac; done;;',
-        '  *) return 1;; esac; }',
-        'curl() { return 1; }',
-      ].join('\n');
-      const steps = commands.slice(1).map((b) => `( ${b.replaceAll('/tmp/ssm-config.json', '"$PROJECT_DIR/ssm-config.json"')}\n) || exit 1`).join('\n');
-      const r = require('node:child_process').spawnSync('bash', ['-c', `${aws}\n${steps}\necho PRE-OK`], {
+      if (saved2) fs.writeFileSync(path.join(dir, 'saved-2.json'), JSON.stringify(saved2));
+      if (saved2Err) fs.writeFileSync(path.join(dir, 'saved-2.err'), saved2Err);
+      const steps = commands.slice(1).map((b) => `( ${b.replaceAll('/tmp/', '"$PROJECT_DIR"/')}\n) || exit 1`).join('\n');
+      const r = require('node:child_process').spawnSync('bash', ['-c', `${AWS_STUB}\n${steps}\necho PRE-OK`], {
         cwd: dir,
         env: { PATH: process.env.PATH, PROJECT_DIR: dir, GIT_BRANCH: 'v1.3.4', MSAI_PRODUCT_NAME: 'Mimir Saga AI', MSAI_PARAM_OVERRIDES: '{}', SSM_CONFIG_PARAM: '/MimirSagaAI/DeploymentConfig/parameters', ...env },
       });
       const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf-8') : '');
-      return { status: r.status, out: r.stdout.toString() + r.stderr.toString(), params: read('parameters.json'), got: read('got.json'), calls: read('aws-calls.log') };
+      return { status: r.status, out: r.stdout.toString() + r.stderr.toString(), params: read('parameters.json'), got: read('got.json'), got2: read('got-2.json'), calls: read('aws-calls.log') };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -797,6 +884,7 @@ describe('deploy-pipeline.yaml pre_build', () => {
     assert.equal(values.VideoModelId, 'us.amazon.nova-2-lite-v1:0');
     assert.equal(values.MimirApiKey, keys.MimirApiKey);
     assert.deepEqual(JSON.parse(r.got), JSON.parse(r.params).map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
+    assert.equal(r.got2, '[]', '<name>-2 is created empty');
     for (const v of [keys.MimirApiKey, keys.SagaApiKey]) assert.ok(!r.out.includes(v), 'a key value was logged');
   });
 
@@ -820,5 +908,82 @@ describe('deploy-pipeline.yaml pre_build', () => {
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /ERROR: v1\.3\.4 has no scripts\/pipeline\/ \(added in v1\.4\.0\)\. Deploy it with the deploy-pipeline\.yaml of its own release\./);
     assert.equal(r.calls, '');
+  });
+
+  // Saved configs split across <name> and <name>-2 (scripts/pipeline/ssm-config.js).
+  const kv = (entries) => entries.map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue }));
+  const { split } = require(path.join(PIPELINE, SSM_CONFIG));
+  const valuesOf = (json) => Object.fromEntries(JSON.parse(json).map((p) => [p.ParameterKey, p.ParameterValue]));
+
+  it('a deployment saved before the split (only <name>, v1.3.4 or v1.4.0) restores as before, and saves <name> unchanged', () => {
+    const saved = kv(example);
+    const r = runPre(buildEnv(keys), { saved });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /Restored parameters\.json from SSM\nNo overrides to apply\nPRE-OK/);
+    assert.doesNotMatch(r.out, /ParameterNotFound/, 'a missing <name>-2 is not reported');
+    assert.match(r.calls, /^ssm get-parameter --name \/MimirSagaAI\/DeploymentConfig\/parameters-2 /m);
+    assert.deepEqual(JSON.parse(r.params), saved);
+    // The first save after the upgrade: <name> is what it held, <name>-2 is [].
+    const [one, two] = split(kv(JSON.parse(r.params)));
+    assert.equal(JSON.stringify(one), JSON.stringify(saved));
+    assert.deepEqual(two, []);
+  });
+
+  it('restores both parts: adds the keys of <name>-2 that <name> lacks, a key in both keeps <name>\'s value, none is re-added from the stack', () => {
+    const LITE = 'us.amazon.nova-2-lite-v1:0';
+    const HAIKU = 'us.anthropic.claude-haiku-5-5';
+    const saved = kv(example).filter((p) => p.ParameterKey !== 'AgentModelId').map((p) => (p.ParameterKey === 'VideoModelId' ? { ...p, ParameterValue: LITE } : p));
+    const saved2 = [
+      { ParameterKey: 'VideoModelId', ParameterValue: 'stale-copy-loses' },
+      { ParameterKey: 'AgentModelId', ParameterValue: HAIKU },
+      { ParameterKey: 'FutureSettingOne', ParameterValue: 'kept' },
+    ];
+    const r = runPre(buildEnv({ ...keys, AgentModelId: 'us.anthropic.claude-sonnet-5-5' }), { saved, saved2 });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /Restored parameters\.json from SSM\nNo overrides to apply\nPRE-OK/);
+    const restored = JSON.parse(r.params);
+    assert.deepEqual(restored.map((p) => p.ParameterKey), saved.map((p) => p.ParameterKey).concat(['AgentModelId', 'FutureSettingOne']));
+    const values = valuesOf(r.params);
+    assert.equal(values.VideoModelId, LITE);
+    assert.equal(values.AgentModelId, HAIKU, 'the saved value, not the stack\'s');
+    assert.equal(values.FutureSettingOne, 'kept');
+  });
+
+  it('a config saved in two parts restores to the config that was saved', () => {
+    const entries = kv(example).concat(Array.from({ length: 20 }, (_, i) => ({ ParameterKey: `FutureSettingNumber${i}`, ParameterValue: `value-${i}-${'v'.repeat(80)}` })));
+    const [one, two] = split(entries);
+    assert.ok(two.length > 0, 'the test config needs both parts');
+    const r = runPre(buildEnv(keys), { saved: one, saved2: two });
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(JSON.parse(r.params), entries);
+  });
+
+  it('a value restored from one part next to its secret ARN from the other is cleared', () => {
+    const ARN = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:existing-mimir-api-key-AbCdEf';
+    const saved = kv(example).filter((p) => p.ParameterKey !== 'MimirApiKeySecretArn').map((p) => (p.ParameterKey === 'MimirApiKey' ? { ...p, ParameterValue: keys.MimirApiKey } : p));
+    const r = runPre(buildEnv(keys), { saved, saved2: [{ ParameterKey: 'MimirApiKeySecretArn', ParameterValue: ARN }] });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /Clearing MimirApiKey \(read from MimirApiKeySecretArn\)/);
+    const values = valuesOf(r.params);
+    assert.equal(values.MimirApiKey, '');
+    assert.equal(values.MimirApiKeySecretArn, ARN);
+    assert.ok(!r.out.includes(keys.MimirApiKey), 'a key value was logged');
+  });
+
+  it('a read error on <name>-2 other than ParameterNotFound fails the build before anything is applied or saved', () => {
+    const r = runPre(buildEnv(keys), {
+      saved: kv(example),
+      saved2Err: 'An error occurred (AccessDeniedException) when calling the GetParameter operation: not authorized to perform ssm:GetParameter',
+    });
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /AccessDeniedException/);
+    assert.doesNotMatch(r.out, /Restored parameters\.json|No SSM config found|overrides/);
+    assert.doesNotMatch(r.calls, /put-parameter/);
+  });
+
+  it('a <name>-2 that is not a JSON array of entries fails the build', () => {
+    const r = runPre(buildEnv(keys), { saved: kv(example), saved2: 'not an array' });
+    assert.equal(r.status, 1, r.out);
+    assert.doesNotMatch(r.out, /Restored parameters\.json/);
   });
 });

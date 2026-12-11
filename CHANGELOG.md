@@ -14,6 +14,49 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Upgrade steps
+
+- **Pipeline template changed: yes** (build steps only; no new parameters).
+  Update the pipeline stack before the release that adds the next
+  parameter: the v1.4.0 template reads and writes only the first saved-config
+  parameter, and a config past 4,096 characters then fails to save. Nothing
+  to do in SSM: the first build restores the saved config as before, saves it
+  unchanged and creates `/MimirSagaAI/DeploymentConfig/parameters-2` (the
+  root follows `ProductName`) holding `[]`.
+- **A scoped-down build role** needs `ssm:GetParameter` and
+  `ssm:PutParameter` on `/MimirSagaAI/DeploymentConfig/parameters-2` as well. The
+  template's role (`AdministratorAccess`) needs no change.
+- **Rolling back to the v1.4.0 template:** check that `parameters-2` still
+  holds `[]`; move any key it holds into `parameters` first, or the next
+  build re-adds that key from the stack parameter. See
+  [docs/UPGRADING.md](docs/UPGRADING.md#v141).
+
+### Changed
+
+- **The pipeline saves its config in two SSM parameters**, so new
+  parameters fit. The config was one Standard SecureString parameter
+  (`/MimirSagaAI/DeploymentConfig/parameters`, 4,096 characters), and its worst
+  case was 3,663 characters, 23 under the 10% margin. Now
+  `scripts/pipeline/ssm-config.js` keeps the entries that fit in 3,686
+  characters in `parameters`, in file order, and the rest in `parameters-2`;
+  the restore adds the keys of `parameters-2` that `parameters` lacks. A
+  config that fits is saved exactly as before. Both stay Standard tier (no
+  charge). A read error on `parameters-2` other than "not found" fails the
+  build before anything is saved.
+
+### Fixed
+
+- **Reframe upload location rules use the original's real S3 key.** Mimir
+  can store an original's `ingestSourceKey` as a composite id
+  (`<bucket>_<key>_<tenant>`), which the rules compared with each upload
+  location's `sourceKeyPrefix` as if it were the key. A valid
+  `ingestSourceStorageId` with a prefix was then rejected, and a bucket with
+  several enabled upload locations told apart by prefix failed the upload
+  with `No unambiguous Mimir upload location`. The key now comes from the
+  original's highRes URL, else `ingestSourceFullPath`, else
+  `ingestSourceKey` with the composite parts removed, and the upload step
+  logs which one it used.
+
 ## [1.4.0] - 2026-12-11
 
 Reframe, Reframe + Graphics and Reframe Custom read the Mimir original in

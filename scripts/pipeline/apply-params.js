@@ -21,10 +21,11 @@
  * 2. Edit the SSM parameter directly (one-off correction):
  *    aws ssm put-parameter --name "$SSM_CONFIG_PARAM" \
  *      --type SecureString --value "$(cat parameters.json)" --overwrite
- *    with keys and values only (4096 characters at most).
+ *    with keys and values only (4096 characters at most). Keys that do not
+ *    fit are in "$SSM_CONFIG_PARAM-2" (ssm-config.js); edit a key where it is.
  *
- * 3. Delete the SSM parameter to re-seed from the stack parameters on the
- *    next build (full reset).
+ * 3. Delete the SSM parameter "$SSM_CONFIG_PARAM" to re-seed from the stack
+ *    parameters on the next build (full reset; the build rewrites both).
  *
  * Values of keys whose name has "Key" are logged as ***; keys added from the
  * stack are logged by name only.

@@ -34,12 +34,50 @@ describe('stationKey', () => {
 });
 
 describe('sourceOf', () => {
+  const keyOf = (fields) => {
+    const s = sourceOf({ ingestSourceS3Bucket: UP_A, ...fields });
+    return [s.key, s.keySource];
+  };
+
   it('reads the ingest bucket and object key, else the live bucket', () => {
-    assert.deepEqual(sourceOf({ ingestSourceS3Bucket: UP_A, ingestSourceKey: 'upload/x.mp4' }), { bucket: UP_A, key: 'upload/x.mp4' });
-    assert.deepEqual(sourceOf({ ingestSourceS3Bucket: UP_A, ingestSourceFullPath: `s3://${UP_A}/upload/x.mp4` }), { bucket: UP_A, key: 'upload/x.mp4' });
-    assert.deepEqual(sourceOf({ generatedContentLocation: { generatedMediaLocationId: `${LIVE_A}/feeds/` } }), { bucket: LIVE_A, key: null });
+    assert.deepEqual(sourceOf({ ingestSourceS3Bucket: UP_A, ingestSourceKey: 'upload/x.mp4' }), { bucket: UP_A, key: 'upload/x.mp4', keySource: 'ingest-source-key' });
+    assert.deepEqual(sourceOf({ ingestSourceS3Bucket: UP_A, ingestSourceFullPath: `s3://${UP_A}/upload/x.mp4` }), { bucket: UP_A, key: 'upload/x.mp4', keySource: 'ingest-source-full-path' });
+    assert.deepEqual(sourceOf({ generatedContentLocation: { generatedMediaLocationId: `${LIVE_A}/feeds/` } }), { bucket: LIVE_A, key: null, keySource: null });
+    assert.deepEqual(sourceOf({ ingestSourceS3Bucket: UP_A }), { bucket: UP_A, key: null, keySource: null });
     assert.equal(sourceOf({}), null);
     assert.equal(sourceOf(null), null);
+  });
+  it('unwraps the composite ingestSourceKey <bucket>_<key>_<tenant>, keeping underscores in the file name', () => {
+    assert.deepEqual(keyOf({ ingestSourceKey: `${UP_A}_upload/clip_2024_final.mov_exampletenant` }), ['upload/clip_2024_final.mov', 'ingest-source-key']);
+    assert.deepEqual(keyOf({ ingestSourceKey: `${UP_A}_clip_2024.mov_exampletenant` }), ['clip_2024.mov', 'ingest-source-key']);
+    assert.deepEqual(keyOf({ ingestSourceKey: `${UP_A}_upload/news/a_b.mp4_example-tenant` }), ['upload/news/a_b.mp4', 'ingest-source-key']);
+  });
+  it('a composite ingestSourceKey with no tenant suffix keeps the whole key', () => {
+    assert.deepEqual(keyOf({ ingestSourceKey: `${UP_A}_upload/clip_2024_final.mov` }), ['upload/clip_2024_final.mov', 'ingest-source-key']);
+    // What is left after a trailing '_word' would not look like a key: not stripped.
+    assert.deepEqual(keyOf({ ingestSourceKey: `${UP_A}_clip_exampletenant` }), ['clip_exampletenant', 'ingest-source-key']);
+  });
+  it('a plain ingestSourceKey is used as is, underscores and all', () => {
+    assert.deepEqual(keyOf({ ingestSourceKey: 'upload/clip_2024_final.mov' }), ['upload/clip_2024_final.mov', 'ingest-source-key']);
+    assert.deepEqual(keyOf({ ingestSourceKey: 'upload/raw_take' }), ['upload/raw_take', 'ingest-source-key']);
+    assert.deepEqual(keyOf({ ingestSourceKey: '/upload/x.mov' }), ['upload/x.mov', 'ingest-source-key']);
+  });
+  it('ingestSourceFullPath forms come before ingestSourceKey; a composite one is skipped', () => {
+    const composite = `${UP_A}_upload/clip_1.mov_exampletenant`;
+    for (const path of [`s3://${UP_A}/upload/clip_1.mov`, `${UP_A}/upload/clip_1.mov`, '/upload/clip_1.mov', 'upload/clip_1.mov']) {
+      assert.deepEqual(keyOf({ ingestSourceFullPath: path, ingestSourceKey: composite }), ['upload/clip_1.mov', 'ingest-source-full-path'], path);
+    }
+    assert.deepEqual(keyOf({ ingestSourceFullPath: composite, ingestSourceKey: composite }), ['upload/clip_1.mov', 'ingest-source-key']);
+    assert.deepEqual(keyOf({ ingestSourceFullPath: `s3://${UP_A}/`, ingestSourceKey: composite }), ['upload/clip_1.mov', 'ingest-source-key']);
+  });
+  it('the highRes signed URL in the original bucket comes first; another bucket and the proxy are not used', () => {
+    const composite = `${UP_A}_upload/other_name.mov_exampletenant`;
+    const highRes = `https://${UP_A}.s3.us-east-1.amazonaws.com/upload/clip%20one_2.mov?X-Amz-Signature=example`;
+    assert.deepEqual(keyOf({ highRes, ingestSourceFullPath: 'upload/x.mov', ingestSourceKey: composite }), ['upload/clip one_2.mov', 'highres-url']);
+    const elsewhere = `https://${UP_B}.s3.us-east-1.amazonaws.com/upload/clip.mov?X-Amz-Signature=example`;
+    assert.deepEqual(keyOf({ highRes: elsewhere, ingestSourceKey: composite }), ['upload/other_name.mov', 'ingest-source-key']);
+    assert.deepEqual(keyOf({ highRes: 'https://media.example.com/upload/clip.mov', ingestSourceKey: composite }), ['upload/other_name.mov', 'ingest-source-key']);
+    assert.deepEqual(keyOf({ proxy: `https://${UP_A}.s3.us-east-1.amazonaws.com/proxies/p.mp4`, ingestSourceKey: composite }), ['upload/other_name.mov', 'ingest-source-key']);
   });
 });
 
@@ -59,6 +97,20 @@ describe('chooseUploadLocation', () => {
       assert.match(r.detail, /ingestSourceStorageId upload location (is disabled|is for another bucket|has another sourceKeyPrefix)/);
     }
     assert.match(choose(orig({ ingestSourceStorageId: 'nope' }), [A]).detail, /is not an upload location/);
+  });
+  it('1: a composite ingestSourceKey is compared by its real key, so a storage id with prefix upload/ is used', () => {
+    const composite = { ingestSourceS3Bucket: UP_A, ingestSourceKey: `${UP_A}_upload/clip_2024_final.mov_exampletenant`, ingestSourceStorageId: 'loc-a' };
+    const r = choose(composite, [A]);
+    assert.deepEqual(pick(r), ['loc-a', 'ingest-source-storage']);
+  });
+  it('2: a composite ingestSourceKey picks between two locations of one bucket by prefix', () => {
+    const other = loc('loc-other', UP_A, { sourceKeyPrefix: 'other/' });
+    const composite = { ingestSourceS3Bucket: UP_A, ingestSourceKey: `${UP_A}_upload/clip_2024_final.mov_exampletenant` };
+    let r = choose(composite, [other, A]);
+    assert.deepEqual(pick(r), ['loc-a', 'station-bucket']);
+    assert.match(r.detail, /sourceKeyPrefix upload\/ chose 1 of 2/);
+    r = choose({ ...composite, ingestSourceKey: `${UP_A}_other/clip_1.mov_exampletenant` }, [A, other]);
+    assert.deepEqual(pick(r), ['loc-other', 'station-bucket']);
   });
   it('2: exact sourceBucket; disabled ones are skipped', () => {
     assert.deepEqual(pick(choose(orig(), [B, A, loc('off', UP_A, { isDisabled: true })])), ['loc-a', 'station-bucket']);

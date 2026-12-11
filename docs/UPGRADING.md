@@ -190,6 +190,43 @@ issuer).
 
 ## Release notes
 
+### v1.4.1
+
+Pipeline template changed: **yes** (build steps only; no new parameters).
+
+**Saved config in two parameters.** The pipeline saves `parameters.json` in
+two SSM SecureString parameters, both Standard tier:
+`/<PascalCase>/DeploymentConfig/parameters` (the `ConfigParameterName`
+output) keeps the entries that fit in 3,686 characters, in file order, and
+`/<PascalCase>/DeploymentConfig/parameters-2` keeps the rest. The restore
+adds the keys of `parameters-2` that `parameters` lacks. A config that fits
+in the first is saved exactly as v1.4.0 saved it.
+
+- **Existing deploys (v1.3.4, v1.4.0):** nothing to do in SSM. The first
+  build with this template restores `parameters` as before, saves it
+  unchanged and creates `parameters-2` holding `[]`.
+- **Not updating the stack yet:** a v1.4.0 template building v1.4.1 still
+  works; it reads and writes `parameters` only, as before. Update the stack
+  before the release that adds the next parameter: under the v1.4.0 template
+  a config past 4,096 characters fails to save (`ssm-config.js: the config is
+  <n> characters`), and the build restores the config saved before.
+- **A scoped-down build role** needs `ssm:GetParameter` and
+  `ssm:PutParameter` on `parameters-2` as well. The template's role
+  (`AdministratorAccess`) needs no change.
+- **To edit a saved value**, fetch both parameters with `--with-decryption`
+  and edit the key where it is. To re-seed from the stack parameters, delete
+  `parameters` only; the next build rewrites both.
+- **Rolling back to the v1.4.0 template:** first check that `parameters-2`
+  holds `[]`:
+  ```bash
+  aws ssm get-parameter --name /MimirSagaAI/DeploymentConfig/parameters-2 \
+    --with-decryption --query Parameter.Value --output text
+  ```
+  Move any key it holds into `parameters`, or the v1.4.0 build re-adds that
+  key from its stack parameter. This template with an older `GitBranch`
+  (v1.4.0) also works: that branch saves the whole config to both
+  parameters, and the restore keeps the first copy.
+
 ### v1.4.0
 
 Pipeline template changed: **yes**. These steps cover an upgrade from v1.3.4;
