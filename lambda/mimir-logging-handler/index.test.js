@@ -133,7 +133,7 @@ describe('ChapterMarker MDF body', () => {
 
   it('flags a configured MDF whose chapterTitle view ids do not match the field id', () => {
     assert.equal(chapterMdfNeedsRepair(customerMdf()), true);
-    assert.equal(chapterMdfNeedsRepair(customerMdf({ viewId: FIELD_ID })), true, 'item view not multiline');
+    assert.equal(chapterMdfNeedsRepair(customerMdf({ viewId: FIELD_ID })), false, 'multiline is the admin choice, not repaired');
     assert.equal(chapterMdfNeedsRepair(customerMdf({ viewId: FIELD_ID, multiline: true })), false);
     assert.equal(chapterMdfNeedsRepair({ fields: [], views: {} }), true);
   });
@@ -150,7 +150,7 @@ describe('ChapterMarker MDF body', () => {
       assert.deepEqual(theirs, before.views[v][1]);
       assert.equal(mine.id, FIELD_ID);
       assert.equal(mine.label, 'Title', 'keeps the admin label');
-      assert.equal(mine.multiline, v === 'item' ? true : false);
+      assert.equal(mine.multiline, false, 'keeps the admin multiline choice');
     }
     assert.equal(chapterMdfNeedsRepair(body), false);
   });
@@ -191,7 +191,7 @@ describe('ChapterMarker MDF lookup', () => {
       `PUT /api/v1/items/${ITEM_ID}/timedMetadata`,
     ]);
     assert.equal(stored.fields.length, 2, 'ForMatt kept');
-    assert.ok(stored.views.item.every(e => e.fieldId !== 'chapterTitle' || (e.id === FIELD_ID && e.multiline)));
+    assert.ok(stored.views.item.every(e => e.fieldId !== 'chapterTitle' || (e.id === FIELD_ID && e.multiline === false)), 'id fixed, admin multiline kept');
   });
 
   it('creates the MDF and re-PUTs the views when Mimir gives the new field its own id', async () => {

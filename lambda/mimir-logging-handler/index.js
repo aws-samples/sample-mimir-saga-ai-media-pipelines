@@ -26,17 +26,19 @@ const CHAPTER_VIEW_TYPES = [
 // the event form and Settings match entries to fields by fieldId. Mimir stores
 // event values under the field's id, so the entry id must equal the field id or
 // the column shows '-' while the form still shows the title. In the item view
-// (the Logging form) the field is multiline with 2 minimum lines (fieldHeight).
-function chapterLayout(fieldUuid, viewType, existing = {}) {
+// (the Logging form) the field must be visible for the column to render. A new
+// item-view entry defaults to multiline with 2 minimum lines (fieldHeight); an
+// existing entry keeps the admin's multiline and fieldHeight choice.
+function chapterLayout(fieldUuid, viewType, existing) {
+  const isNew = !existing;
   const entry = {
     visible: true, flex: 12, multiline: false, fieldHeight: 2, showAlways: true,
-    ...existing,
+    ...(existing || {}),
     id: fieldUuid, fieldId: CHAPTER_FIELD_KEY, mdfSource: 'ChapterMarker',
   };
   if (viewType === 'item') {
     entry.visible = true;
-    entry.multiline = true;
-    if (!(entry.fieldHeight >= 2)) entry.fieldHeight = 2;
+    if (isNew) entry.multiline = true;
   }
   return entry;
 }
@@ -77,14 +79,15 @@ function buildChapterMdfBody(fieldUuid, existing = {}) {
 
 // True when the MDF lacks what the Logging form and table need: the chapterTitle
 // field, and in every view a chapterTitle entry whose id is the field's id
-// (multiline and visible in the item view).
+// (and visible in the item view). Multiline is the admin's choice and is not
+// checked.
 function chapterMdfNeedsRepair(mdf) {
   const field = (mdf?.fields || []).find(f => f.fieldId === CHAPTER_FIELD_KEY);
   if (!field?.id) return true;
   return CHAPTER_VIEW_TYPES.some(v => {
     const entry = (Array.isArray(mdf.views?.[v]) ? mdf.views[v] : []).find(e => e.fieldId === CHAPTER_FIELD_KEY);
     if (!entry || entry.id !== field.id) return true;
-    return v === 'item' && (entry.visible !== true || entry.multiline !== true);
+    return v === 'item' && entry.visible !== true;
   });
 }
 
