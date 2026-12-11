@@ -120,6 +120,15 @@ upgrade to that version; a version without it needs only a redeploy. The
   CloudFormation `ResponseURL`), and the Rough Cut agent's timed-transcript
   and VO upload lines, show URLs with `?<query omitted>`. What is sent to
   Mimir, Saga, CloudFormation and the agent is unchanged.
+- `item-change-webhook` no longer logs the `x-mimir-webhook-token` header,
+  the shared secret the Mimir Webhooks API authorizer checks. It logged the
+  whole API Gateway event, headers included; header values for
+  `x-mimir-webhook-token`, `authorization`, `x-api-key`, `cookie` and
+  `x-mimir-cognito-id-token` are now shown as `***REDACTED***`, as
+  `mimir-handler` already did.
+- The Rough Cut agent's `get_transcript` tool raises the transcript fetch's
+  HTTP error with the URL's query string removed, so the pre-signed
+  transcript URL no longer reaches the agent's error handling or the model.
 
 ### Upgrade steps
 
@@ -133,6 +142,12 @@ upgrade to that version; a version without it needs only a redeploy. The
   the old, generated role ARNs must name the new ones. A Summarize,
   Chapterize, Embed or Rough Cut run in flight during the CoreStack update
   can fail once; rerun it. Terraform roles keep their names.
+- **Rotate the Mimir webhook token** if the `<prefix>-item-change-webhook`
+  log group may still hold events from earlier versions, which logged the
+  `x-mimir-webhook-token` header. Put a new value in the
+  `MimirWebhookToken` secret and redeploy (README
+  [Webhook authentication](README.md#webhook-authentication)), or delete
+  the old log streams.
 
 ## [1.3.3] - 2026-12-11
 

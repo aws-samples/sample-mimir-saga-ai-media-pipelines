@@ -283,7 +283,12 @@ def get_transcript(mimir_item_id: str) -> str:
     transcript_response = requests.get(
         transcript_url, headers=_mimir_auth_headers(), timeout=60
     )
-    transcript_response.raise_for_status()
+    try:
+        transcript_response.raise_for_status()
+    except requests.HTTPError as e:
+        # The HTTPError text ends "for url: <transcript_url>", the full
+        # pre-signed URL; Strands may log it or pass it to the model.
+        raise requests.HTTPError(strip_url_queries(e), response=e.response) from None
 
     return json.dumps(transcript_response.json())
 

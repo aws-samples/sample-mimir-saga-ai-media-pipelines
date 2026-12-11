@@ -12,6 +12,25 @@ function stripUrlQueries(_key, value) {
   return typeof value === 'string' ? value.replace(/(https?:\/\/[^\s"?#]*)\?[^\s"#]*/gi, '$1?<query omitted>') : value;
 }
 
+// The API Gateway event carries x-mimir-webhook-token, the shared secret the
+// WebhookTokenAuthorizer checks, so header values are masked before the event
+// is logged. Same as redactEventForLog in lambda/mimir-handler/index.js, for
+// headers only (this body has no userToken).
+const REDACTED = '***REDACTED***';
+const SENSITIVE_HEADERS = new Set(['authorization', 'x-api-key', 'cookie', 'x-mimir-cognito-id-token', 'x-mimir-webhook-token']);
+function redactEventForLog(event) {
+  const redacted = { ...event };
+  for (const field of ['headers', 'multiValueHeaders']) {
+    if (event[field]) {
+      redacted[field] = {};
+      for (const [k, v] of Object.entries(event[field])) {
+        redacted[field][k] = SENSITIVE_HEADERS.has(k.toLowerCase()) ? REDACTED : v;
+      }
+    }
+  }
+  return redacted;
+}
+
 async function getMimirApiKey() {
   if (cachedMimirApiKey) return cachedMimirApiKey;
   
@@ -112,7 +131,7 @@ async function copyMediaToPlaceholder(apiKey, sourceItemId, targetItemId) {
 }
 
 exports.handler = async (event) => {
-  console.log('Item Change Webhook received:', JSON.stringify(event, stripUrlQueries, 2));
+  console.log('Item Change Webhook received:', JSON.stringify(redactEventForLog(event), stripUrlQueries, 2));
   
   try {
     // Parse the webhook body

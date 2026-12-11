@@ -95,3 +95,27 @@ def test_vo_upload_failure_logs_no_signed_query(monkeypatch, caplog):
     assert "Failed to upload VO media to Mimir item item-2" in caplog.text
     assert "vo_0.mp3?<query omitted>" in caplog.text
     assert "X-Amz-" not in caplog.text
+
+
+def test_get_transcript_http_error_has_no_signed_query(monkeypatch):
+    error_resp = requests.Response()
+    error_resp.status_code = 403
+    error_resp.reason = "Forbidden"
+    error_resp.url = TRANSCRIPT_URL
+    signed_error = requests.HTTPError(f"403 Client Error: Forbidden for url: {TRANSCRIPT_URL}", response=error_resp)
+
+    def fake_get(url, **kwargs):
+        if url == TRANSCRIPT_URL:
+            return _Resp(None, error=signed_error)
+        return _Resp({"id": "item-1", "timedTranscriptUrl": TRANSCRIPT_URL})
+
+    monkeypatch.setattr(tools, "_mimir_auth_headers", lambda: {})
+    monkeypatch.setattr(tools.requests, "get", fake_get)
+
+    with pytest.raises(requests.HTTPError) as caught:
+        tools.get_transcript("item-1")
+
+    assert "X-Amz-" not in str(caught.value)
+    assert "timed.json?<query omitted>" in str(caught.value)
+    assert caught.value.response is error_resp  # status stays available to callers
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__

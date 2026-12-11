@@ -63,3 +63,21 @@ it('logs the event, search results and copy result without pre-signed query stri
   assert.ok(text.includes('https://mimir-upload-x.s3.amazonaws.com/src/high.mov?<query omitted>'), text);
   assert.ok(!text.includes('X-Amz-'), text);
 });
+
+it('masks the x-mimir-webhook-token header (any case, single and multi-value) in the logged event', async () => {
+  const TOKEN = 'webhook-secret-value-7f3a';
+  logs.length = 0;
+  const event = {
+    headers: { 'X-Mimir-Webhook-Token': TOKEN, 'Content-Type': 'application/json' },
+    multiValueHeaders: { 'x-mimir-webhook-token': [TOKEN], 'Content-Type': ['application/json'] },
+    body: JSON.stringify({ event: 'item_changed', item: { id: 'placeholder', title: 'CLIP' } }),
+  };
+  const out = await handler(event);
+  assert.equal(out.statusCode, 200);
+  const text = logs.join('\n');
+  assert.ok(text.includes('Item Change Webhook received:'), text);
+  assert.ok(text.includes('***REDACTED***'), text);
+  assert.ok(text.includes('application/json'), text);
+  assert.ok(!logs.some((line) => line.includes(TOKEN)), text);
+  assert.equal(event.headers['X-Mimir-Webhook-Token'], TOKEN, 'the event itself is not changed');
+});
