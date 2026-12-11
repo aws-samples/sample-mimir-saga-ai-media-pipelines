@@ -14,6 +14,66 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-11
+
+Summarize, Chapterize, Embed Video Content and the Rough Cut actions can read
+the video in place from the customer's own media buckets, Mimir's proxy
+first and the original when there is no usable proxy, instead of staging a
+copy of the proxy for every run
+([#103](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/103)).
+The new `SourceMediaBucketArns` setting lists those buckets; blank, the
+default, keeps the v1.3.3 behaviour. A new `VideoModelId` dropdown picks
+Amazon Nova Pro (default) or Amazon Nova 2 Lite for the calls that send
+video or images. Logs no longer print pre-signed URL signatures or the Mimir
+webhook token.
+
+### Upgrade steps
+
+- **Pipeline template changed: yes** (new `SourceMediaBucketArns` and
+  `VideoModelId` parameters). Update the pipeline stack to set them from the
+  console; or leave the stack as it is and set them with
+  `MSAI_PARAM_OVERRIDES` or in the SSM config. With neither set, a build
+  deploys with `SourceMediaBucketArns` blank and `VideoModelId` at Nova Pro.
+- **CloudFormation replaces five Lambda roles on the first CoreStack update**,
+  because they now have fixed names: Summarize, Chapterize,
+  `video-to-s3-handler`, `transcribe-handler` and
+  `embedding-trigger-handler`. A policy that named the old, generated role
+  ARNs must name the new ones (stack outputs `SummarizerHandlerRoleArn`,
+  `ChapterizeHandlerRoleArn`, `VideoToS3HandlerRoleArn`,
+  `TranscribeHandlerRoleArn`, `EmbeddingTriggerHandlerRoleArn`). A
+  Summarize, Chapterize, Embed or Rough Cut run in flight during the
+  CoreStack update can fail once; rerun it. Terraform roles keep their
+  names.
+- **`SourceMediaBucketArns` must list both bucket families**: the proxy
+  buckets and the original buckets (for example
+  `arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*`), and each
+  bucket's policy must allow the five roles to `s3:GetObject`. A bucket that
+  is not listed is not read in place, and the step stages the proxy as
+  before.
+- **`VideoModelId` default is unchanged** (`us.amazon.nova-pro-v1:0`), so a
+  deploy that does not set it calls the same model as v1.3.3.
+- **Rotate the Mimir webhook token** if the `<prefix>-item-change-webhook`
+  log group may still hold events from earlier versions, which logged the
+  `x-mimir-webhook-token` header. Put a new value in the
+  `MimirWebhookToken` secret and redeploy (README
+  [Webhook authentication](README.md#webhook-authentication)), or delete
+  the old log streams.
+
+### Known issues
+
+- In-place reads from a customer bucket were tested with unit tests and a
+  blank-setting deploy only. A cross-account read of a real Mimir proxy or
+  original (bucket policy, SSE, Region) has not been run on the test stack.
+- The Summarize and Chapterize Transcribe fallback and the Rough Cut
+  `EnsureEmbeddings` step try the proxy in place only for items that have
+  ingest source fields; other items stage the proxy there.
+- The MCP gateway name (`MimirSagaMcpGateway`) and its Cognito domain are
+  still fixed, so two deployments with the MCP gateway cannot share an
+  account (unchanged from v1.3.2).
+- An AI voice-over rough cut fails with `States.DataLimitExceeded` when the
+  story's context is larger than 256 KiB, and Saga custom actions still
+  answer `200` when a run could not be started (unchanged from v1.3.0).
+
 ### Added
 
 - `SourceMediaBucketArns` (Terraform `source_media_bucket_arns`): customer
@@ -129,25 +189,6 @@ upgrade to that version; a version without it needs only a redeploy. The
 - The Rough Cut agent's `get_transcript` tool raises the transcript fetch's
   HTTP error with the URL's query string removed, so the pre-signed
   transcript URL no longer reaches the agent's error handling or the model.
-
-### Upgrade steps
-
-- **Pipeline template changed: yes** (new `SourceMediaBucketArns`
-  parameter). Update the pipeline stack to set it from the console; or leave
-  the stack as it is and set it with `MSAI_PARAM_OVERRIDES` or in the SSM
-  config.
-- CloudFormation replaces five Lambda roles on this update, because their
-  names change: Summarize, Chapterize, `video-to-s3-handler`,
-  `transcribe-handler` and `embedding-trigger-handler`. A policy that named
-  the old, generated role ARNs must name the new ones. A Summarize,
-  Chapterize, Embed or Rough Cut run in flight during the CoreStack update
-  can fail once; rerun it. Terraform roles keep their names.
-- **Rotate the Mimir webhook token** if the `<prefix>-item-change-webhook`
-  log group may still hold events from earlier versions, which logged the
-  `x-mimir-webhook-token` header. Put a new value in the
-  `MimirWebhookToken` secret and redeploy (README
-  [Webhook authentication](README.md#webhook-authentication)), or delete
-  the old log streams.
 
 ## [1.3.3] - 2026-12-11
 
@@ -1350,7 +1391,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.3...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.4...HEAD
+[1.3.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.0...v1.3.1
