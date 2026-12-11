@@ -29,8 +29,28 @@ upgrade to that version; a version without it needs only a redeploy. The
   (`msai-rough-cut-agent-model-<model>`). The agent sends no temperature to
   Claude 5.x models, which refuse one, or to Ergo, and gives Ergo 32,000 max
   tokens because its reasoning counts as output.
+- Transcript-only Summarize and Chapterize for items with no video file
+  Nova can read. The main case is a Mimir live recording without a flat
+  file: `liveRecording` set, no proxy, no highRes and `media.segmentCount`
+  above 0, such as a finished NDI recording kept only as MPEG-TS segments.
+  The other case is a proxy over Nova's 1 GB S3 video limit, which is no
+  longer downloaded. Summarize writes the summary from Mimir's transcript or
+  the run's Amazon Transcribe output. A transcript over 400,000 characters is
+  summarized part by part. Chapterize asks the model which timed transcript
+  segment starts each chapter, so chapters start on segment start times and
+  are ordered and gapless from 0 to the item's duration. Results record
+  `mode: 'transcript-only'` and the reason (`NoVideoFile`, `VideoTooLarge`);
+  results from the video record `mode: 'video'`. See
+  [Transcript-only Summarize and Chapterize](README.md#transcript-only-summarize-and-chapterize).
 
 ### Changed
+
+- Summarize and Chapterize (`EnableTranscribeFallback=true`): a live
+  recording without a flat file no longer waits up to 20 minutes for a proxy
+  that Mimir never makes, and Amazon Transcribe is not run on video it
+  cannot read. After the wait for Mimir's own transcription,
+  `VideoStagedForTranscript` / `VideoStagedForChapters` send such an item
+  straight to the model step. Other items are handled as before.
 
 - The deploy pipeline template (`scripts/deploy-pipeline.yaml`) is back
   under CloudFormation's 51,200-byte `--template-body` limit (52,914 to
@@ -47,6 +67,12 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ### Fixed
 
+- Summarize and Chapterize no longer fail an item with no video file with
+  `No video URL available` when Mimir has its transcript; see Added. With no
+  transcript either, both actions now fail with the same error, which names
+  the case, for example `Mimir item <id> is a segmented live recording, no
+  flat file (7703 segments, no proxy or highRes) and has no transcript;
+  generate a proxy or transcript in Mimir and retry` (error `NoVideoFile`).
 - Existing deployments now pick up new pipeline stack parameters. The
   deploy pipeline seeded `parameters.json` from the stack only on the first
   build, so a parameter added in a later release (v1.3.4's

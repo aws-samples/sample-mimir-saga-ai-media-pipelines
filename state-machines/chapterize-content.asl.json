@@ -210,11 +210,67 @@
           },
           "VideoStagedForChapters": {
             "Type": "Choice",
+            "Comment": "A live recording without a flat file (liveRecording, no proxy, no highRes, media.segmentCount > 0) gets no proxy to wait for and has no video Transcribe can read: the model step chapterizes it from Mimir's timed transcript, or fails it with NoVideoFile",
             "Choices": [
               {
                 "Variable": "$.videoCheck.exists",
                 "BooleanEquals": true,
                 "Next": "UseStagedVideoUriChapters"
+              },
+              {
+                "And": [
+                  {
+                    "Variable": "$.mimirDetails.liveRecording",
+                    "IsPresent": true
+                  },
+                  {
+                    "Not": {
+                      "Variable": "$.mimirDetails.liveRecording",
+                      "IsNull": true
+                    }
+                  },
+                  {
+                    "Or": [
+                      {
+                        "Not": {
+                          "Variable": "$.mimirDetails.proxy",
+                          "IsPresent": true
+                        }
+                      },
+                      {
+                        "Variable": "$.mimirDetails.proxy",
+                        "IsNull": true
+                      }
+                    ]
+                  },
+                  {
+                    "Or": [
+                      {
+                        "Not": {
+                          "Variable": "$.mimirDetails.highRes",
+                          "IsPresent": true
+                        }
+                      },
+                      {
+                        "Variable": "$.mimirDetails.highRes",
+                        "IsNull": true
+                      }
+                    ]
+                  },
+                  {
+                    "Variable": "$.mimirDetails.media.segmentCount",
+                    "IsPresent": true
+                  },
+                  {
+                    "Variable": "$.mimirDetails.media.segmentCount",
+                    "IsNumeric": true
+                  },
+                  {
+                    "Variable": "$.mimirDetails.media.segmentCount",
+                    "NumericGreaterThan": 0
+                  }
+                ],
+                "Next": "ChapterizeContent"
               }
             ],
             "Default": "MimirProxyStatusForChapters"

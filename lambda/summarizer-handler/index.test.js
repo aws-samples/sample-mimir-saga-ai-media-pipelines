@@ -103,11 +103,15 @@ describe('summarizer-handler errors', () => {
     await assert.rejects(handler(event()), { name: 'SummaryEmpty' });
   });
 
-  it('throws when the video cannot be located', async () => {
-    converse = reply('unused');
+  it('throws NoVideoFile when the video cannot be located and there is no transcript', async () => {
+    converse = () => { throw new Error('Bedrock must not be called'); };
     const e = event();
     e.itemDetails.ingestSourceS3Bucket = '';
-    await assert.rejects(handler(e), /No video URL available/);
+    await assert.rejects(handler(e), {
+      name: 'NoVideoFile',
+      message: `Mimir item ${ITEM_ID} has no video file (no proxy or highRes URL and no readable original) and no transcript; generate a proxy or transcript in Mimir and retry`,
+    });
+    assert.equal(sentCommands.length, 0);
   });
 });
 
@@ -117,8 +121,10 @@ describe('summarizer-handler results', () => {
     const out = await handler(event());
     assert.equal(out.summary, 'A reporter talks to residents.');
     assert.equal(out.id, ITEM_ID);
+    assert.equal(out.mode, 'video');
     assert.equal(out.error, undefined);
     assertNoMimirWrite();
+    assert.ok(sentCommands[0].input.messages[0].content[0].video, 'a normal item still sends its video');
   });
 
   it('asks for plain text, since the summary is written to a Mimir metadata field', async () => {
@@ -302,6 +308,142 @@ describe('summarizer-handler proxy first (SourceMediaBucketArns lists the proxy 
     assert.equal(out.videoSource, 'direct-s3');
     assert.deepEqual(heads(), ['mimir-upload-wrgb-7473-us-east-1']);
     noSignatureLogged();
+  });
+});
+
+// A finished NDI live recording, shaped like the Mimir item 'DC COUNCIL 2'
+// (4 h 17 min, 7703 MPEG-TS segments, no proxy, no highRes, no ingest source)
+// with a Trint transcript in Mimir. Fake ids and URLs only.
+const LIVE_ID = '00000000-0000-4000-8000-0000000000aa';
+const LIVE_DURATION_MS = (4 * 60 + 17) * 60 * 1000;
+const TRANSCRIPT_URL = 'https://transcripts.example/live/timed.json?X-Amz-Signature=fake-signature';
+function liveItem({ transcript = true, durationMs = LIVE_DURATION_MS } = {}) {
+  const mimirDetails = {
+    id: LIVE_ID, title: 'DC COUNCIL 2', itemType: 'video', itemState: 'resources_deleted', mediaType: 'video/mp2t',
+    liveRecording: { state: 'finished' }, media: { segmentCount: 7703 },
+    generatedContentLocation: 'example-media-bucket/feeds/', proxy: null,
+    transcriptionEnabled: true, transcriptionState: transcript ? 'complete' : 'none',
+    technicalMetadata: { formData: { technical_media_duration: durationMs } },
+  };
+  if (transcript) mimirDetails.timedTranscriptUrl = TRANSCRIPT_URL;
+  // What mimir-details-handler hands the state machine for it.
+  return { id: LIVE_ID, title: 'DC COUNCIL 2', itemType: 'video', proxyUrl: null, highRes: undefined, highResUrl: undefined,
+    sourceVideoUri: '', ingestSourceS3Bucket: '', ingestSourceFullPath: '', videoDurationMs: durationMs, mimirDetails };
+}
+// A Mimir timed transcript: { "0": { content, startTime, endTime } }, times in
+// ms, a sentence every 12 words, `words` words spread over `durationMs`.
+function timedTranscript(words, durationMs) {
+  const step = durationMs / words;
+  const out = {};
+  for (let i = 0; i < words; i++) {
+    out[i] = { content: `w${i}${i % 12 === 11 ? '.' : ''}`, startTime: Math.round(i * step), endTime: Math.round(i * step + step * 0.8) };
+  }
+  return out;
+}
+
+describe('summarizer-handler transcript-only (live recording without a flat file)', () => {
+  let lines;
+  let transcriptDoc;
+  const puts = () => s3Commands.filter((c) => c.constructor.name === 'PutObjectCommand');
+  const heads = () => s3Commands.filter((c) => c.constructor.name === 'HeadObjectCommand');
+  const texts = (cmd) => cmd.input.messages[0].content.map((c) => c.text);
+  beforeEach(() => {
+    transcriptDoc = timedTranscript(600, 10 * 60 * 1000);
+    global.fetch = async (url, init = {}) => {
+      requests.push({ url: String(url), method: init.method || 'GET' });
+      if (String(url) === TRANSCRIPT_URL) return { ok: true, status: 200, json: async () => transcriptDoc };
+      if (String(url) === PROXY_URL) return { ok: true, status: 200, headers: { get: (h) => (h === 'content-length' ? '1500000000' : null) }, body: { cancel: () => {} }, arrayBuffer: async () => { throw new Error('a proxy over 1 GB must not be downloaded'); } };
+      return { ok: false, status: 404, statusText: 'Not Found', json: async () => ({}) };
+    };
+    lines = [];
+    for (const k of ['log', 'warn', 'error']) console[k] = (...a) => { lines.push(a.map(String).join(' ')); };
+  });
+  afterEach(() => { for (const k of ['log', 'warn', 'error']) console[k] = () => {}; });
+
+  it('summarizes from the Mimir transcript alone: no video block, no HeadObject, no staging, mode transcript-only', async () => {
+    converse = reply('The council discussed the budget.');
+    const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: liveItem() });
+    assert.equal(out.summary, 'The council discussed the budget.');
+    assert.equal(out.mode, 'transcript-only');
+    assert.equal(out.modeReason, 'NoVideoFile');
+    assert.equal(out.videoSource, 'none');
+    assert.equal(out.usedTranscript, true);
+    assert.equal(sentCommands.length, 1);
+    const content = sentCommands[0].input.messages[0].content;
+    assert.ok(content.every((c) => !c.video), 'no video sent');
+    assert.match(content[0].text, /w0 w1 .* w599\./s);
+    assert.match(content[0].text, /no video of this recording, only its transcript/);
+    assert.equal(heads().length, 0);
+    assert.equal(puts().length, 0);
+    assertNoMimirWrite();
+    assert.ok(lines.some((l) => l.includes('segmented live recording, no flat file (7703 segments, no proxy or highRes)')), lines.join('\n'));
+    assert.ok(lines.some((l) => l.includes('"mode":"transcript-only"') && l.includes('"liveRecordingWithoutFlatFile":true')));
+    assert.ok(lines.every((l) => !l.includes('fake-signature')), 'no pre-signed URL query logged');
+  });
+
+  it('a 4 h 17 min meeting transcript fits one call', async () => {
+    transcriptDoc = timedTranscript(36000, LIVE_DURATION_MS);
+    converse = reply('Summary.');
+    const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: liveItem() });
+    assert.equal(out.transcriptParts, 1);
+    assert.equal(sentCommands.length, 1);
+    assert.match(texts(sentCommands[0])[0], /w35999\./, 'the whole transcript, not the 12,000-character excerpt');
+  });
+
+  it('a transcript over the per-call limit is summarized part by part, then from the part notes', async () => {
+    const { summarizeTranscriptOnly } = require('./index.js');
+    let n = 0;
+    converse = () => ({ output: { message: { content: [{ text: `note ${++n}` }] } } });
+    const text = Array.from({ length: 3000 }, (_, i) => `w${i}`).join(' ');
+    const out = await summarizeTranscriptOnly({ itemDetails: liveItem(), transcript: text, modelId: 'm', reason: 'NoVideoFile', maxChars: 6000 });
+    const parts = Math.ceil(text.length / 6000);
+    assert.ok(parts >= 3);
+    assert.equal(out.transcriptParts, sentCommands.length - 1);
+    assert.equal(sentCommands.length, out.transcriptParts + 1);
+    assert.match(texts(sentCommands[0])[0], /part 1 of \d+/);
+    assert.match(texts(sentCommands[sentCommands.length - 1])[0], /Part 1: note 1\n\nPart 2: note 2/);
+    assert.equal(out.summary, `note ${n}`);
+  });
+
+  it('fails with NoVideoFile naming the case when there is no transcript either', async () => {
+    converse = () => { throw new Error('Bedrock must not be called'); };
+    await assert.rejects(handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: liveItem({ transcript: false }) }), {
+      name: 'NoVideoFile',
+      message: `Mimir item ${LIVE_ID} is a segmented live recording, no flat file (7703 segments, no proxy or highRes) and has no transcript; generate a proxy or transcript in Mimir and retry`,
+    });
+    assert.equal(sentCommands.length, 0);
+    assertNoMimirWrite();
+  });
+
+  it('a proxy over Nova\'s 1 GB limit is not downloaded: transcript-only (VideoTooLarge)', async () => {
+    converse = reply('Summary.');
+    const item = { ...event().itemDetails, ingestSourceS3Bucket: '', proxyUrl: PROXY_URL, mimirDetails: { timedTranscriptUrl: TRANSCRIPT_URL } };
+    const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: item });
+    assert.equal(out.mode, 'transcript-only');
+    assert.equal(out.modeReason, 'VideoTooLarge');
+    assert.equal(puts().length, 0);
+  });
+
+  it('a proxy over 1 GB and no transcript: VideoTooLarge with the size', async () => {
+    converse = () => { throw new Error('Bedrock must not be called'); };
+    const item = { ...event().itemDetails, ingestSourceS3Bucket: '', proxyUrl: PROXY_URL };
+    await assert.rejects(handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: item }), {
+      name: 'VideoTooLarge',
+      message: `Mimir item ${ITEM_ID} has a video over Nova's 1 GB S3 video limit (1.50 GB) and no transcript; generate a proxy or transcript in Mimir and retry`,
+    });
+  });
+
+  it('a normal item with a transcript still sends its video and the 12,000-character excerpt', async () => {
+    transcriptDoc = timedTranscript(5000, 10 * 60 * 1000);
+    converse = reply('Summary.');
+    const e = event();
+    e.itemDetails.mimirDetails = { timedTranscriptUrl: TRANSCRIPT_URL };
+    const out = await handler(e);
+    assert.equal(out.mode, 'video');
+    assert.equal(out.videoSource, 'direct-s3');
+    const content = sentCommands[0].input.messages[0].content;
+    assert.ok(content[0].video);
+    assert.ok(content[1].text.length < 12100);
   });
 });
 

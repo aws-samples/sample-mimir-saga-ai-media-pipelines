@@ -11,6 +11,7 @@ const AWS_ACCOUNT_ID = process.env.AWS_ACCOUNT_ID || '';
 const MODEL_ID = process.env.SUMMARIZER_MODEL_ID || 'us.amazon.nova-pro-v1:0';
 const { bedrockModelId, costWorkflow } = require('./cost-allocation');
 const { NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, bucketAllowed, checkProxyInPlace, converseWithProxyFallback, stripUrlQueries } = require('./source-media');
+const { TRANSCRIPT_ONLY_ERRORS, TRANSCRIPT_ONLY_MAX_CHARS, namedError, isLiveRecordingWithoutFlatFile, noVideoNoTranscriptError, noVideoLogText, parseTranscript, splitText } = require('./transcript-only');
 const SOURCE_MEDIA_BUCKETS = sourceMediaBucketPatterns();
 
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
@@ -35,7 +36,8 @@ async function getMimirApiKey() {
  * avoids a race: PublishTranscript PUTs the transcript to Mimir immediately before
  * this handler runs, and Mimir may not have generated the pre-signed
  * timedTranscriptUrl yet. It also ties us to exactly this execution's output, so a
- * stale transcript from a previous run can never be picked up. Returns null when
+ * stale transcript from a previous run can never be picked up. Returns
+ * { text, segments } (transcript-only.js parseTranscript), or null when
  * Transcribe didn't run this execution (no URI provided) or the object is missing.
  */
 async function readTranscriptFromS3Uri(s3Uri) {
@@ -44,12 +46,7 @@ async function readTranscriptFromS3Uri(s3Uri) {
   const [, bucket, key] = match;
   try {
     const resp = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-    const data = JSON.parse(await resp.Body.transformToString());
-    if (data.fullTranscript) return data.fullTranscript.trim();
-    if (Array.isArray(data.sentences)) {
-      return data.sentences.map((s) => s.text).join(' ').trim() || null;
-    }
-    return null;
+    return parseTranscript(JSON.parse(await resp.Body.transformToString()));
   } catch (err) {
     if (err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404) return null;
     console.warn(`Transcript read from ${s3Uri} failed (non-fatal): ${err.message}`);
@@ -63,10 +60,11 @@ async function readTranscriptFromS3Uri(s3Uri) {
  *
  * Looks for Mimir's timedTranscriptUrl (a pre-signed URL) on the item details;
  * if absent, re-fetches the item from Mimir. The timed transcript is a JSON
- * object of word entries ({ content, startTime, endTime }) which we join into
- * plain text. Returns null when no transcript exists.
+ * object of word entries ({ content, startTime, endTime }). Returns
+ * { text, segments } (transcript-only.js parseTranscript), or null when no
+ * transcript exists.
  */
-async function getTranscriptText(itemDetails, apiKey) {
+async function getTranscript(itemDetails, apiKey) {
   let url = itemDetails.mimirDetails?.timedTranscriptUrl || itemDetails.timedTranscriptUrl;
 
   if (!url && itemDetails.id && apiKey) {
@@ -85,17 +83,8 @@ async function getTranscriptText(itemDetails, apiKey) {
   try {
     const r = await fetch(url);
     if (!r.ok) return null;
-    const data = await r.json();
     // Mimir timed transcript format: { "0": { content, startTime, endTime }, ... }
-    if (data && typeof data === 'object') {
-      const words = Object.values(data);
-      if (words.length && words[0]?.content !== undefined) {
-        return words.map((w) => w.content).join(' ').trim();
-      }
-      // Fallbacks for other possible shapes
-      return data.fullTranscript || data.transcript || null;
-    }
-    return null;
+    return parseTranscript(await r.json());
   } catch (err) {
     console.warn(`Transcript fetch failed (non-fatal): ${err.message}`);
     return null;
@@ -162,11 +151,21 @@ async function resolveVideoLocation(itemDetails) {
   return stageProxy(itemDetails);
 }
 
+// Nova reads a video from S3 up to 1 GB: a larger proxy is not staged
+// (VideoTooLarge), and the handler uses the transcript alone.
+function assertWithinNovaLimit(bytes, abort = () => {}) {
+  if (!(bytes > NOVA_S3_VIDEO_MAX_BYTES)) return;
+  abort();
+  throw namedError('VideoTooLarge', `a video over Nova's 1 GB S3 video limit (${(bytes / 1e9).toFixed(2)} GB)`);
+}
+
 // Download from the Mimir proxy URL and stage to our S3 bucket.
 async function stageProxy(itemDetails) {
   const videoUrl = itemDetails.proxyUrl || itemDetails.highResUrl;
   if (!videoUrl) {
-    throw new Error('No video URL available (no proxy or highRes URL, and no accessible S3 location)');
+    // The handler summarizes from the transcript instead, or fails with
+    // noVideoNoTranscriptError.
+    throw namedError('NoVideoFile', 'No video URL available (no proxy or highRes URL, and no accessible S3 location)');
   }
 
   console.log('Downloading video from Mimir proxy URL...');
@@ -174,8 +173,10 @@ async function stageProxy(itemDetails) {
   if (!videoResponse.ok) {
     throw new Error(`Failed to download video: ${videoResponse.status} ${videoResponse.statusText}`);
   }
-  
+  assertWithinNovaLimit(Number(videoResponse.headers?.get?.('content-length')), () => videoResponse.body?.cancel?.());
+
   const videoBuffer = Buffer.from(await videoResponse.arrayBuffer());
+  assertWithinNovaLimit(videoBuffer.byteLength);
   const videoSizeMB = (videoBuffer.byteLength / (1024 * 1024)).toFixed(1);
   console.log(`Video downloaded: ${videoSizeMB} MB`);
 
@@ -212,9 +213,19 @@ exports.handler = async (event) => {
       };
     }
 
-    // Resolve video location (direct S3 or stage from Mimir)
-    const firstLocation = await resolveVideoLocation(itemDetails);
-    console.log(`Using video at: s3://${firstLocation.bucket}/${firstLocation.key} (source: ${firstLocation.source})`);
+    // Resolve video location (direct S3 or stage from Mimir). With no video
+    // Nova can read (NoVideoFile, VideoTooLarge), the summary is written from
+    // the transcript alone (transcript-only mode).
+    let firstLocation = null;
+    let noVideo = null;
+    try {
+      firstLocation = await resolveVideoLocation(itemDetails);
+      console.log(`Using video at: s3://${firstLocation.bucket}/${firstLocation.key} (source: ${firstLocation.source})`);
+    } catch (err) {
+      if (!TRANSCRIPT_ONLY_ERRORS.has(err.name)) throw err;
+      noVideo = err;
+      console.log(`No video Nova can read: ${noVideoLogText(itemDetails, err)}`);
+    }
 
     // Fetch the spoken-word transcript (if any) so the summary reflects both
     // what is shown and what is said. Cap length to keep the prompt bounded.
@@ -226,8 +237,15 @@ exports.handler = async (event) => {
     // hands us its exact S3 URI. Fall back to Mimir's stored transcript when
     // Transcribe didn't run (the item already had one).
     const freshTranscriptUri = itemDetails.transcribeStatus?.transcriptS3Uri;
-    const transcript = (freshTranscriptUri && await readTranscriptFromS3Uri(freshTranscriptUri))
-      || (await getTranscriptText(itemDetails, apiKey));
+    const timed = (freshTranscriptUri && await readTranscriptFromS3Uri(freshTranscriptUri))
+      || (await getTranscript(itemDetails, apiKey));
+    const transcript = timed ? timed.text : null;
+    const modelId = bedrockModelId(MODEL_ID, costWorkflow(event));
+
+    if (noVideo) {
+      if (!transcript) throw noVideoNoTranscriptError(itemDetails, noVideo);
+      return await summarizeTranscriptOnly({ itemDetails, transcript, modelId, reason: noVideo.name });
+    }
 
     const transcriptExcerpt = transcript ? transcript.slice(0, 12000) : null;
     console.log(transcriptExcerpt
@@ -248,8 +266,8 @@ Write plain text for a metadata field: no Markdown (no headings, bold or bullet 
     // Assemble the Converse content: video first, then the transcript (if any),
     // then the instruction prompt.
     // The workflow's tagged application inference profile when configured
-    // (cost allocation), else MODEL_ID; modelUsed still reports MODEL_ID.
-    const modelId = bedrockModelId(MODEL_ID, costWorkflow(event));
+    // (cost allocation), else MODEL_ID (modelId above); modelUsed still
+    // reports MODEL_ID.
     const inputFor = (location) => {
       const content = [
         { video: { format: location.format || 'mp4', source: { s3Location: { uri: `s3://${location.bucket}/${location.key}` } } } },
@@ -290,6 +308,7 @@ Write plain text for a metadata field: no Markdown (no headings, bold or bullet 
       itemType: contentType,
       summary,
       modelUsed: MODEL_ID,
+      mode: 'video',
       videoSource: videoLocation.source,
       usedTranscript: !!transcriptExcerpt,
       timestamp: new Date().toISOString()
@@ -303,8 +322,75 @@ Write plain text for a metadata field: no Markdown (no headings, bold or bullet 
   }
 };
 
-function namedError(name, message) {
-  const err = new Error(message);
-  err.name = name;
-  return err;
+const PLAIN_TEXT = 'Write plain text for a metadata field: no Markdown (no headings, bold or bullet symbols).';
+
+async function converseText(modelId, text, maxTokens) {
+  const response = await bedrockClient.send(new ConverseCommand({
+    modelId,
+    messages: [{ role: 'user', content: [{ text }] }],
+    inferenceConfig: { maxTokens, temperature: 0.3 },
+  }));
+  return (response.output?.message?.content?.[0]?.text || '').trim();
 }
+
+/**
+ * Transcript-only mode: the summary from the transcript alone, for an item
+ * with no video Nova can read (`reason`: NoVideoFile or VideoTooLarge). A
+ * transcript over TRANSCRIPT_ONLY_MAX_CHARS is summarized part by part, then
+ * the part notes are summarized into one text.
+ */
+async function summarizeTranscriptOnly({ itemDetails, transcript, modelId, reason, maxChars = TRANSCRIPT_ONLY_MAX_CHARS }) {
+  const parts = splitText(transcript, maxChars);
+  console.log(JSON.stringify({ action: 'transcript-only', mode: 'transcript-only', reason, itemId: itemDetails.id,
+    liveRecordingWithoutFlatFile: isLiveRecordingWithoutFlatFile(itemDetails), transcriptChars: transcript.length, parts: parts.length }));
+  console.log(`Mode: transcript-only (${reason}) — summarizing ${transcript.length} transcript chars in ${parts.length} part(s) with ${MODEL_ID} via ${modelId}`);
+
+  let source = parts[0];
+  let sourceLabel = 'Transcript of the recording';
+  if (parts.length > 1) {
+    const notes = [];
+    for (let i = 0; i < parts.length; i++) {
+      const note = await converseText(modelId, `Transcript, part ${i + 1} of ${parts.length}, of one recording:
+"""
+${parts[i]}
+"""
+
+List the main topics, statements and decisions in this part in at most 150 words. Do not invent facts not in the transcript. ${PLAIN_TEXT}`, 1024);
+      if (note) notes.push(`Part ${i + 1}: ${note}`);
+    }
+    source = notes.join('\n\n');
+    sourceLabel = `Notes on the ${parts.length} consecutive parts of the transcript of the recording`;
+  }
+
+  const summary = await converseText(modelId, `${sourceLabel}:
+"""
+${source}
+"""
+
+There is no video of this recording, only its transcript. Provide a concise summary of the recording suitable for a media asset management system. Include:
+1. A brief description of the main subject/topic (1-2 sentences)
+2. Key points, statements or decisions made
+3. The general type of recording (meeting, news report, interview, etc.)
+
+Keep the summary under 200 words. Do not invent facts not supported by the transcript, and do not describe visuals.
+${PLAIN_TEXT}`, 1024);
+  if (!summary) {
+    throw namedError('SummaryEmpty', `Model ${MODEL_ID} returned no summary text for item ${itemDetails.id} (transcript-only)`);
+  }
+  console.log('Summary generated successfully (transcript-only), length:', summary.length);
+  return {
+    id: itemDetails.id,
+    title: itemDetails.title,
+    itemType: itemDetails.itemType,
+    summary,
+    modelUsed: MODEL_ID,
+    mode: 'transcript-only',
+    modeReason: reason,
+    videoSource: 'none',
+    usedTranscript: true,
+    transcriptParts: parts.length,
+    timestamp: new Date().toISOString()
+  };
+}
+
+exports.summarizeTranscriptOnly = summarizeTranscriptOnly;

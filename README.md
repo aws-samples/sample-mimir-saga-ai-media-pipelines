@@ -58,6 +58,17 @@ This means the pipeline works out-of-the-box with Mimir's hosted storage, but al
 
 The chapterizer uses Amazon Nova Pro to analyze video content and generate chapter markers at logical scene transitions. Chapters are written as timed metadata in Mimir. The number of chapters scales with video duration (~1 per 20 seconds). Consecutive chapters with identical titles are automatically merged.
 
+### Transcript-only Summarize and Chapterize
+
+Some items have no video file Nova can read. The main case is a Mimir **live recording without a flat file**: a finished live recording (NDI, SRT...) that Mimir keeps only as MPEG-TS segments (`liveRecording` set, no `proxy`, no `highRes`, `media.segmentCount` above 0). Another is a Mimir proxy larger than Nova's 1 GB S3 video limit, which is not downloaded. For these items Summarize and Chapterize work from the transcript alone, either Mimir's transcript (`timedTranscriptUrl`) or the Amazon Transcribe output of the same run:
+
+- **Summarize** writes the summary from the transcript. A transcript up to 400,000 characters goes in one model call; a 4-hour meeting is about 200,000. A longer transcript is summarized part by part, and those notes are then summarized into one text.
+- **Chapterize** sends the timed transcript as numbered segments (one sentence, or at most 60 words, each with its start time) and asks the model where each chapter starts. Each chapter starts at the start time of its segment, so the chapters are ordered and gapless. The first starts at 0 and the last ends at the item's duration (Mimir's `technical_media_duration`, else `mediaDuration`, else the end of the transcript). The target is about one chapter per 6 minutes, from 3 to 40 chapters. A transcript with no timestamps cannot be chaptered.
+
+The result and the log record `mode: 'transcript-only'` and the reason (`NoVideoFile` or `VideoTooLarge`). Results from items read with their video record `mode: 'video'`. When the item has no transcript either, the item fails with an error that names the case, the same text from both actions, for example `Mimir item <id> is a segmented live recording, no flat file (7703 segments, no proxy or highRes) and has no transcript; generate a proxy or transcript in Mimir and retry`.
+
+When there is no `timedTranscriptUrl`, the [wait for Mimir's own transcription](#mimir-integrations-auto-registered) runs first, as for any item. After that wait, a live recording without a flat file goes straight to the Summarize or Chapterize step: it does not wait 20 minutes for a proxy that never comes, and Amazon Transcribe is not run on video it cannot read. Every other item is handled as before.
+
 ### Smart Reframe Pipeline
 
 The reframe pipeline uses AWS Elemental MediaConvert with Smart Cropping (powered by Elemental Inference) to intelligently crop landscape video to portrait/square formats while keeping the region of interest centered.

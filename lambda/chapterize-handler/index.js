@@ -10,6 +10,7 @@ const STAGING_BUCKET = process.env.VIDEO_STAGING_BUCKET;
 const MODEL_ID = process.env.CHAPTERIZE_MODEL_ID || 'us.amazon.nova-pro-v1:0';
 const { bedrockModelId, costWorkflow } = require('./cost-allocation');
 const { NOVA_S3_VIDEO_MAX_BYTES, sourceMediaBucketPatterns, bucketAllowed, checkProxyInPlace, converseWithProxyFallback, stripUrlQueries } = require('./source-media');
+const { TRANSCRIPT_ONLY_ERRORS, TRANSCRIPT_ONLY_MAX_CHARS, namedError, isLiveRecordingWithoutFlatFile, noVideoNoTranscriptError, noVideoLogText, parseTranscript, hms, segmentParts, recordingDuration, chaptersFromPicks } = require('./transcript-only');
 const SOURCE_MEDIA_BUCKETS = sourceMediaBucketPatterns();
 const MIMIR_BASE_URL = process.env.MIMIR_API_BASE || 'https://us.mjoll.no';
 
@@ -29,7 +30,8 @@ async function getMimirApiKey() {
  * the exact S3 URI the state machine wrote (state field
  * transcribeStatus.transcriptS3Uri). Using the URI the state machine hands us — 
  * rather than re-fetching from Mimir — avoids a race with Mimir's async transcript
- * processing and ties us to exactly this execution's output. Returns null when no
+ * processing and ties us to exactly this execution's output. Returns
+ * { text, segments } (transcript-only.js parseTranscript), or null when no
  * URI was provided or the object is missing.
  */
 async function readTranscriptFromS3Uri(s3Uri) {
@@ -38,12 +40,7 @@ async function readTranscriptFromS3Uri(s3Uri) {
   const [, bucket, key] = match;
   try {
     const resp = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-    const data = JSON.parse(await resp.Body.transformToString());
-    if (data.fullTranscript) return data.fullTranscript.trim();
-    if (Array.isArray(data.sentences)) {
-      return data.sentences.map((s) => s.text).join(' ').trim() || null;
-    }
-    return null;
+    return parseTranscript(JSON.parse(await resp.Body.transformToString()));
   } catch (err) {
     if (err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404) return null;
     console.warn(`Transcript read from ${s3Uri} failed (non-fatal): ${err.message}`);
@@ -55,10 +52,10 @@ async function readTranscriptFromS3Uri(s3Uri) {
  * Fetches the spoken-word transcript for an item from Mimir, if available. Looks
  * for Mimir's timedTranscriptUrl (a pre-signed URL) on the item details; if absent
  * re-fetches the item by id. The timed transcript is a JSON object of word entries
- * ({ content, startTime, endTime }) joined into plain text. Returns null when no
- * transcript exists.
+ * ({ content, startTime, endTime }). Returns { text, segments }
+ * (transcript-only.js parseTranscript), or null when no transcript exists.
  */
-async function getTranscriptText(itemDetails, apiKey) {
+async function getTranscript(itemDetails, apiKey) {
   let url = itemDetails.mimirDetails?.timedTranscriptUrl || itemDetails.timedTranscriptUrl;
 
   if (!url && itemDetails.id && apiKey) {
@@ -77,15 +74,7 @@ async function getTranscriptText(itemDetails, apiKey) {
   try {
     const r = await fetch(url);
     if (!r.ok) return null;
-    const data = await r.json();
-    if (data && typeof data === 'object') {
-      const words = Object.values(data);
-      if (words.length && words[0]?.content !== undefined) {
-        return words.map((w) => w.content).join(' ').trim();
-      }
-      return data.fullTranscript || data.transcript || null;
-    }
-    return null;
+    return parseTranscript(await r.json());
   } catch (err) {
     console.warn(`Transcript fetch failed (non-fatal): ${err.message}`);
     return null;
@@ -148,11 +137,21 @@ async function resolveVideoLocation(itemDetails) {
   return stageProxy(itemDetails);
 }
 
+// Nova reads a video from S3 up to 1 GB: a larger proxy is not staged
+// (VideoTooLarge), and the handler uses the transcript alone.
+function assertWithinNovaLimit(bytes, abort = () => {}) {
+  if (!(bytes > NOVA_S3_VIDEO_MAX_BYTES)) return;
+  abort();
+  throw namedError('VideoTooLarge', `a video over Nova's 1 GB S3 video limit (${(bytes / 1e9).toFixed(2)} GB)`);
+}
+
 // Download from the Mimir proxy URL and stage to our S3 bucket.
 async function stageProxy(itemDetails) {
   const videoUrl = itemDetails.proxyUrl || itemDetails.highResUrl;
   if (!videoUrl) {
-    throw new Error('No video URL available');
+    // The handler chapterizes from the timed transcript instead, or fails
+    // with noVideoNoTranscriptError.
+    throw namedError('NoVideoFile', 'No video URL available (no proxy or highRes URL, and no accessible S3 location)');
   }
 
   console.log('Downloading video from Mimir proxy...');
@@ -160,8 +159,10 @@ async function stageProxy(itemDetails) {
   if (!videoResponse.ok) {
     throw new Error(`Failed to download video: ${videoResponse.status}`);
   }
+  assertWithinNovaLimit(Number(videoResponse.headers?.get?.('content-length')), () => videoResponse.body?.cancel?.());
 
   const videoBuffer = Buffer.from(await videoResponse.arrayBuffer());
+  assertWithinNovaLimit(videoBuffer.byteLength);
   console.log(`Video downloaded: ${(videoBuffer.byteLength / (1024 * 1024)).toFixed(1)} MB`);
 
   const key = `chapterize/${itemDetails.id}/${Date.now()}.mp4`;
@@ -189,9 +190,19 @@ exports.handler = async (event) => {
       0;
     console.log(`Video duration: ${videoDurationMs}ms (${(videoDurationMs / 1000).toFixed(1)}s)`);
 
-    // Resolve video location
-    const firstLocation = await resolveVideoLocation(itemDetails);
-    console.log(`Using video at: s3://${firstLocation.bucket}/${firstLocation.key} (source: ${firstLocation.source})`);
+    // Resolve video location. With no video Nova can read (NoVideoFile,
+    // VideoTooLarge), chapters come from the timed transcript alone
+    // (transcript-only mode).
+    let firstLocation = null;
+    let noVideo = null;
+    try {
+      firstLocation = await resolveVideoLocation(itemDetails);
+      console.log(`Using video at: s3://${firstLocation.bucket}/${firstLocation.key} (source: ${firstLocation.source})`);
+    } catch (err) {
+      if (!TRANSCRIPT_ONLY_ERRORS.has(err.name)) throw err;
+      noVideo = err;
+      console.log(`No video Nova can read: ${noVideoLogText(itemDetails, err)}`);
+    }
 
     // Fetch the spoken-word transcript (if any) so chapter boundaries can follow
     // topic changes in the dialogue, not just visual cuts. Prefer the transcript
@@ -199,8 +210,17 @@ exports.handler = async (event) => {
     // fall back to Mimir's stored transcript when Transcribe didn't run.
     const apiKey = mimirApiKey || await getMimirApiKey();
     const freshTranscriptUri = itemDetails.transcribeStatus?.transcriptS3Uri;
-    const transcript = (freshTranscriptUri && await readTranscriptFromS3Uri(freshTranscriptUri))
-      || (await getTranscriptText(itemDetails, apiKey));
+    const timed = (freshTranscriptUri && await readTranscriptFromS3Uri(freshTranscriptUri))
+      || (await getTranscript(itemDetails, apiKey));
+    const transcript = timed ? timed.text : null;
+    const modelId = bedrockModelId(MODEL_ID, costWorkflow(event));
+
+    if (noVideo) {
+      if (!timed) throw noVideoNoTranscriptError(itemDetails, noVideo);
+      if (!timed.segments.length) throw noVideoNoTranscriptError(itemDetails, noVideo, 'a transcript with no timestamps');
+      return await chapterizeTranscriptOnly({ itemDetails, segments: timed.segments, modelId, reason: noVideo.name });
+    }
+
     const transcriptExcerpt = transcript ? transcript.slice(0, 12000) : null;
     console.log(transcriptExcerpt
       ? `Transcript available: ${transcript.length} chars (using ${transcriptExcerpt.length})`
@@ -245,8 +265,8 @@ Return ONLY valid JSON in this exact format:
     // then the instruction prompt.
     // Call Nova Pro via Converse API
     // The workflow's tagged application inference profile when configured
-    // (cost allocation), else MODEL_ID; modelUsed still reports MODEL_ID.
-    const modelId = bedrockModelId(MODEL_ID, costWorkflow(event));
+    // (cost allocation), else MODEL_ID (modelId above); modelUsed still
+    // reports MODEL_ID.
     const inputFor = (location) => {
       const content = [
         { video: { format: location.format || 'mp4', source: { s3Location: { uri: `s3://${location.bucket}/${location.key}` } } } },
@@ -336,6 +356,7 @@ Return ONLY valid JSON in this exact format:
       title: itemDetails.title,
       chapters,
       modelUsed: MODEL_ID,
+      mode: 'video',
       videoSource: videoLocation.source,
       timestamp: new Date().toISOString()
     };
@@ -348,8 +369,92 @@ Return ONLY valid JSON in this exact format:
   }
 };
 
-function namedError(name, message) {
-  const err = new Error(message);
-  err.name = name;
-  return err;
+/**
+ * Transcript-only mode: chapters from the timed transcript alone, for an item
+ * with no video Nova can read (`reason`: NoVideoFile or VideoTooLarge). The
+ * model gets the numbered transcript segments and names the segment each
+ * chapter starts at; chaptersFromPicks turns those into ordered, gapless
+ * chapters from 0 to the recording's duration. A transcript over
+ * TRANSCRIPT_ONLY_MAX_CHARS is sent in parts, each chaptered on its own.
+ */
+async function chapterizeTranscriptOnly({ itemDetails, segments, modelId, reason, maxChars = TRANSCRIPT_ONLY_MAX_CHARS }) {
+  const { durationMs, source: durationSource } = recordingDuration(itemDetails, segments);
+  const parts = segmentParts(segments, maxChars);
+  // About one chapter per 6 minutes of a long recording, 3 to 40.
+  const expected = Math.max(3, Math.min(40, Math.round(durationMs / 60000 / 6)));
+  console.log(JSON.stringify({ action: 'transcript-only', mode: 'transcript-only', reason, itemId: itemDetails.id,
+    liveRecordingWithoutFlatFile: isLiveRecordingWithoutFlatFile(itemDetails), durationMs, durationSource,
+    segments: segments.length, parts: parts.length }));
+  console.log(`Mode: transcript-only (${reason}) — chapterizing ${segments.length} transcript segments (${hms(durationMs)}, duration from ${durationSource}) in ${parts.length} part(s) with ${MODEL_ID} via ${modelId}`);
+
+  const picks = [];
+  for (let p = 0; p < parts.length; p++) {
+    const part = parts[p];
+    const share = parts.length > 1
+      ? Math.max(1, Math.round(expected * (part.endMs - part.startMs) / Math.max(1, durationMs)))
+      : expected;
+    const where = parts.length > 1
+      ? `This is part ${p + 1} of ${parts.length} of the transcript: segments ${part.from} to ${part.to}, ${hms(part.startMs)} to ${hms(part.endMs)}.`
+      : `The transcript has segments 0 to ${part.to}.`;
+    const prompt = `There is no video of this recording, only its timed transcript. The recording is ${hms(durationMs)} long. Each line below is one transcript segment: [segment index] start time (hh:mm:ss) and the words spoken.
+${where}
+
+Divide it into chapters at the main changes of topic (agenda items, a new subject, a new story or segment of a program). Aim for roughly ${share} chapter${share === 1 ? '' : 's'}${parts.length > 1 ? ' in this part' : ''}; a chapter should cover at least a minute of speech.
+The first chapter starts at segment ${part.from}.
+For each chapter give the index of the segment where it starts and a descriptive title (5-10 words) naming its topic. Use unique titles. Do not invent topics not in the transcript.
+
+Transcript:
+"""
+${part.text}
+"""
+
+Return ONLY valid JSON in this exact format:
+{
+  "chapters": [
+    {"startSegment": ${part.from}, "title": "Call to Order and Roll Call"},
+    {"startSegment": ${part.from + 1}, "title": "Public Comment on the Budget"}
+  ]
+}`;
+    const response = await bedrockClient.send(new ConverseCommand({
+      modelId,
+      messages: [{ role: 'user', content: [{ text: prompt }] }],
+      inferenceConfig: { maxTokens: 4096, temperature: 0.2 },
+    }));
+    const responseText = response.output?.message?.content?.[0]?.text || '';
+    console.log(`Response text (part ${p + 1}/${parts.length}):`, responseText.substring(0, 500));
+    try {
+      const jsonMatch = responseText.match(/\{[\s\S]*"chapters"[\s\S]*\}/);
+      const found = jsonMatch ? JSON.parse(jsonMatch[0]).chapters || [] : [];
+      // Only starts inside this part; the part's first segment always opens a chapter.
+      const inPart = found.filter((c) => Number(c?.startSegment) >= part.from && Number(c?.startSegment) <= part.to);
+      if (inPart.length && !inPart.some((c) => Number(c.startSegment) === part.from)) {
+        inPart.unshift({ startSegment: part.from, title: inPart[0].title });
+      }
+      picks.push(...inPart);
+    } catch (parseError) {
+      console.error(`Failed to parse chapters (part ${p + 1}/${parts.length}):`, parseError.message);
+    }
+  }
+
+  const chapters = chaptersFromPicks(picks, segments, durationMs);
+  console.log(`Generated ${chapters.length} chapters from ${picks.length} picks (transcript-only)`);
+  if (!chapters.length) {
+    throw namedError('ChapterizeNoChapters',
+      `No chapters could be extracted from the ${MODEL_ID} response for item ${itemDetails.id} (transcript-only, ${segments.length} segments, ${durationMs} ms)`);
+  }
+  return {
+    id: itemDetails.id,
+    title: itemDetails.title,
+    chapters,
+    modelUsed: MODEL_ID,
+    mode: 'transcript-only',
+    modeReason: reason,
+    videoSource: 'none',
+    durationMs,
+    durationSource,
+    transcriptParts: parts.length,
+    timestamp: new Date().toISOString()
+  };
 }
+
+exports.chapterizeTranscriptOnly = chapterizeTranscriptOnly;
