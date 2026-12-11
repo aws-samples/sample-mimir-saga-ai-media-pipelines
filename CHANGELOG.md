@@ -14,13 +14,34 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-11
+
+The Reframe + Graphics headline model is now a setting (`HeadlineModelId`:
+Nova Pro by default, Nova 2 Lite, GPT-6.2 Sol or Claude Haiku 5.5), the
+Rough Cut agent can run on Claude Opus 5.5, and the build log shows a masked
+diff of what each build changed in the saved config
+([#32](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/32),
+[#109](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/pull/109)).
+Two pipeline fixes: the `Override` log lines now mask values as the diff
+does, and a read error on the saved config (other than "not found") fails
+the build instead of re-seeding the config from the stack. One new
+parameter, `HeadlineModelId`, whose default keeps Nova Pro; a pipeline stack
+on an older template keeps working with that default.
+
 ### Upgrade steps
 
 - **Pipeline template changed: yes** (the new `HeadlineModelId` parameter,
-  whose default keeps Nova Pro). Update the pipeline stack to pick another
-  headline model; a stack left on an older template keeps Nova Pro. The
-  first build adds `HeadlineModelId` to the saved config from the stack
-  parameter. See [docs/UPGRADING.md](docs/UPGRADING.md#v150).
+  whose default keeps Nova Pro). A pipeline stack left on an older template
+  keeps working: its builds have no `HeadlineModelId` value, so the key
+  stays out of the saved config and the app uses Nova Pro. To pick another
+  headline model, update the pipeline stack (its first build then adds
+  `HeadlineModelId` to the saved config from the stack parameter), or set
+  it on one build with `MSAI_PARAM_OVERRIDES`, which saves it from then on.
+  See [docs/UPGRADING.md](docs/UPGRADING.md#v150).
+- A build role that cannot read `parameters` now fails the build with the
+  AWS error instead of re-seeding the saved config. Keep `ssm:GetParameter`
+  and `ssm:PutParameter` on both `parameters` and `parameters-2`; the
+  template's own role already has them.
 
 ### Added
 
@@ -1821,7 +1842,8 @@ before you deploy.
 
 First public release.
 
-[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.4...v1.4.0
 [1.3.4]: https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/compare/v1.3.3...v1.3.4
