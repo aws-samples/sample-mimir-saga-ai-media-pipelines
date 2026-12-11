@@ -819,8 +819,6 @@ TEXT_LAYER_NAMES = frozenset([
 _PERSISTENT_EXACT_NAMES = frozenset([
     # Customer-agnostic reference template (14 layers)
     'logo_placeholder',
-    # Station toolkit template (33 layers) uses different names
-    'logo_wpde_abc15.png',
     # Shared across both variants
     'Location/Courtesy',
     'location/courtesy-TextBox',
@@ -833,13 +831,15 @@ def _is_persistent_layer(name: str) -> bool:
 
     Covers both known Lottie template variants:
       - exact-name matches for logo / location-credit
+      - prefix match for the station template's logo footage layer
+        (`logo_<station>.png`, named after the station's logo file)
       - prefix match for the station template's `sidebar_<category> - Nmin`
         sub-comp layers (one per category — only the matching one is visible)
     """
     stripped = (name or '').strip()
     if stripped in _PERSISTENT_EXACT_NAMES:
         return True
-    if stripped.startswith('sidebar_'):
+    if stripped.startswith(('logo_', 'sidebar_')):
         return True
     return False
 

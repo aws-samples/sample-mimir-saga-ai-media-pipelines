@@ -33,7 +33,7 @@ Module._load = function (request, ...rest) {
   return Object.prototype.hasOwnProperty.call(fakes, request) ? fakes[request] : originalLoad.call(this, request, ...rest);
 };
 
-const HIGHRES = 'https://mimir-upload-wxyz-1234-us-east-1.s3.us-east-1.amazonaws.com/upload/News%20Clips/WXYZ/Clip_1.mp4?X-Amz-Signature=sig';
+const HIGHRES = 'https://example-upload-stna-1234-us-east-1.s3.us-east-1.amazonaws.com/upload/News%20Clips/STNA/Clip_1.mp4?X-Amz-Signature=sig';
 const start = (extra = {}) => handler({ action: 'start-rekognition', itemId: 'item', sourceVideoUri: HIGHRES, executionTimestamp: 7, sourceRendition: 'highRes', ...extra });
 
 let handler;
@@ -49,7 +49,7 @@ beforeEach(() => {
   s3Calls = [];
   s3Send = () => ({ ContentLength: 1000 });
   fetches = 0;
-  process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['mimir-upload-*']);
+  process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['example-upload-*']);
   global.fetch = async () => { fetches += 1; return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([1]).buffer }; };
 });
 after(() => {
@@ -63,9 +63,9 @@ describe('reframe-custom-cmaf-handler start-rekognition', () => {
   it('stages for Rekognition and returns the original in place for the encodes', async () => {
     const out = await start();
     assert.equal(out.stagedVideoUri, 's3://staging-bucket/reframe-custom/item/7/source.mp4');
-    assert.equal(out.inPlaceVideoUri, 's3://mimir-upload-wxyz-1234-us-east-1/upload/News Clips/WXYZ/Clip_1.mp4');
+    assert.equal(out.inPlaceVideoUri, 's3://example-upload-stna-1234-us-east-1/upload/News Clips/STNA/Clip_1.mp4');
     assert.deepEqual(rekognitionInput.Video.S3Object, { Bucket: 'staging-bucket', Name: 'reframe-custom/item/7/source.mp4' });
-    assert.deepEqual(s3Calls.map((c) => [c.name, c.input.Bucket]), [['PutObject', 'staging-bucket'], ['HeadObject', 'mimir-upload-wxyz-1234-us-east-1']]);
+    assert.deepEqual(s3Calls.map((c) => [c.name, c.input.Bucket]), [['PutObject', 'staging-bucket'], ['HeadObject', 'example-upload-stna-1234-us-east-1']]);
     assert.equal(fetches, 1);
   });
 

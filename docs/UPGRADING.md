@@ -142,7 +142,7 @@ cat > overrides.json <<'EOF'
   {
     "name": "MSAI_PARAM_OVERRIDES",
     "type": "PLAINTEXT",
-    "value": "{\"SourceMediaBucketArns\":\"arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*\",\"VideoModelId\":\"us.amazon.nova-pro-v1:0\"}"
+    "value": "{\"SourceMediaBucketArns\":\"arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*\",\"VideoModelId\":\"us.amazon.nova-pro-v1:0\"}"
   }
 ]
 EOF
@@ -207,7 +207,7 @@ from an earlier release, also read the v1.3.4 steps in the
 
 With none of them set, a build deploys these defaults. Live recordings use
 no new parameter: `SourceMediaBucketArns` must list the segment bucket (for
-example `arn:aws:s3:::mimir-kelda-*`), or those items use the transcript
+example `arn:aws:s3:::example-proxy-*`), or those items use the transcript
 alone.
 
 **Setting them.**
@@ -230,7 +230,7 @@ alone.
     {
       "name": "MSAI_PARAM_OVERRIDES",
       "type": "PLAINTEXT",
-      "value": "{\"AgentModelId\":\"us.anthropic.claude-sonnet-4-6\",\"StagedMediaRetentionDays\":\"7\",\"SourceMediaBucketArns\":\"arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*\",\"VideoModelId\":\"us.amazon.nova-pro-v1:0\"}"
+      "value": "{\"AgentModelId\":\"us.anthropic.claude-sonnet-4-6\",\"StagedMediaRetentionDays\":\"7\",\"SourceMediaBucketArns\":\"arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*\",\"VideoModelId\":\"us.amazon.nova-pro-v1:0\"}"
     }
   ]
   EOF

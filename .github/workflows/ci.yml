@@ -145,11 +145,11 @@ jobs:
       # A fifth synth with SourceMediaBucketArns set, read by
       # test/source-media-buckets.test.js: the GetObject grant on the nine
       # media-reading roles (the main run below checks no grant).
-      - run: npx cdk synth --quiet -o cdk.out.source-media -c "sourceMediaBucketArns=arn:aws:s3:::mimir-upload-*,arn:aws:s3:::media-archive"
+      - run: npx cdk synth --quiet -o cdk.out.source-media -c "sourceMediaBucketArns=arn:aws:s3:::example-upload-*,arn:aws:s3:::media-archive"
       - run: node --test test/source-media-buckets.test.js
         env:
           CDK_OUT: cdk.out.source-media
-          EXPECT_SOURCE_MEDIA_BUCKET_ARNS: 'arn:aws:s3:::mimir-upload-*,arn:aws:s3:::media-archive'
+          EXPECT_SOURCE_MEDIA_BUCKET_ARNS: 'arn:aws:s3:::example-upload-*,arn:aws:s3:::media-archive'
       # A sixth synth with VideoModelId Nova 2 Lite, read by
       # test/video-model.test.js: the video calls and their inference
       # profiles move to Nova 2 Lite, the text calls stay on Nova Pro.

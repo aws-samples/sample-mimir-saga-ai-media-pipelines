@@ -109,7 +109,7 @@ describe('chapterize-handler results', () => {
   });
 });
 
-// A finished NDI live recording, shaped like the Mimir item 'COUNCIL MEETING 2'
+// A finished NDI live recording, shaped like the Mimir item 'BOARD MEETING 2'
 // (4 h 17 min, 7703 MPEG-TS segments, no proxy, no highRes, no ingest source)
 // with a Trint transcript in Mimir. Fake ids and URLs only.
 const LIVE_ID = '00000000-0000-4000-8000-0000000000aa';
@@ -118,13 +118,13 @@ const TRANSCRIPT_URL = 'https://transcripts.example/live/timed.json?X-Amz-Signat
 function liveItem({ transcript = true, durationMs = LIVE_DURATION_MS } = {}) {
   const technicalMetadata = durationMs ? { formData: { technical_media_duration: durationMs } } : undefined;
   const mimirDetails = {
-    id: LIVE_ID, title: 'COUNCIL MEETING 2', itemType: 'video', itemState: 'resources_deleted', mediaType: 'video/mp2t',
+    id: LIVE_ID, title: 'BOARD MEETING 2', itemType: 'video', itemState: 'resources_deleted', mediaType: 'video/mp2t',
     liveRecording: { state: 'finished' }, media: { segmentCount: 7703 },
     generatedContentLocation: 'example-media-bucket/feeds/', proxy: null,
     transcriptionEnabled: true, transcriptionState: transcript ? 'complete' : 'none', technicalMetadata,
   };
   if (transcript) mimirDetails.timedTranscriptUrl = TRANSCRIPT_URL;
-  return { id: LIVE_ID, title: 'COUNCIL MEETING 2', itemType: 'video', proxyUrl: null, highRes: undefined, highResUrl: undefined,
+  return { id: LIVE_ID, title: 'BOARD MEETING 2', itemType: 'video', proxyUrl: null, highRes: undefined, highResUrl: undefined,
     sourceVideoUri: '', ingestSourceS3Bucket: '', ingestSourceFullPath: '', videoDurationMs: durationMs, mimirDetails };
 }
 // A Mimir timed transcript ({ "0": { content, startTime, endTime } }, ms): a
@@ -297,7 +297,7 @@ describe('chapterize-handler video source (SourceMediaBucketArns)', () => {
 
   it('skips the HeadObject for a bucket no pattern matches and stages the proxy', async () => {
     converse = reply(CHAPTERS);
-    const out = await handler(withSource('mimir-upload-wrgb-7473-us-east-1', 'clips/a.mov'));
+    const out = await handler(withSource('example-upload-stna-1234-us-east-1', 'clips/a.mov'));
     assert.equal(out.videoSource, 'staged-from-proxy');
     assert.equal(heads().length, 0);
     assert.match(uriOf(sentCommands[0]), /^s3:\/\/staging-bucket\/chapterize\//);

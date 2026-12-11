@@ -29,26 +29,26 @@ describe('resolveSourceMediaBucketArns', () => {
 
   it('accepts comma-separated bucket ARNs with IAM wildcards, trimmed and de-duplicated', () => {
     assert.deepEqual(
-      resolveSourceMediaBucketArns(' arn:aws:s3:::mimir-upload-* , arn:aws:s3:::media.archive-?,arn:aws:s3:::mimir-upload-*'),
-      ['arn:aws:s3:::mimir-upload-*', 'arn:aws:s3:::media.archive-?']);
+      resolveSourceMediaBucketArns(' arn:aws:s3:::example-upload-* , arn:aws:s3:::media.archive-?,arn:aws:s3:::example-upload-*'),
+      ['arn:aws:s3:::example-upload-*', 'arn:aws:s3:::media.archive-?']);
     assert.deepEqual(resolveSourceMediaBucketArns('arn:aws-us-gov:s3:::media'), ['arn:aws-us-gov:s3:::media']);
   });
 
   it('rejects object ARNs, bucket names, upper case and other services', () => {
-    for (const bad of ['mimir-upload-*', 'arn:aws:s3:::mimir-upload-*/*', 'arn:aws:s3:::Media',
+    for (const bad of ['example-upload-*', 'arn:aws:s3:::example-upload-*/*', 'arn:aws:s3:::Media',
       'arn:aws:s3:us-east-1:123456789012:accesspoint/x', 'arn:aws:kms:us-east-1:123456789012:key/abc']) {
       assert.throws(() => resolveSourceMediaBucketArns(bad), /SourceMediaBucketArns entry/, bad);
     }
   });
 
   it('gives the Lambdas the bucket name patterns', () => {
-    assert.deepEqual(sourceMediaBucketPatterns(['arn:aws:s3:::mimir-upload-*', 'arn:aws-us-gov:s3:::media']), ['mimir-upload-*', 'media']);
+    assert.deepEqual(sourceMediaBucketPatterns(['arn:aws:s3:::example-upload-*', 'arn:aws-us-gov:s3:::media']), ['example-upload-*', 'media']);
   });
 });
 
 describe('InfrastructureStack synth', () => {
   it('rejects an object ARN in SourceMediaBucketArns', () => {
-    const app = new cdk.App({ context: { sourceMediaBucketArns: 'arn:aws:s3:::mimir-upload-*/*' } });
+    const app = new cdk.App({ context: { sourceMediaBucketArns: 'arn:aws:s3:::example-upload-*/*' } });
     assert.throws(
       () => new InfrastructureStack(app, 'SourceMediaTestStack', {
         productName: 'Mimir Saga AI', acronym: 'MSAI',
@@ -70,7 +70,7 @@ describe('source-media.js copies', () => {
 
 // Needs `npx cdk synth --quiet` first (skipped otherwise). Set CDK_OUT to use
 // another cloud assembly, e.g. one synthesized with
-// -c sourceMediaBucketArns=arn:aws:s3:::mimir-upload-*,arn:aws:s3:::media-archive
+// -c sourceMediaBucketArns=arn:aws:s3:::example-upload-*,arn:aws:s3:::media-archive
 // and EXPECT_SOURCE_MEDIA_BUCKET_ARNS set to the same value.
 describe('synthesized CoreStack', () => {
   const template = path.join(process.env.CDK_OUT || path.join(root, 'cdk.out'), 'MSAI-CoreStack.template.json');

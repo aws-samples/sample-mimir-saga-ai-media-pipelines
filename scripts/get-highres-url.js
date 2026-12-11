@@ -1,6 +1,6 @@
 const fs = require('fs');
 const apiKey = fs.readFileSync('/tmp/mimir_key.txt', 'utf8').trim();
-const itemId = '2698a2a0-dc99-4672-aecd-aa34a21f091d';
+const itemId = '00000000-0000-4000-8000-000000000000'; // placeholder: set to a Mimir item id in your tenant
 
 fetch('https://us.mjoll.no/api/v1/items/' + itemId, {
   headers: { 'Accept': 'application/json', 'x-mimir-cognito-id-token': 'Bearer ' + apiKey }

@@ -132,7 +132,7 @@ async def search_assets(
     """Search for media assets in Mimir by keyword.
 
     Args:
-        query: Search terms (e.g. "city council meeting", "interview mayor")
+        query: Search terms (e.g. "town board meeting", "interview mayor")
         items_per_page: Number of results to return (default 10, max 50)
         page: Page offset for pagination (default 0)
         folder_id: Optional folder ID to scope the search
@@ -333,7 +333,7 @@ async def update_item_metadata(
 
     Args:
         item_id: The Mimir item ID to update
-        metadata: Dictionary of metadata fields to update (e.g., {"description": "City council meeting footage"})
+        metadata: Dictionary of metadata fields to update (e.g., {"description": "Town board meeting footage"})
 
     Returns:
         Updated item confirmation.
@@ -405,7 +405,7 @@ async def search_stories(
     """Search for stories and pitches in Saga editorial planning system.
 
     Args:
-        query: Search terms (e.g. "city council", "breaking news", "weather")
+        query: Search terms (e.g. "town board", "breaking news", "weather")
         types: Filter by type - ["story"], ["pitch"], or ["story", "pitch"] (default: both)
         status_list: Filter by status - e.g. ["draft", "in_progress", "ready"]
         limit: Number of results (default 10, max 50)
@@ -517,7 +517,7 @@ async def create_story(
     """Create a new story or pitch in Saga.
 
     Args:
-        title: Title of the story (e.g. "City Council Meeting Coverage")
+        title: Title of the story (e.g. "Town Board Meeting Coverage")
         story_type: "story" or "pitch" (default: "story")
         description: Optional description of the story
         publishing_at: Optional publish date in ISO format (e.g. "2026-04-10T18:00:00Z")

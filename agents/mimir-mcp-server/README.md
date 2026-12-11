@@ -147,7 +147,7 @@ Ask the agent:
 - "Search for news footage in Mimir"
 - "Create a new story for the mayor's press conference"
 - "Show me the transcript of the latest interview"
-- "Add a note to the city council story that we need B-roll of the courthouse"
+- "Add a note to the town board story that we need B-roll of the courthouse"
 - "Write a script for the park funding story based on these notes"
 
 ### Limitations

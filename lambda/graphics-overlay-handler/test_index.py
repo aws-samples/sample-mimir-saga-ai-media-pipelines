@@ -82,7 +82,7 @@ def test_category_badge_is_in_text_group():
                  'BREAKING NEWS-TextBox 2', 'Category Label', 'Category Label-TextBox'):
         assert index._is_text_layer(name)
         assert not index._is_persistent_layer(name)
-    for name in ('logo_wpde_abc15.png', 'logo_placeholder', 'Location/Courtesy ',
+    for name in ('logo_stna.png', 'logo_placeholder', 'Location/Courtesy ',
                  'sidebar_breaking-news - 2min'):
         assert index._is_persistent_layer(name)
         assert not index._is_text_layer(name)

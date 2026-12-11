@@ -5,10 +5,10 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { stationKey, sourceOf, chooseUploadLocation, folderParentsOf, UploadLocationError } = require('./upload-location');
 
-const PATTERNS = ['mimir-upload-*', 'mimir-kelda-*'];
-const UP_A = 'mimir-upload-stna-1234-us-east-1';
-const LIVE_A = 'mimir-kelda-stna-1234-us-east-1';
-const UP_B = 'mimir-upload-stnb-5678-us-east-1';
+const PATTERNS = ['example-upload-*', 'example-proxy-*'];
+const UP_A = 'example-upload-stna-1234-us-east-1';
+const LIVE_A = 'example-proxy-stna-1234-us-east-1';
+const UP_B = 'example-upload-stnb-5678-us-east-1';
 const loc = (id, sourceBucket, extra = {}) => ({ id, sourceBucket, sourceKeyPrefix: '', isDisabled: false, ...extra });
 const A = loc('loc-a', UP_A, { sourceKeyPrefix: 'upload/' });
 const B = loc('loc-b', UP_B);
@@ -17,18 +17,18 @@ const pick = (r) => [r.uploadLocationId, r.rule];
 
 describe('stationKey', () => {
   it('is the bucket minus the literal prefix of a trailing-* pattern', () => {
-    assert.equal(stationKey(LIVE_A, ['mimir-kelda-*']), 'stna-1234-us-east-1');
+    assert.equal(stationKey(LIVE_A, ['example-proxy-*']), 'stna-1234-us-east-1');
     assert.equal(stationKey(UP_A, PATTERNS), 'stna-1234-us-east-1');
   });
   it('uses the longest matching literal prefix', () => {
-    assert.equal(stationKey(UP_A, ['mimir-*', 'mimir-upload-*']), 'stna-1234-us-east-1');
-    assert.equal(stationKey(UP_A, ['mimir-upload-*', 'mimir-*']), 'stna-1234-us-east-1');
+    assert.equal(stationKey(UP_A, ['example-*', 'example-upload-*']), 'stna-1234-us-east-1');
+    assert.equal(stationKey(UP_A, ['example-upload-*', 'example-*']), 'stna-1234-us-east-1');
   });
   it('gives no key for a wildcard elsewhere, "?", an exact name, no match, or no patterns', () => {
-    for (const p of [['mimir-*-stna-*'], ['mimir-upload-stna-?234-*'], [UP_A], ['media-archive-*'], ['*'], []]) {
+    for (const p of [['example-*-stna-*'], ['example-upload-stna-?234-*'], [UP_A], ['media-archive-*'], ['*'], []]) {
       assert.equal(stationKey(UP_A, p), null, JSON.stringify(p));
     }
-    assert.equal(stationKey('mimir-upload-', ['mimir-upload-*']), null, 'nothing after the prefix');
+    assert.equal(stationKey('example-upload-', ['example-upload-*']), null, 'nothing after the prefix');
     assert.equal(stationKey(undefined, PATTERNS), null);
   });
 });
@@ -71,15 +71,15 @@ describe('chooseUploadLocation', () => {
   });
   it('2: several exact matches the prefix cannot split fail', () => {
     assert.throws(() => choose(orig(), [loc('x', UP_A), loc('y', UP_A)]),
-      (e) => e instanceof UploadLocationError && /No unambiguous Mimir upload location for bucket mimir-upload-stna-1234-us-east-1 \(matches: 2\)/.test(e.message));
+      (e) => e instanceof UploadLocationError && /No unambiguous Mimir upload location for bucket example-upload-stna-1234-us-east-1 \(matches: 2\)/.test(e.message));
   });
-  it('3: a live item (kelda bucket) matches the upload location of its station', () => {
+  it('3: a live item (proxy-family bucket) matches the upload location of its station', () => {
     const r = choose({ generatedContentLocation: { generatedMediaLocationId: `${LIVE_A}/feeds/` } }, [B, A]);
     assert.deepEqual(pick(r), ['loc-a', 'station-key']);
   });
   it('3: zero or several station matches fail', () => {
     const live = { generatedContentLocation: { generatedMediaLocationId: `${LIVE_A}/feeds/` } };
-    assert.throws(() => choose(live, [B]), /for station stna-1234-us-east-1 \(matches: 0\); configure one enabled upload location for mimir-kelda-stna-1234-us-east-1 or another bucket of station/);
+    assert.throws(() => choose(live, [B]), /for station stna-1234-us-east-1 \(matches: 0\); configure one enabled upload location for example-proxy-stna-1234-us-east-1 or another bucket of station/);
     assert.throws(() => choose(live, [A, loc('loc-a2', UP_A)]), /\(matches: 2\)/);
   });
   it('4: no exact match and no station key: default with a reason', () => {
@@ -87,7 +87,7 @@ describe('chooseUploadLocation', () => {
     assert.deepEqual(pick(r), [undefined, 'default']);
     assert.match(r.detail, /gives the bucket no station key/);
     // A wildcard in the middle gives no key either.
-    r = choose({ ingestSourceS3Bucket: LIVE_A }, [A], ['mimir-*-stna-*']);
+    r = choose({ ingestSourceS3Bucket: LIVE_A }, [A], ['example-*-stna-*']);
     assert.equal(r.rule, 'default');
   });
   it('blank SOURCE_MEDIA_BUCKETS: rules 1 and 2 still apply, rule 3 is off', () => {

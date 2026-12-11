@@ -40,7 +40,7 @@ Module._load = function (request, ...rest) {
 
 const ITEM_ID = '00000000-0000-4000-8000-000000000001';
 const PROXY = 'https://media.example.com/p.mp4';
-const ORIGINAL = { ingestSourceS3Bucket: 'mimir-upload-wxyz-1-us-east-1', ingestSourceFullPath: 'media/clip.mov' };
+const ORIGINAL = { ingestSourceS3Bucket: 'example-upload-stna-1234-us-east-1', ingestSourceFullPath: 'media/clip.mov' };
 const originalFetch = global.fetch;
 const originalLog = console.log;
 let handler;
@@ -104,13 +104,13 @@ describe('video-to-s3-handler', () => {
   });
 
   describe('with SOURCE_MEDIA_BUCKETS set', () => {
-    beforeEach(() => { process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*"]'; });
+    beforeEach(() => { process.env.SOURCE_MEDIA_BUCKETS = '["example-upload-*"]'; });
 
     it('returns the original in place for Nova embeddings and writes nothing', async () => {
       const out = await handler({ id: ITEM_ID, proxyUrl: PROXY, consumer: 'nova-embeddings', ...ORIGINAL });
       assert.deepEqual(out, {
-        s3Uri: 's3://mimir-upload-wxyz-1-us-east-1/media/clip.mov',
-        bucket: 'mimir-upload-wxyz-1-us-east-1',
+        s3Uri: 's3://example-upload-stna-1234-us-east-1/media/clip.mov',
+        bucket: 'example-upload-stna-1234-us-east-1',
         key: 'media/clip.mov',
         source: 'direct-s3',
         format: 'mov',
@@ -169,13 +169,13 @@ describe('video-to-s3-handler', () => {
 });
 
 describe('proxy first (SOURCE_MEDIA_BUCKETS lists the proxy and original buckets)', () => {
-  const S3_PROXY = 'https://mimir-kelda-wwmt-2456-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc';
-  const PROXY_OBJECT = { Bucket: 'mimir-kelda-wwmt-2456-us-east-1', Key: 'item-1/proxy_1.mp4' };
+  const S3_PROXY = 'https://example-proxy-stnb-5678-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc';
+  const PROXY_OBJECT = { Bucket: 'example-proxy-stnb-5678-us-east-1', Key: 'item-1/proxy_1.mp4' };
   const ORIGINAL_OBJECT = { Bucket: ORIGINAL.ingestSourceS3Bucket, Key: ORIGINAL.ingestSourceFullPath };
-  const denyProxy = ({ Bucket }) => (Bucket.startsWith('mimir-kelda') ? Object.assign(new Error('denied'), { name: 'Forbidden' }) : { ContentLength: 141e6 });
+  const denyProxy = ({ Bucket }) => (Bucket.startsWith('example-proxy') ? Object.assign(new Error('denied'), { name: 'Forbidden' }) : { ContentLength: 141e6 });
   let lines;
   beforeEach(() => {
-    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*","mimir-kelda-*"]';
+    process.env.SOURCE_MEDIA_BUCKETS = '["example-upload-*","example-proxy-*"]';
     lines = [];
     console.log = (...a) => { lines.push(a.join(' ')); };
   });
@@ -185,7 +185,7 @@ describe('proxy first (SOURCE_MEDIA_BUCKETS lists the proxy and original buckets
     it(`${consumer}: returns the proxy in place, before the original, and writes nothing`, async () => {
       const out = await handler({ id: ITEM_ID, proxyUrl: S3_PROXY, consumer, ...ORIGINAL });
       assert.deepEqual(out, {
-        s3Uri: 's3://mimir-kelda-wwmt-2456-us-east-1/item-1/proxy_1.mp4',
+        s3Uri: 's3://example-proxy-stnb-5678-us-east-1/item-1/proxy_1.mp4',
         bucket: PROXY_OBJECT.Bucket,
         key: PROXY_OBJECT.Key,
         source: 'proxy-in-place',
@@ -203,11 +203,11 @@ describe('proxy first (SOURCE_MEDIA_BUCKETS lists the proxy and original buckets
     assert.equal((await handler({ id: ITEM_ID, proxyUrl: S3_PROXY, consumer: 'nova-embeddings', ...ORIGINAL })).source, 'direct-s3');
     assert.deepEqual(heads, [PROXY_OBJECT, ORIGINAL_OBJECT]);
     heads = [];
-    headResult = ({ Bucket }) => ({ ContentLength: Bucket.startsWith('mimir-kelda') ? 2e9 + 1 : 141e6 });
+    headResult = ({ Bucket }) => ({ ContentLength: Bucket.startsWith('example-proxy') ? 2e9 + 1 : 141e6 });
     assert.equal((await handler({ id: ITEM_ID, proxyUrl: S3_PROXY, consumer: 'nova-embeddings', ...ORIGINAL })).source, 'direct-s3');
     heads = [];
     headResult = { ContentLength: 141e6 };
-    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*"]';
+    process.env.SOURCE_MEDIA_BUCKETS = '["example-upload-*"]';
     assert.equal((await handler({ id: ITEM_ID, proxyUrl: S3_PROXY, consumer: 'nova-embeddings', ...ORIGINAL })).source, 'direct-s3');
     assert.deepEqual(heads, [ORIGINAL_OBJECT]);
     assert.equal(uploads.length, 0);

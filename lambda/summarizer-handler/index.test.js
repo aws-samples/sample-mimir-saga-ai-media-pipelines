@@ -56,7 +56,7 @@ const savedSourceMediaBuckets = process.env.SOURCE_MEDIA_BUCKETS;
 
 before(() => {
   // Read at module load, like the deployed Lambda's environment.
-  process.env.SOURCE_MEDIA_BUCKETS = '["src-*","mimir-upload-*"]';
+  process.env.SOURCE_MEDIA_BUCKETS = '["src-*","example-upload-*"]';
   process.env.VIDEO_STAGING_BUCKET = 'staging-bucket';
   handler = require('./index.js').handler;
   for (const [k] of quiet) console[k] = () => {};
@@ -156,11 +156,11 @@ describe('summarizer-handler video source (SourceMediaBucketArns)', () => {
 
   it('reads a listed original in place, with its own format', async () => {
     converse = reply('Summary.');
-    const out = await handler(withSource('mimir-upload-wrgb-7473-us-east-1', 'clips/a.mov'));
+    const out = await handler(withSource('example-upload-stna-1234-us-east-1', 'clips/a.mov'));
     assert.equal(out.videoSource, 'direct-s3');
     assert.equal(heads().length, 1);
     assert.equal(puts().length, 0);
-    assert.deepEqual(videoOf(sentCommands[0]), { format: 'mov', source: { s3Location: { uri: 's3://mimir-upload-wrgb-7473-us-east-1/clips/a.mov' } } });
+    assert.deepEqual(videoOf(sentCommands[0]), { format: 'mov', source: { s3Location: { uri: 's3://example-upload-stna-1234-us-east-1/clips/a.mov' } } });
   });
 
   it('skips the HeadObject for a bucket no pattern matches and stages the proxy', async () => {
@@ -214,9 +214,9 @@ describe('summarizer-handler video source (SourceMediaBucketArns)', () => {
 });
 
 describe('summarizer-handler proxy first (SourceMediaBucketArns lists the proxy bucket)', () => {
-  const S3_PROXY = 'https://mimir-kelda-wwmt-2456-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2Fx&X-Amz-Signature=abc';
-  const PROXY_URI = 's3://mimir-kelda-wwmt-2456-us-east-1/item-1/proxy_1.mp4';
-  const ORIGINAL = { ingestSourceS3Bucket: 'mimir-upload-wrgb-7473-us-east-1', ingestSourceFullPath: 'clips/a.mov' };
+  const S3_PROXY = 'https://example-proxy-stnb-5678-us-east-1.s3.us-east-1.amazonaws.com/item-1/proxy_1.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2Fx&X-Amz-Signature=abc';
+  const PROXY_URI = 's3://example-proxy-stnb-5678-us-east-1/item-1/proxy_1.mp4';
+  const ORIGINAL = { ingestSourceS3Bucket: 'example-upload-stna-1234-us-east-1', ingestSourceFullPath: 'clips/a.mov' };
   const withProxy = () => {
     const e = event();
     Object.assign(e.itemDetails, ORIGINAL, { proxyUrl: S3_PROXY, mimirDetails: { proxy: S3_PROXY } });
@@ -226,7 +226,7 @@ describe('summarizer-handler proxy first (SourceMediaBucketArns lists the proxy 
   const puts = () => s3Commands.filter((c) => c.constructor.name === 'PutObjectCommand');
   const videoOf = (cmd) => cmd.input.messages[0].content[0].video;
   const denyProxy = (cmd) => {
-    if (cmd.input.Bucket.startsWith('mimir-kelda')) throw Object.assign(new Error('Forbidden'), { name: 'Forbidden' });
+    if (cmd.input.Bucket.startsWith('example-proxy')) throw Object.assign(new Error('Forbidden'), { name: 'Forbidden' });
     return { ContentLength: 141e6 };
   };
   let proxyHandler;
@@ -240,7 +240,7 @@ describe('summarizer-handler proxy first (SourceMediaBucketArns lists the proxy 
     delete require.cache[require.resolve('./index.js')];
     return h;
   };
-  before(() => { proxyHandler = load('["src-*","mimir-upload-*","mimir-kelda-*"]'); });
+  before(() => { proxyHandler = load('["src-*","example-upload-*","example-proxy-*"]'); });
   beforeEach(() => {
     const serve = global.fetch;
     global.fetch = async (url, init) => (String(url) === S3_PROXY
@@ -256,7 +256,7 @@ describe('summarizer-handler proxy first (SourceMediaBucketArns lists the proxy 
     converse = reply('Summary.');
     const out = await proxyHandler(withProxy());
     assert.equal(out.videoSource, 'proxy-in-place');
-    assert.deepEqual(heads(), ['mimir-kelda-wwmt-2456-us-east-1']);
+    assert.deepEqual(heads(), ['example-proxy-stnb-5678-us-east-1']);
     assert.equal(puts().length, 0);
     assert.deepEqual(requests.filter((r) => r.url === S3_PROXY), []);
     assert.deepEqual(videoOf(sentCommands[0]), { format: 'mp4', source: { s3Location: { uri: PROXY_URI } } });
@@ -268,8 +268,8 @@ describe('summarizer-handler proxy first (SourceMediaBucketArns lists the proxy 
     converse = reply('Summary.');
     const out = await proxyHandler(withProxy());
     assert.equal(out.videoSource, 'direct-s3');
-    assert.deepEqual(heads(), ['mimir-kelda-wwmt-2456-us-east-1', 'mimir-upload-wrgb-7473-us-east-1']);
-    assert.equal(videoOf(sentCommands[0]).source.s3Location.uri, 's3://mimir-upload-wrgb-7473-us-east-1/clips/a.mov');
+    assert.deepEqual(heads(), ['example-proxy-stnb-5678-us-east-1', 'example-upload-stna-1234-us-east-1']);
+    assert.equal(videoOf(sentCommands[0]).source.s3Location.uri, 's3://example-upload-stna-1234-us-east-1/clips/a.mov');
     noSignatureLogged();
   });
 
@@ -295,7 +295,7 @@ describe('summarizer-handler proxy first (SourceMediaBucketArns lists the proxy 
     assert.equal(sentCommands.length, 2);
     assert.equal(videoOf(sentCommands[0]).source.s3Location.uri, PROXY_URI);
     assert.match(videoOf(sentCommands[1]).source.s3Location.uri, /^s3:\/\/staging-bucket\/summarizer\//);
-    assert.deepEqual(heads(), ['mimir-kelda-wwmt-2456-us-east-1'], 'no HeadObject on the original');
+    assert.deepEqual(heads(), ['example-proxy-stnb-5678-us-east-1'], 'no HeadObject on the original');
     assert.deepEqual(puts().map((c) => c.input.Bucket), ['staging-bucket'], 'the only write is to staging');
     assertNoMimirWrite();
     noSignatureLogged();
@@ -306,12 +306,12 @@ describe('summarizer-handler proxy first (SourceMediaBucketArns lists the proxy 
     converse = reply('Summary.');
     const out = await blankHandler(withProxy());
     assert.equal(out.videoSource, 'direct-s3');
-    assert.deepEqual(heads(), ['mimir-upload-wrgb-7473-us-east-1']);
+    assert.deepEqual(heads(), ['example-upload-stna-1234-us-east-1']);
     noSignatureLogged();
   });
 });
 
-// A finished NDI live recording, shaped like the Mimir item 'COUNCIL MEETING 2'
+// A finished NDI live recording, shaped like the Mimir item 'BOARD MEETING 2'
 // (4 h 17 min, 7703 MPEG-TS segments, no proxy, no highRes, no ingest source)
 // with a Trint transcript in Mimir. Fake ids and URLs only.
 const LIVE_ID = '00000000-0000-4000-8000-0000000000aa';
@@ -319,7 +319,7 @@ const LIVE_DURATION_MS = (4 * 60 + 17) * 60 * 1000;
 const TRANSCRIPT_URL = 'https://transcripts.example/live/timed.json?X-Amz-Signature=fake-signature';
 function liveItem({ transcript = true, durationMs = LIVE_DURATION_MS } = {}) {
   const mimirDetails = {
-    id: LIVE_ID, title: 'COUNCIL MEETING 2', itemType: 'video', itemState: 'resources_deleted', mediaType: 'video/mp2t',
+    id: LIVE_ID, title: 'BOARD MEETING 2', itemType: 'video', itemState: 'resources_deleted', mediaType: 'video/mp2t',
     liveRecording: { state: 'finished' }, media: { segmentCount: 7703 },
     generatedContentLocation: 'example-media-bucket/feeds/', proxy: null,
     transcriptionEnabled: true, transcriptionState: transcript ? 'complete' : 'none',
@@ -327,7 +327,7 @@ function liveItem({ transcript = true, durationMs = LIVE_DURATION_MS } = {}) {
   };
   if (transcript) mimirDetails.timedTranscriptUrl = TRANSCRIPT_URL;
   // What mimir-details-handler hands the state machine for it.
-  return { id: LIVE_ID, title: 'COUNCIL MEETING 2', itemType: 'video', proxyUrl: null, highRes: undefined, highResUrl: undefined,
+  return { id: LIVE_ID, title: 'BOARD MEETING 2', itemType: 'video', proxyUrl: null, highRes: undefined, highResUrl: undefined,
     sourceVideoUri: '', ingestSourceS3Bucket: '', ingestSourceFullPath: '', videoDurationMs: durationMs, mimirDetails };
 }
 // A Mimir timed transcript: { "0": { content, startTime, endTime } }, times in
@@ -361,9 +361,9 @@ describe('summarizer-handler transcript-only (live recording without a flat file
   afterEach(() => { for (const k of ['log', 'warn', 'error']) console[k] = () => {}; });
 
   it('summarizes from the Mimir transcript alone: no video block, no HeadObject, no staging, mode transcript-only', async () => {
-    converse = reply('The council discussed the budget.');
+    converse = reply('The board discussed the budget.');
     const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: liveItem() });
-    assert.equal(out.summary, 'The council discussed the budget.');
+    assert.equal(out.summary, 'The board discussed the budget.');
     assert.equal(out.mode, 'transcript-only');
     assert.equal(out.modeReason, 'NoVideoFile');
     assert.equal(out.videoSource, 'none');
@@ -512,10 +512,10 @@ describe('summarizer-handler live windows (segmented live recording flattened to
   });
 
   it('several windows: one text call from the window notes (mode video-windows)', async () => {
-    converse = reply('The council met for 45 minutes.');
+    converse = reply('The board met for 45 minutes.');
     const windows = [0, 1, 2].map((i) => ({ ...win(i), notes: `notes ${i}` }));
     const out = await handler({ mimirApiKey: 'FAKE-MIMIR-KEY', itemDetails: withLive({ livePlan: plan(3), liveWindows: [windows[2], windows[0], windows[1]] }) });
-    assert.equal(out.summary, 'The council met for 45 minutes.');
+    assert.equal(out.summary, 'The board met for 45 minutes.');
     assert.equal(out.mode, 'video-windows');
     assert.equal(out.videoSource, 'live-flat');
     assert.equal(out.liveWindows, 3);

@@ -12,8 +12,8 @@
 // SourceMediaBucketArns). For a pattern '<literalPrefix>*' (one trailing '*',
 // no other wildcard), a bucket that matches it has the key
 // <bucket minus literalPrefix>; the longest matching prefix wins. With
-// mimir-kelda-* and mimir-upload-*, the buckets mimir-kelda-stna-1234-us-east-1
-// and mimir-upload-stna-1234-us-east-1 share the key stna-1234-us-east-1, so
+// example-proxy-* and example-upload-*, the buckets example-proxy-stna-1234-us-east-1
+// and example-upload-stna-1234-us-east-1 share the key stna-1234-us-east-1, so
 // they belong to one station. This assumes a station's bucket families differ
 // only by prefix.
 //

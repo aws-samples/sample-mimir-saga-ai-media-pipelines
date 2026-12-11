@@ -31,7 +31,7 @@ Module._load = function (request, ...rest) {
 };
 
 const STAGED = 's3://staging-bucket/reframe-custom/item/1/source.mp4';
-const ORIGINAL = 's3://mimir-upload-wxyz-1234-us-east-1/upload/News Clips/WXYZ/Clip_1.mp4';
+const ORIGINAL = 's3://example-upload-stna-1234-us-east-1/upload/News Clips/STNA/Clip_1.mp4';
 const scene = (extra = {}) => ({
   action: 'start', itemId: 'item', sceneIndex: 0, startMs: 0, endMs: 4000, decision: 'CROP',
   representativeX: 960, representativeY: 540, sourceVideoUri: STAGED,
@@ -72,7 +72,7 @@ describe('reframe-custom-mediaconvert-handler start', () => {
   });
 
   it('ignores an inPlaceVideoUri that is not an s3:// URI', async () => {
-    const out = await handler(scene({ inPlaceVideoUri: 'https://mimir-upload-x.s3.amazonaws.com/a.mp4?X-Amz-Signature=s' }));
+    const out = await handler(scene({ inPlaceVideoUri: 'https://example-upload-x.s3.amazonaws.com/a.mp4?X-Amz-Signature=s' }));
     assert.equal(out.videoSource, 'staged-copy');
     assert.equal(jobs[0].Settings.Inputs[0].FileInput, STAGED);
   });

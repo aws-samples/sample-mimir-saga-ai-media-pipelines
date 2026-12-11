@@ -148,7 +148,7 @@ _TIMELINE_RESULT_STUB = {
 
 # A real-looking broadcast read (>= MIN_SCRIPT_WORDS, no placeholder markers).
 _SUBSTANTIVE = (
-    "The city council approved a new budget today after weeks of debate over "
+    "The town board approved a new budget today after weeks of debate over "
     "funding for parks, roads, and public safety across the district this year."
 )
 
@@ -942,9 +942,9 @@ class TestInstanceIdempotency:
 class TestSynthesizedScriptPromptConstraints:
     """The AI-VO script generation prompt must carry explicit constraints that
     station / network / channel identifiers appear at most once in the script,
-    at the sign-off only. Carl's PSL AI-VO cut said 'CBS12' twice because the
-    LLM mimicked a source transcript stand-up ('CBS12 reporter Antoinette...')
-    AND invented a 'CBS12 News uncovered...' opener. Without the constraint in
+    at the sign-off only. One AI-VO cut said 'Channel 7' twice because the
+    LLM mimicked a source transcript stand-up ('Channel 7 reporter Jane...')
+    AND invented a 'Channel 7 News uncovered...' opener. Without the constraint in
     the prompt the LLM has no reason to limit repetitions.
 
     The prompt is built inside the function body (not a constant), so these
@@ -1009,7 +1009,7 @@ class TestSynthesizedScriptPromptConstraints:
 
     def test_prompt_tells_model_to_paraphrase_identifier_in_transcripts(self, monkeypatch):
         prompt = self._capture_prompt(monkeypatch)["user_prompt"].lower()
-        # Carl's PSL cut's 'CBS12 reporter Antoinette...' came from an input
+        # That cut's 'Channel 7 reporter Jane...' came from an input
         # transcript. The prompt must tell the model to paraphrase around
         # identifiers it finds in transcripts, not quote them verbatim.
         assert "paraphrase" in prompt, (

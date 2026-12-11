@@ -67,7 +67,7 @@ function next(state, input) {
 
 // --- Fixtures: what reaches VideoStagedFor* (fake ids and URLs) -----------
 const LIVE_MIMIR = {
-  id: '00000000-0000-4000-8000-0000000000aa', title: 'COUNCIL MEETING 2', itemState: 'resources_deleted', mediaType: 'video/mp2t',
+  id: '00000000-0000-4000-8000-0000000000aa', title: 'BOARD MEETING 2', itemState: 'resources_deleted', mediaType: 'video/mp2t',
   liveRecording: { state: 'finished' }, media: { segmentCount: 7703 }, generatedContentLocation: 'example-media-bucket/feeds/',
   proxy: null, transcriptionEnabled: true, transcriptionState: 'complete',
 };

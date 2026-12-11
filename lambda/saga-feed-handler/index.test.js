@@ -25,7 +25,7 @@ Module._load = function (request, ...rest) {
 };
 
 const signed = (u) => `${u}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2Fx&X-Amz-Signature=abc`;
-const HIGH_RES = signed('https://mimir-upload-x.s3.amazonaws.com/m1/high.mp4');
+const HIGH_RES = signed('https://example-upload-x.s3.amazonaws.com/m1/high.mp4');
 const THUMB = signed('https://mimir-thumbs-x.s3.amazonaws.com/m1/thumb.jpg');
 
 const logs = [];
@@ -62,6 +62,6 @@ it('logs the event, payload and response without pre-signed query strings, and s
   assert.ok(post.body.includes(HIGH_RES) && post.body.includes(THUMB), 'Saga still gets the full URLs');
   const text = logs.join('\n');
   assert.ok(text.includes('Payload:') && text.includes('Saga response:'), text);
-  assert.ok(text.includes('https://mimir-upload-x.s3.amazonaws.com/m1/high.mp4?<query omitted>'), text);
+  assert.ok(text.includes('https://example-upload-x.s3.amazonaws.com/m1/high.mp4?<query omitted>'), text);
   assert.ok(!text.includes('X-Amz-'), text);
 });

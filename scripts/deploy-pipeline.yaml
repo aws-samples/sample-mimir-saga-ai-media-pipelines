@@ -316,7 +316,7 @@ Parameters:
       Optional. Customer media buckets that Summarize, Chapterize, Embed and
       Rough Cut read the Mimir proxy, else the original, from in place
       (comma-separated bucket ARNs, no spaces; '*' and '?' allowed in the
-      bucket name, e.g. arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*).
+      bucket name, e.g. arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*).
       Five roles get s3:GetObject on <arn>/* only. Blank = no grant: they
       stage the Mimir proxy.
 

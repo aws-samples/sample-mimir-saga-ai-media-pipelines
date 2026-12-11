@@ -31,7 +31,7 @@ const HANDLER_DIR = path.join(ROOT, 'lambda', 'live-flatten-handler');
 const lw = require(path.join(HANDLER_DIR, 'live-windows.js'));
 
 const ITEM_ID = '00000000-0000-4000-8000-0000000000aa';
-const MEDIA_BUCKET = 'mimir-kelda-example-1-us-east-1';
+const MEDIA_BUCKET = 'example-proxy-stna-1234-us-east-1';
 const PREFIX = `feeds/${ITEM_ID}/`;
 const SEG_MS = 2002;
 
@@ -62,7 +62,7 @@ describe('live-windows.js', () => {
     assert.equal(lw.liveSegmentLocation({ generatedContentLocation: { generatedMediaLocationId: `${MEDIA_BUCKET}/feeds/` } }, ''), null);
   });
 
-  it('COUNCIL MEETING 2 (7703 segments of 2.002 s): 17 windows of 449 segments, the 70-segment tail joins the last', () => {
+  it('BOARD MEETING 2 (7703 segments of 2.002 s): 17 windows of 449 segments, the 70-segment tail joins the last', () => {
     const p = lw.planWindows({ segmentCount: 7703, segDurMs: SEG_MS });
     assert.equal(p.tooLong, false);
     assert.equal(p.segmentsPerWindow, 449, 'floor(900 s / 2.002 s)');
@@ -220,7 +220,7 @@ describe('live-flatten-handler', () => {
     deps = mod.deps;
   });
   beforeEach(() => {
-    process.env.SOURCE_MEDIA_BUCKETS = '["mimir-kelda-*"]';
+    process.env.SOURCE_MEDIA_BUCKETS = '["example-proxy-*"]';
     objects = new Map();
     calls = [];
     ffmpegCalls = [];
@@ -275,7 +275,7 @@ describe('live-flatten-handler', () => {
   for (const [name, setup, reason] of [
     ['no segments at all', () => {}, 'LiveSegmentsMissing'],
     ['SourceMediaBucketArns blank (the role has no grant)', () => { process.env.SOURCE_MEDIA_BUCKETS = '[]'; }, 'LiveBucketNotListed'],
-    ['the segment bucket is not listed', () => { process.env.SOURCE_MEDIA_BUCKETS = '["mimir-upload-*"]'; }, 'LiveBucketNotListed'],
+    ['the segment bucket is not listed', () => { process.env.SOURCE_MEDIA_BUCKETS = '["example-upload-*"]'; }, 'LiveBucketNotListed'],
   ]) {
     it(`plan: ${name} -> transcript-only (${reason})`, async () => {
       setup();

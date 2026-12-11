@@ -36,8 +36,8 @@ upgrade to that version; a version without it needs only a redeploy. The
   upload location of the same bucket or station; the enabled location whose
   `sourceBucket` is the original's bucket; the one whose bucket has the same
   station key, inferred from the `<prefix>*` entries of
-  `SourceMediaBucketArns` (for example `mimir-kelda-<key>` and
-  `mimir-upload-<key>`). `sourceKeyPrefix` breaks ties. When a station was
+  `SourceMediaBucketArns` (for example `example-proxy-<key>` and
+  `example-upload-<key>`). `sourceKeyPrefix` breaks ties. When a station was
   identified but zero or several locations fit, the upload fails with
   `No unambiguous Mimir upload location for …` before it creates the Mimir
   item. Mimir's default upload location (with a warning) is used only when
@@ -93,7 +93,7 @@ upgrade to that version; a version without it needs only a redeploy. The
   FFmpeg failure use the transcript alone and record why in `modeReason`
   (`LiveTooLong`, `LiveBucketNotListed`, `LiveSegmentsMissing`,
   `LiveFlattenFailed`...). Nova Pro costs about $0.84 per recorded hour for
-  each action. The segment bucket (for example `arn:aws:s3:::mimir-kelda-*`)
+  each action. The segment bucket (for example `arn:aws:s3:::example-proxy-*`)
   must be listed in `SourceMediaBucketArns`. See
   [Live recordings](README.md#live-recordings-summarize-and-chapterize-from-mp4-windows).
 - Role ARN outputs `LiveFlattenHandlerRoleArn`,
@@ -170,7 +170,7 @@ upgrade to that version; a version without it needs only a redeploy. The
   `aws codebuild start-build --project-name "$PROJECT"
   --environment-variables-override file://overrides.json`, with
   `overrides.json` holding
-  `[{"name":"MSAI_PARAM_OVERRIDES","type":"PLAINTEXT","value":"{\"SourceMediaBucketArns\":\"arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*\",\"VideoModelId\":\"us.amazon.nova-pro-v1:0\"}"}]`.
+  `[{"name":"MSAI_PARAM_OVERRIDES","type":"PLAINTEXT","value":"{\"SourceMediaBucketArns\":\"arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*\",\"VideoModelId\":\"us.amazon.nova-pro-v1:0\"}"}]`.
 - Generate VOSOT always writes the "<story> - VOSOT SOT" script instance.
   When Script Analysis parses no SOT section (Claude Sonnet 5.5 and Haiku 5.5
   did this in 3 of 4 dry runs), the SOT instance now scripts the soundbite on
@@ -248,7 +248,7 @@ upgrade to that version; a version without it needs only a redeploy. The
   names.
 - **List the live segment buckets.** To summarize or chapterize live
   recordings from their video, `SourceMediaBucketArns` must include the
-  bucket that holds the segments (for example `arn:aws:s3:::mimir-kelda-*`);
+  bucket that holds the segments (for example `arn:aws:s3:::example-proxy-*`);
   without it those items use the transcript alone (`LiveBucketNotListed`).
 - **Retention deletes older copies.** Reframe outputs older than
   `StagedMediaRetentionDays` (default 3) are deleted from the
@@ -296,7 +296,7 @@ webhook token.
   names.
 - **`SourceMediaBucketArns` must list both bucket families**: the proxy
   buckets and the original buckets (for example
-  `arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*`), and each
+  `arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*`), and each
   bucket's policy must allow the five roles to `s3:GetObject`. A bucket that
   is not listed is not read in place, and the step stages the proxy as
   before.
@@ -331,7 +331,7 @@ webhook token.
   Cut actions (Generate VO, VOSOT, AI VO, Package) read the video from in
   place, Mimir's proxy first and the original when there is no usable
   proxy, as comma-separated bucket ARNs with IAM wildcards allowed (for
-  example `arn:aws:s3:::mimir-upload-*,arn:aws:s3:::mimir-kelda-*`, the
+  example `arn:aws:s3:::example-upload-*,arn:aws:s3:::example-proxy-*`, the
   original and the proxy buckets). Five Lambda roles get
   `s3:GetObject` on `<arn>/*` only: Summarize and Chapterize (the Nova call),
   `video-to-s3-handler` (the `HeadObject` that decides), `transcribe-handler`

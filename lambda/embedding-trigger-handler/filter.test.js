@@ -5,7 +5,7 @@ const {
   lookupFieldUuid, resolveFieldUuid, handleFilter, clearCache,
 } = require('./filter.js');
 
-const STATION_UUID = 'edd3e918-f7e2-476c-b84f-1f8175919991';
+const STATION_UUID = 'dddddddd-0000-4000-8000-000000000001';
 const filter = { field: 'station', fieldKey: null, values: ['STND', 'STNA'] };
 
 /** Fake fetch serving MDF definitions; records requested paths and headers. */

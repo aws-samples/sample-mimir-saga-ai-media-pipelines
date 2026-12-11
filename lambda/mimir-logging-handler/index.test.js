@@ -89,26 +89,26 @@ describe('mimir-logging-handler', () => {
 });
 
 // Shape of a ChapterMarker MDF as GET /api/v1/mdfs/{id} returns it, with a field
-// a Mimir admin added ('ForMatt') and the chapterTitle view entries carrying an
+// a Mimir admin added ('producerNote') and the chapterTitle view entries carrying an
 // id that is not the field's id (the Logging table then shows '-').
-const FIELD_ID = 'e4c881cc-afd5-49c0-bd58-5a0cdfa9e170';
-const FORMATT_ID = '7b2f0c1e-0000-4000-8000-00000000f0f0';
+const FIELD_ID = 'cccccccc-0000-4000-8000-000000000001';
+const EXTRA_FIELD_ID = '7b2f0c1e-0000-4000-8000-00000000f0f0';
 const VIEWS = ['scheduler', 'createPlaceholder', 'search', 'item', 'folder', 'upload', 'share', 'copyItem', 'editing', 'newVersion'];
 function customerMdf({ viewId = 'aaaaaaaa-0000-4000-8000-000000000001', multiline = false } = {}) {
   const views = {};
   for (const v of VIEWS) {
     views[v] = [
       { visible: true, mdfSource: 'ChapterMarker', flex: 12, multiline, fieldHeight: 2, id: viewId, showAlways: true, fieldId: 'chapterTitle', label: 'Title' },
-      { visible: true, mdfSource: 'ChapterMarker', flex: 12, multiline: true, fieldHeight: 2, id: FORMATT_ID, showAlways: true, fieldId: 'ForMatt' },
+      { visible: true, mdfSource: 'ChapterMarker', flex: 12, multiline: true, fieldHeight: 2, id: EXTRA_FIELD_ID, showAlways: true, fieldId: 'producerNote' },
     ];
   }
-  views.customView = [{ id: FORMATT_ID, fieldId: 'ForMatt', visible: true }];
+  views.customView = [{ id: EXTRA_FIELD_ID, fieldId: 'producerNote', visible: true }];
   return {
     id: 'mdf-1', label: 'ChapterMarker', displayName: 'Chapter Marker', flavor: 'timed-metadata', active: true,
     rule: '{chapterTitle}', icon: 'bookmark', color: '#4A90D9FF', permissions: { read: {}, write: {} },
     fields: [
       { id: FIELD_ID, type: 'text', required: false, fieldId: 'chapterTitle', userCanRead: true, userCanWrite: true },
-      { id: FORMATT_ID, type: 'text', required: false, fieldId: 'ForMatt', userCanRead: true, userCanWrite: true },
+      { id: EXTRA_FIELD_ID, type: 'text', required: false, fieldId: 'producerNote', userCanRead: true, userCanWrite: true },
     ],
     views, viewSections: { item: [] },
   };
@@ -190,7 +190,7 @@ describe('ChapterMarker MDF lookup', () => {
       'GET /api/v1/mdfs', 'GET /api/v1/mdfs/mdf-1', 'PUT /api/v1/mdfs/mdf-1', 'GET /api/v1/mdfs/mdf-1',
       `PUT /api/v1/items/${ITEM_ID}/timedMetadata`,
     ]);
-    assert.equal(stored.fields.length, 2, 'ForMatt kept');
+    assert.equal(stored.fields.length, 2, 'producerNote kept');
     assert.ok(stored.views.item.every(e => e.fieldId !== 'chapterTitle' || (e.id === FIELD_ID && e.multiline === false)), 'id fixed, admin multiline kept');
   });
 

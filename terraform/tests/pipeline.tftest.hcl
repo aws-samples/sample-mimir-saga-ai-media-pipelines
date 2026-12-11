@@ -1108,26 +1108,26 @@ run "source_media_grant_is_get_object_only" {
     manage_account_settings     = true
     register_mimir_integrations = false
     manage_secret_values        = false
-    source_media_bucket_arns    = ["arn:aws:s3:::mimir-upload-*", "arn:aws:s3:::media-archive"]
+    source_media_bucket_arns    = ["arn:aws:s3:::example-upload-*", "arn:aws:s3:::media-archive"]
   }
 
   assert {
     condition = alltrue([for k in ["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler", "live-flatten-handler", "vertical-reframe-handler", "reframe-custom-cmaf-handler"] : (
-      jsondecode(aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS) == ["mimir-upload-*", "media-archive"]
+      jsondecode(aws_lambda_function.this[k].environment[0].variables.SOURCE_MEDIA_BUCKETS) == ["example-upload-*", "media-archive"]
       && length([for s in jsondecode(aws_iam_role_policy.lambda[k].policy).Statement : s
-      if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::mimir-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
+      if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::example-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
     )])
     error_message = "The eight media-reading Lambda roles must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry, and the bucket patterns in SOURCE_MEDIA_BUCKETS."
   }
 
   assert {
     condition = length([for s in jsondecode(aws_iam_role_policy.service["media-convert-role/S3Access"].policy).Statement : s
-    if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::mimir-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
+    if s.Action == "s3:GetObject" && s.Resource == ["arn:aws:s3:::example-upload-*/*", "arn:aws:s3:::media-archive/*"]]) == 1
     error_message = "The MediaConvert role must get s3:GetObject on <arn>/* of each source_media_bucket_arns entry (Reframe reads the original in place)."
   }
 
   assert {
-    condition = alltrue([for k, p in aws_iam_role_policy.lambda : !strcontains(p.policy, "mimir-upload-")
+    condition = alltrue([for k, p in aws_iam_role_policy.lambda : !strcontains(p.policy, "example-upload-")
     if !contains(["summarizer-handler-infra", "chapterize-handler", "video-to-s3-handler", "transcribe-handler", "embedding-trigger-handler", "live-flatten-handler", "vertical-reframe-handler", "reframe-custom-cmaf-handler"], k)])
     error_message = "Only the eight media-reading Lambda roles get the media bucket grant (not stability-analysis-handler, not reframe-custom-mediaconvert-handler, not any other)."
   }
@@ -1139,7 +1139,7 @@ run "source_media_grant_is_get_object_only" {
   }
 
   assert {
-    condition     = alltrue([for k, p in aws_iam_role_policy.service : !strcontains(p.policy, "mimir-upload-") if k != "media-convert-role/S3Access"])
+    condition     = alltrue([for k, p in aws_iam_role_policy.service : !strcontains(p.policy, "example-upload-") if k != "media-convert-role/S3Access"])
     error_message = "No other service role (Step Functions, AgentCore, ...) and no other MediaConvert policy gets the media bucket grant."
   }
 }
@@ -1155,7 +1155,7 @@ run "source_media_object_arn_is_refused" {
     manage_account_settings     = true
     register_mimir_integrations = false
     manage_secret_values        = false
-    source_media_bucket_arns    = ["arn:aws:s3:::mimir-upload-*/*"]
+    source_media_bucket_arns    = ["arn:aws:s3:::example-upload-*/*"]
   }
 
   expect_failures = [var.source_media_bucket_arns]

@@ -231,13 +231,13 @@ describe('vertical-reframe-handler cost allocation tags', () => {
 });
 
 describe('vertical-reframe-handler start: reading the original in place', () => {
-  const HIGHRES = 'https://mimir-upload-wxyz-1234-us-east-1.s3.us-east-1.amazonaws.com/upload/News%20Clips/WXYZ/Clip_1.mp4?X-Amz-Signature=sig&X-Amz-Credential=cred';
-  const PROXY = 'https://mimir-kelda-wxyz-1234-us-east-1.s3.us-east-1.amazonaws.com/proxy/p_1.mp4?X-Amz-Signature=sig';
+  const HIGHRES = 'https://example-upload-stna-1234-us-east-1.s3.us-east-1.amazonaws.com/upload/News%20Clips/STNA/Clip_1.mp4?X-Amz-Signature=sig&X-Amz-Credential=cred';
+  const PROXY = 'https://example-proxy-stna-1234-us-east-1.s3.us-east-1.amazonaws.com/proxy/p_1.mp4?X-Amz-Signature=sig';
   const saved = {};
   beforeEach(() => {
     saved.b = process.env.SOURCE_MEDIA_BUCKETS;
     saved.s = process.env.VIDEO_STAGING_BUCKET;
-    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['mimir-upload-*']);
+    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['example-upload-*']);
     createJob = (cmd) => { jobs.push(cmd.input); return { Job: { Id: 'job-1', Status: 'SUBMITTED' } }; };
     jobs = [];
   });
@@ -254,12 +254,12 @@ describe('vertical-reframe-handler start: reading the original in place', () => 
   it('reads a listed original in place: FileInput is s3://bucket/key, nothing downloaded or written', async () => {
     const out = await start({ highRes: HIGHRES, proxy: PROXY });
     assert.equal(out.videoSource, 'direct-s3');
-    assert.equal(fileInput(), 's3://mimir-upload-wxyz-1234-us-east-1/upload/News Clips/WXYZ/Clip_1.mp4');
+    assert.equal(fileInput(), 's3://example-upload-stna-1234-us-east-1/upload/News Clips/STNA/Clip_1.mp4');
     assert.deepEqual(names(), ['HeadObject']);
-    assert.deepEqual(s3Calls[0].input, { Bucket: 'mimir-upload-wxyz-1234-us-east-1', Key: 'upload/News Clips/WXYZ/Clip_1.mp4' });
+    assert.deepEqual(s3Calls[0].input, { Bucket: 'example-upload-stna-1234-us-east-1', Key: 'upload/News Clips/STNA/Clip_1.mp4' });
     assert.equal(sent.video, undefined, 'no download');
     const destination = jobs[0].Settings.OutputGroups[0].OutputGroupSettings.FileGroupSettings.Destination;
-    assert.ok(!destination.includes('mimir-upload-'), 'output stays in our bucket');
+    assert.ok(!destination.includes('example-upload-'), 'output stays in our bucket');
   });
 
   it('blank SOURCE_MEDIA_BUCKETS: downloads the highRes and stages it, no HeadObject (as before)', async () => {
@@ -296,17 +296,17 @@ describe('vertical-reframe-handler start: reading the original in place', () => 
   });
 
   it('never swaps an existing highRes for an in-place proxy', async () => {
-    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['mimir-upload-*', 'mimir-kelda-*']);
+    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['example-upload-*', 'example-proxy-*']);
     const out = await start({ highRes: 'https://cdn.example/clip.mp4?token=t', proxy: PROXY });
     assert.equal(out.videoSource, 'staged-from-highres');
     assert.deepEqual(names(), ['PutObject']);
   });
 
   it('with no highRes yet, a listed proxy is read in place', async () => {
-    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['mimir-kelda-*']);
+    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['example-proxy-*']);
     const out = await start({ proxy: PROXY });
     assert.equal(out.videoSource, 'direct-s3');
-    assert.equal(fileInput(), 's3://mimir-kelda-wxyz-1234-us-east-1/proxy/p_1.mp4');
+    assert.equal(fileInput(), 's3://example-proxy-stna-1234-us-east-1/proxy/p_1.mp4');
   });
 
   it('a format MediaConvert does not read is downloaded', async () => {
@@ -345,16 +345,16 @@ describe('vertical-reframe-handler start: reading the original in place', () => 
 describe('vertical-reframe-handler upload: folder and upload location of the original', () => {
   // Made-up buckets and ids. The list entries carry a fake accessKey, as
   // Mimir's do, to prove it is never logged.
-  const UP_A = 'mimir-upload-stna-1234-us-east-1';
-  const LIVE_A = 'mimir-kelda-stna-1234-us-east-1';
+  const UP_A = 'example-upload-stna-1234-us-east-1';
+  const LIVE_A = 'example-proxy-stna-1234-us-east-1';
   const LOC_A = { id: '11111111-1111-4111-8111-111111111111', sourceBucket: UP_A, sourceKeyPrefix: 'upload/', isDisabled: false, accessKey: 'AKIA-NEVER-LOGGED' };
-  const LOC_B = { id: '22222222-2222-4222-8222-222222222222', sourceBucket: 'mimir-upload-stnb-5678-us-east-1', sourceKeyPrefix: 'upload/', isDisabled: false };
+  const LOC_B = { id: '22222222-2222-4222-8222-222222222222', sourceBucket: 'example-upload-stnb-5678-us-east-1', sourceKeyPrefix: 'upload/', isDisabled: false };
   const lock = () => sent.lock[0];
   const create = () => sent.create[0];
   const saved = {};
   beforeEach(() => {
     saved.b = process.env.SOURCE_MEDIA_BUCKETS;
-    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['mimir-upload-*', 'mimir-kelda-*']);
+    process.env.SOURCE_MEDIA_BUCKETS = JSON.stringify(['example-upload-*', 'example-proxy-*']);
   });
   after(() => { if (saved.b === undefined) delete process.env.SOURCE_MEDIA_BUCKETS; else process.env.SOURCE_MEDIA_BUCKETS = saved.b; });
   const capture = async (kind, fn) => {
