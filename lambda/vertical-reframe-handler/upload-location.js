@@ -8,6 +8,11 @@
 // configuration that holds the original's high-res media; it can be an upload
 // location or another ingest configuration, so it is checked before use.
 //
+// Object key: the original's real S3 key (ingestKeyOf): the key of its highRes
+// signed URL, else ingestSourceFullPath, else ingestSourceKey. Mimir can store
+// ingestSourceKey as a composite id '<bucket>_<key>_<tenant>', which is
+// unwrapped before a sourceKeyPrefix is compared with it.
+//
 // Station key: inferred from SOURCE_MEDIA_BUCKETS (the bucket name patterns of
 // SourceMediaBucketArns). For a pattern '<literalPrefix>*' (one trailing '*',
 // no other wildcard), a bucket that matches it has the key
@@ -37,6 +42,8 @@
 // several left is an UploadLocationError: the upload step fails before it
 // creates the Mimir item, and the staged output stays in S3 for a retry.
 
+const { parseS3HttpUrl } = require('./source-media');
+
 const isId = (v) => typeof v === 'string' && v.trim() !== '';
 
 /**
@@ -56,17 +63,67 @@ function stationKey(bucket, patterns) {
   return best === null ? null : bucket.slice(best.length);
 }
 
-/** The original's object key, from ingestSourceKey, else ingestSourceFullPath (s3://bucket/key, bucket/key or /key). */
-function ingestKeyOf(item, bucket) {
-  if (isId(item.ingestSourceKey)) return item.ingestSourceKey.replace(/^\/+/, '');
-  if (!isId(item.ingestSourceFullPath)) return null;
-  let path = item.ingestSourceFullPath.replace(/^s3:\/\//, '');
-  if (path.startsWith(`${bucket}/`)) path = path.slice(bucket.length + 1);
-  return path.replace(/^\/+/, '') || null;
+// True when the last path segment of `key` has a file extension.
+const hasExtension = (key) => /\.[^./]+$/.test(key.split('/').pop());
+
+/**
+ * The S3 key inside Mimir's ingestSourceKey. Mimir can store it as a
+ * composite id, '<bucket>_<key>_<tenant>'. Without the '<bucket>_' start the
+ * value is a plain key and is used as is. With it, a last '_<tenant>' segment
+ * (no '/' and no '.') is dropped only when what remains still looks like a key
+ * (it has a '/' or a file extension), because file names can contain '_' too.
+ * shortcut: a key with no '/' and no extension whose name ends in '_<word>'
+ * can lose that word; upgrade if Mimir documents the composite format.
+ */
+function keyFromIngestSourceKey(value, bucket) {
+  const prefix = `${bucket}_`;
+  if (!value.startsWith(prefix)) return value.replace(/^\/+/, '') || null;
+  const rest = value.slice(prefix.length);
+  const cut = rest.lastIndexOf('_');
+  if (cut > 0) {
+    const tail = rest.slice(cut + 1);
+    const head = rest.slice(0, cut);
+    if (tail !== '' && !tail.includes('/') && !tail.includes('.') && (head.includes('/') || hasExtension(head))) {
+      return head.replace(/^\/+/, '') || null;
+    }
+  }
+  return rest.replace(/^\/+/, '') || null;
 }
 
 /**
- * The original's bucket and object key: ingestSourceS3Bucket, else (a live
+ * The original's S3 object key and where it came from ({ key, keySource }),
+ * from the first of:
+ *   'highres-url'              the key of the highRes signed URL, parsed as the
+ *                              in-place read parses it (parseS3HttpUrl), when
+ *                              it is in the original's bucket. The proxy URL is
+ *                              not used: it is another object.
+ *   'ingest-source-full-path'  ingestSourceFullPath: s3://bucket/key,
+ *                              bucket/key, /key or a key. A value that starts
+ *                              with '<bucket>_' is Mimir's composite id, not a
+ *                              path, and is skipped.
+ *   'ingest-source-key'        ingestSourceKey, minus the composite id parts
+ *                              (keyFromIngestSourceKey).
+ * { key: null, keySource: null } when none gives a key.
+ */
+function ingestKeyOf(item, bucket) {
+  const highRes = parseS3HttpUrl(item.highRes);
+  if (highRes && highRes.bucket === bucket) return { key: highRes.key, keySource: 'highres-url' };
+  if (isId(item.ingestSourceFullPath) && !item.ingestSourceFullPath.startsWith(`${bucket}_`)) {
+    let path = item.ingestSourceFullPath.replace(/^s3:\/\//, '');
+    if (path.startsWith(`${bucket}/`)) path = path.slice(bucket.length + 1);
+    path = path.replace(/^\/+/, '');
+    if (path) return { key: path, keySource: 'ingest-source-full-path' };
+  }
+  if (isId(item.ingestSourceKey)) {
+    const key = keyFromIngestSourceKey(item.ingestSourceKey, bucket);
+    if (key) return { key, keySource: 'ingest-source-key' };
+  }
+  return { key: null, keySource: null };
+}
+
+/**
+ * The original's bucket and object key: ingestSourceS3Bucket with the key
+ * from ingestKeyOf (keySource says which field gave it), else (a live
  * recording) the bucket of generatedContentLocation.generatedMediaLocationId,
  * which has no object key. null when there is neither.
  */
@@ -74,11 +131,11 @@ function sourceOf(original) {
   if (!original) return null;
   if (isId(original.ingestSourceS3Bucket)) {
     const bucket = original.ingestSourceS3Bucket.trim();
-    return { bucket, key: ingestKeyOf(original, bucket) };
+    return { bucket, ...ingestKeyOf(original, bucket) };
   }
   const live = original.generatedContentLocation?.generatedMediaLocationId;
   const bucket = isId(live) ? live.replace(/^s3:\/\//, '').split('/')[0] : '';
-  return bucket ? { bucket, key: null } : null;
+  return bucket ? { bucket, key: null, keySource: null } : null;
 }
 
 class UploadLocationError extends Error {

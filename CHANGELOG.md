@@ -14,6 +14,19 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Fixed
+
+- **Reframe upload location rules use the original's real S3 key.** Mimir
+  can store an original's `ingestSourceKey` as a composite id
+  (`<bucket>_<key>_<tenant>`), which the rules compared with each upload
+  location's `sourceKeyPrefix` as if it were the key. A valid
+  `ingestSourceStorageId` with a prefix was then rejected, and a bucket with
+  several enabled upload locations told apart by prefix failed the upload
+  with `No unambiguous Mimir upload location`. The key now comes from the
+  original's highRes URL, else `ingestSourceFullPath`, else
+  `ingestSourceKey` with the composite parts removed, and the upload step
+  logs which one it used.
+
 ## [1.4.0] - 2026-12-11
 
 Reframe, Reframe + Graphics and Reframe Custom read the Mimir original in

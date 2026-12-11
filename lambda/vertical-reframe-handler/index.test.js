@@ -486,6 +486,22 @@ describe('vertical-reframe-handler upload: folder and upload location of the ori
     }
   });
 
+  it("uses the highRes URL's key over a composite ingestSourceKey, logs its source, not the signature", async () => {
+    const other = { ...LOC_A, id: '44444444-4444-4444-8444-444444444444', sourceKeyPrefix: 'other/', accessKey: undefined };
+    originalItem = {
+      ...originalItem, ingestSourceS3Bucket: UP_A, ingestSourceStorageId: LOC_A.id,
+      ingestSourceKey: `${UP_A}_upload/clip_2024_final.mov_exampletenant`,
+      highRes: `https://${UP_A}.s3.us-east-1.amazonaws.com/upload/clip_2024_final.mov?X-Amz-Signature=EXAMPLESIG`,
+    };
+    uploadLocations = [other, LOC_A];
+    let out;
+    const lines = await capture('log', async () => { out = await handler(upload()); });
+    assert.equal(lock().uploadLocationId, LOC_A.id);
+    assert.equal(out.uploadLocationRule, 'ingest-source-storage');
+    assert.ok(lines.includes('Original object key for the upload location rules: upload/clip_2024_final.mov (from highres-url)'), lines.join('\n'));
+    assert.ok(lines.every((l) => !l.includes('EXAMPLESIG')), lines.join('\n'));
+  });
+
   it('logs the rule but never the upload location list (access keys) or the signed upload URL', async () => {
     originalItem = { ...originalItem, ingestSourceS3Bucket: UP_A };
     uploadLocations = [LOC_A];

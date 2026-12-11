@@ -605,7 +605,9 @@ exports.handler = async (event) => {
       // The list response carries storage access keys: never log it.
       const folderParents = folderParentsOf(originalItem);
       const sourceMediaBuckets = sourceMediaBucketPatterns();
-      const list = sourceOf(originalItem)
+      const originalSource = sourceOf(originalItem);
+      if (originalSource?.key) console.log(`Original object key for the upload location rules: ${originalSource.key} (from ${originalSource.keySource})`);
+      const list = originalSource
         ? await fetchUploadLocations(mimirBaseUrl, apiKey)
         : { locations: null };
       const placement = chooseUploadLocation(originalItem, list.locations, { sourceMediaBuckets, listStatus: list.status });
