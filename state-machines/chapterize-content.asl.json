@@ -88,7 +88,72 @@
                 "Next": "ChapterizeContent"
               }
             ],
+            "Default": "MimirTranscriptionStatusChapters"
+          },
+          "MimirTranscriptionStatusChapters": {
+            "Type": "Pass",
+            "QueryLanguage": "JSONata",
+            "Comment": "Mimir transcription: wait while it is in progress (up to 1200 s), use its transcript once timedTranscriptUrl appears, else record why and run the Transcribe fallback",
+            "Output": "{% ($in := $states.input; $d := $in.mimirTranscriptionRefresh.mimirDetails ? $in.mimirTranscriptionRefresh.mimirDetails : $in.mimirDetails; $state := $d.transcriptionState ? $string($d.transcriptionState) : 'none'; $s := $lowercase($state); $waited := $in.mimirTranscription ? $in.mimirTranscription.waitedSeconds + 60 : 0; $outcome := $in.mimirTranscriptionRefreshError ? 'refresh-failed' : ($d.timedTranscriptUrl ? 'transcript-ready' : ($d.transcriptionEnabled = true ? ($s in ['failed', 'failure', 'error', 'errored', 'cancelled', 'canceled', 'aborted', 'rejected'] ? 'transcription-failed' : ($s in ['done', 'completed', 'complete', 'finished', 'succeeded', 'success', 'ready'] ? 'completed-without-transcript-url' : ($waited >= 1200 ? 'timed-out' : 'waiting'))) : 'transcription-disabled')); $merge([$sift($in, function($v, $k) { $k != 'mimirTranscriptionRefresh' }), {'mimirDetails': $d, 'mimirTranscription': {'state': $state, 'waitedSeconds': $waited, 'outcome': $outcome}}, $d.proxy ? {'proxyUrl': $d.proxy} : {}, $d.highRes ? {'highRes': $d.highRes, 'highResUrl': $d.highRes} : {}])) %}",
+            "Next": "MimirTranscriptionChoiceChapters"
+          },
+          "MimirTranscriptionChoiceChapters": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.mimirTranscription.outcome",
+                "StringEquals": "transcript-ready",
+                "Next": "ChapterizeContent"
+              },
+              {
+                "Variable": "$.mimirTranscription.outcome",
+                "StringEquals": "waiting",
+                "Next": "WaitForMimirTranscriptionChapters"
+              }
+            ],
             "Default": "HasSourceUriForChapters"
+          },
+          "WaitForMimirTranscriptionChapters": {
+            "Type": "Wait",
+            "Seconds": 60,
+            "Next": "RefreshMimirDetailsChapters"
+          },
+          "RefreshMimirDetailsChapters": {
+            "Next": "MimirTranscriptionStatusChapters",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirDetailsHandlerArn}",
+              "Payload": {
+                "id.$": "$.id"
+              }
+            },
+            "ResultSelector": {
+              "mimirDetails.$": "$.Payload.mimirDetails"
+            },
+            "ResultPath": "$.mimirTranscriptionRefresh",
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.mimirTranscriptionRefreshError",
+                "Next": "MimirTranscriptionStatusChapters"
+              }
+            ]
           },
           "HasSourceUriForChapters": {
             "Type": "Choice",
@@ -152,7 +217,81 @@
                 "Next": "UseStagedVideoUriChapters"
               }
             ],
+            "Default": "MimirProxyStatusForChapters"
+          },
+          "MimirProxyStatusForChapters": {
+            "Type": "Pass",
+            "QueryLanguage": "JSONata",
+            "Comment": "The fallback needs the Mimir proxy: wait for Mimir to make one, sharing the 1200 s cap with the transcription wait",
+            "Output": "{% ($in := $states.input; $d := $in.mimirProxyRefresh.mimirDetails ? $in.mimirProxyRefresh.mimirDetails : $in.mimirDetails; $proxy := $in.proxyUrl ? $in.proxyUrl : $d.proxy; $before := $in.mimirTranscription.waitedSeconds ? $in.mimirTranscription.waitedSeconds : 0; $waited := $in.mimirProxy ? $in.mimirProxy.waitedSeconds + 60 : $before; $outcome := $proxy ? 'proxy-ready' : ($in.mimirProxyRefreshError ? 'refresh-failed' : ($waited >= 1200 ? 'timed-out' : 'waiting')); $merge([$sift($in, function($v, $k) { $k != 'mimirProxyRefresh' }), {'mimirDetails': $d, 'mimirProxy': {'itemState': $d.itemState ? $string($d.itemState) : 'none', 'waitedSeconds': $waited, 'outcome': $outcome}}, $proxy ? {'proxyUrl': $proxy} : {}])) %}",
+            "Next": "MimirProxyChoiceForChapters"
+          },
+          "MimirProxyChoiceForChapters": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.mimirProxy.outcome",
+                "StringEquals": "waiting",
+                "Next": "WaitForMimirProxyForChapters"
+              },
+              {
+                "Variable": "$.mimirProxy.outcome",
+                "StringEquals": "timed-out",
+                "Next": "MimirItemStillProcessingForChapters"
+              }
+            ],
             "Default": "DownloadVideoForChapters"
+          },
+          "WaitForMimirProxyForChapters": {
+            "Type": "Wait",
+            "Seconds": 60,
+            "Next": "RefreshMimirProxyForChapters"
+          },
+          "RefreshMimirProxyForChapters": {
+            "Next": "MimirProxyStatusForChapters",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ClientExecutionTimeoutException",
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 6,
+                "BackoffRate": 2
+              }
+            ],
+            "Type": "Task",
+            "Resource": "arn:${Partition}:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${MimirDetailsHandlerArn}",
+              "Payload": {
+                "id.$": "$.id"
+              }
+            },
+            "ResultSelector": {
+              "mimirDetails.$": "$.Payload.mimirDetails"
+            },
+            "ResultPath": "$.mimirProxyRefresh",
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.mimirProxyRefreshError",
+                "Next": "MimirProxyStatusForChapters"
+              }
+            ]
+          },
+          "MimirItemStillProcessingForChapters": {
+            "Type": "Pass",
+            "ResultPath": "$.error",
+            "Parameters": {
+              "Error": "MimirItemNotReady",
+              "Cause.$": "States.Format('Mimir item {} is still processing (no proxy yet); retry when it is ready', $.id)"
+            },
+            "Next": "ChapterizeFailed"
           },
           "DownloadVideoForChapters": {
             "Next": "UseDownloadedVideoUriChapters",
@@ -309,6 +448,23 @@
                 "Next": "WaitForTranscribeChapters"
               },
               {
+                "And": [
+                  {
+                    "Variable": "$.transcribeStatus.status",
+                    "StringEquals": "COMPLETED"
+                  },
+                  {
+                    "Variable": "$.mimirDetails.transcriptionEnabled",
+                    "IsPresent": true
+                  },
+                  {
+                    "Variable": "$.mimirDetails.transcriptionEnabled",
+                    "BooleanEquals": true
+                  }
+                ],
+                "Next": "SkipPublishTranscriptChapters"
+              },
+              {
                 "Variable": "$.transcribeStatus.status",
                 "StringEquals": "COMPLETED",
                 "Next": "PublishTranscriptChapters"
@@ -399,7 +555,7 @@
               }
             ],
             "Type": "Task",
-            "ResultPath": "$.transcribePublish",
+            "ResultPath": "$.transcriptPublish",
             "Resource": "${TranscribeHandlerArn}",
             "Parameters": {
               "action": "publish-transcript",
@@ -410,10 +566,26 @@
                 "ErrorEquals": [
                   "States.ALL"
                 ],
-                "ResultPath": "$.error",
-                "Next": "ChapterizeFailed"
+                "ResultPath": "$.transcriptPublishError",
+                "Next": "TranscriptPublishFailedChapters"
               }
             ]
+          },
+          "SkipPublishTranscriptChapters": {
+            "Type": "Pass",
+            "ResultPath": "$.transcriptPublish",
+            "Result": {
+              "published": false,
+              "skipped": true,
+              "reason": "Mimir transcription is enabled on the item, so Mimir owns its transcript: the Amazon Transcribe output is used for this run only"
+            },
+            "Next": "ChapterizeContent"
+          },
+          "TranscriptPublishFailedChapters": {
+            "Type": "Pass",
+            "QueryLanguage": "JSONata",
+            "Output": "{% $merge([$states.input, {'transcriptPublish': {'published': false, 'status': $states.input.transcriptPublishError.Error ? $states.input.transcriptPublishError.Error : 'error', 'reason': $states.input.transcriptPublishError.Cause ? $substring($states.input.transcriptPublishError.Cause, 0, 1000) : 'no cause'}}]) %}",
+            "Next": "ChapterizeContent"
           },
           "UpdateMimirWithChapters": {
             "End": true,
@@ -487,5 +659,5 @@
       "Type": "Succeed"
     }
   },
-  "TimeoutSeconds": 900
+  "TimeoutSeconds": 3600
 }

@@ -311,6 +311,24 @@ The following are automatically registered in Mimir on every deploy via a CDK cu
 
 These are idempotent — safe to run on every deploy. If someone deletes them in the Mimir UI, the next deploy recreates them.
 
+#### Mimir API key permissions
+
+Every Mimir call the stack makes runs as the Mimir user that owns `MimirApiKey`, so that user's role must allow:
+
+| Permission | Mimir API calls | Used by |
+|---|---|---|
+| Read items | `GET /api/v1/items/{id}`, `GET /api/v1/search`, folder lookups | every action |
+| Read transcripts | `timedTranscriptUrl` on the item (Mimir has no `GET /api/v1/items/{id}/transcript`; it answers 405) | Summarize, Chapterize, Rough Cut |
+| Edit metadata (required) | `PATCH /api/v1/itemMetadata/{id}` | Summarize (the summary field; without it every item fails at `UpdateMimirWithSummary` with Mimir `403 User is not permitted to update metadata`), Rough Cut, Saga feeds, reframe outputs |
+| Edit timed metadata and metadata definitions | `PUT /api/v1/items/{id}/timedMetadata`; `GET`/`POST`/`PUT /api/v1/mdfs` to find or create the ChapterMarker definition | Chapterize |
+| Edit transcripts | `PUT /api/v1/items/{id}/transcript` | Summarize and Chapterize when `EnableTranscribeFallback=true`, only on items with Mimir transcription off |
+| Create items and upload | `POST /api/v1/items`, `/items/{id}/upload`, relations, `POST /api/v1/stories/{id}/items` | Reframe actions, Saga feeds |
+| Manage custom actions and webhooks (admin) | `/config/api/v1/config/customActions`, `/config/api/v1/config/webhooks` | the registration above, on every deploy |
+
+A missing permission shows as Mimir `403 This action is not allowed.`, and the step's error names it, for example `the Mimir API key's user lacks permission for editing metadata on item <id>`. If the user cannot read an item's transcript, Summarize and Chapterize treat the item as having none and, with `EnableTranscribeFallback=true`, run Amazon Transcribe. A transcript that cannot be published back to Mimir is not an error: the run goes on with the Amazon Transcribe output and records `transcriptPublish.published: false` with the reason in the execution.
+
+**Mimir's own transcription.** When an item has Mimir transcription on (`transcriptionEnabled: true`) and it is still running (no `timedTranscriptUrl` yet, `transcriptionState` such as `progressing`), Summarize and Chapterize (with `EnableTranscribeFallback=true`) wait for it: every 60 seconds they re-fetch the item, for at most 20 minutes, and use Mimir's transcript as soon as it appears. If Mimir's transcription fails, reports done without a transcript the API key's user can read, or is still running after 20 minutes, the run uses Amazon Transcribe instead. The execution records why in `mimirTranscription` `{state, waitedSeconds, outcome}`. The pipeline never overwrites a transcript Mimir makes: on an item with Mimir transcription on, the Amazon Transcribe output feeds the summary or chapters only and is not published (`transcriptPublish.skipped: true`). When Amazon Transcribe has to download the Mimir proxy and the item has none yet (Mimir is still processing it), the run waits for it the same way, within the same 20 minutes, and otherwise fails the item with `Mimir item <id> is still processing (no proxy yet); retry when it is ready` (`mimirProxy` in the execution).
+
 #### Mimir custom action authentication
 
 Mimir sends the user's Cognito ID token with every custom action (`includeJWT`). `mimir-handler` verifies it in three steps:

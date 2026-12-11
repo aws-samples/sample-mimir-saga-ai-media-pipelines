@@ -55,6 +55,11 @@ exports.handler = async (event) => {
     
     if (!response.ok) {
       const errorText = await response.text();
+      // Mimir answers 403 "This action is not allowed." when the API key's user
+      // may not edit metadata: name that, since the fix is a Mimir role change.
+      if (response.status === 403) {
+        throw new Error(`the Mimir API key's user lacks permission for editing metadata on item ${itemId} (Mimir: 403 ${errorText.slice(0, 200)})`);
+      }
       throw new Error(`Mimir API error: ${response.status} - ${errorText}`);
     }
     

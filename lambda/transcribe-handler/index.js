@@ -20,12 +20,28 @@ async function getMimirApiKey() {
 }
 
 /**
+ * Describes a failed Mimir call. Mimir answers 403 "This action is not allowed."
+ * when the API key's user lacks the permission, so a 403 names that directly:
+ * the fix is a Mimir role change, not a retry.
+ */
+function describeMimirFailure(status, body, action, itemId) {
+  const detail = `${status} ${(body || '').slice(0, 200)}`.trim();
+  return status === 403
+    ? `the Mimir API key's user lacks permission for ${action} on item ${itemId} (Mimir: ${detail})`
+    : `Mimir ${action} failed for item ${itemId}: ${detail}`;
+}
+
+/**
  * Publishes a previously-generated transcript back to Mimir so it becomes the
  * item's official transcript (searchable, reusable for summaries/captions).
  *
  * Reads transcripts/{itemId}/transcript.json (produced by poll-transcribe),
  * flattens the word-level timing into Mimir's timedTranscript format (times in
  * milliseconds, one word per entry), and calls PUT /api/v1/items/{id}/transcript.
+ *
+ * A Mimir refusal (e.g. 403 when the API key's user may not edit transcripts) is
+ * not fatal: it returns { published: false, status, reason } and logs a warning,
+ * and the state machine goes on with the S3 transcript.
  */
 async function handlePublishTranscript(event) {
   const { itemId, mimirApiKey, languageCode } = event;
@@ -68,7 +84,9 @@ async function handlePublishTranscript(event) {
 
   if (!putResp.ok) {
     const body = await putResp.text().catch(() => '');
-    throw new Error(`Mimir transcript publish failed: ${putResp.status} ${body.slice(0, 200)}`);
+    const reason = describeMimirFailure(putResp.status, body, 'editing the transcript', itemId);
+    console.warn(`Transcript not published to Mimir (non-fatal): ${reason}`);
+    return { itemId, published: false, status: putResp.status, reason };
   }
 
   console.log(`Published transcript to Mimir item ${itemId} (${timedTranscript.length} words)`);
@@ -437,3 +455,4 @@ exports.convertTranscribeOutput = convertTranscribeOutput;
 exports.convertMimirTimedTranscript = convertMimirTimedTranscript;
 exports.parseS3Uri = parseS3Uri;
 exports.mediaFormatFromUri = mediaFormatFromUri;
+exports.describeMimirFailure = describeMimirFailure;
