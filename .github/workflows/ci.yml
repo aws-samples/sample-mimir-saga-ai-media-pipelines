@@ -68,12 +68,14 @@ jobs:
           - lambda/mimir-details-handler
           - lambda/mimir-handler
           - lambda/mimir-logging-handler
+          - lambda/mimir-update-handler
           - lambda/saga-action-handler
           - lambda/story-context-handler
           - lambda/story-research-handler
           - lambda/summarizer-handler
           - lambda/transcribe-handler
           - lambda/vertical-reframe-handler
+          - lambda/video-to-s3-handler
     defaults:
       run:
         working-directory: ${{ matrix.dir }}

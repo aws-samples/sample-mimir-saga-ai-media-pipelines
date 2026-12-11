@@ -99,4 +99,16 @@ describe('mimir-details-handler', () => {
     assert.equal(out.highRes, HIGH_RES);
     assert.ok(logs.some((l) => l.includes(ITEM_ID) && l.includes('source rendition highRes')));
   });
+
+  it('returns the Mimir transcription fields on mimirDetails for a call with only the id', async () => {
+    // Summarize/Chapterize's RefreshMimirDetails sends { id } and reads
+    // $.Payload.mimirDetails while Mimir's own transcription runs.
+    const item = { id: ITEM_ID, proxy: PROXY, transcriptionEnabled: true, transcriptionService: 'trintSpeechToText',
+      transcriptionState: 'progressing', transcriptionBy: 'someone', transcriptionChannels: [0], transcriptOffsetMs: 0,
+      languageCode: 'en-US' };
+    respond(200, item);
+    const out = await handler({ id: ITEM_ID });
+    assert.deepEqual(out.mimirDetails, item);
+    assert.equal(out.mimirDetails.timedTranscriptUrl, undefined);
+  });
 });

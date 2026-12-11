@@ -58,6 +58,12 @@ describe('mimir-logging-handler', () => {
     assert.equal(requests[0].method, 'PUT');
   });
 
+  it('names the missing permission when Mimir answers 403', async () => {
+    putStatus = 403;
+    await assert.rejects(handler({ itemId: ITEM_ID, chapters: CHAPTERS, mimirApiKey: 'k' }),
+      { message: `the Mimir API key's user lacks permission for editing timed metadata (chapters) on item ${ITEM_ID} (Mimir: 403 server said no)` });
+  });
+
   it('returns success with the chapter count when Mimir accepts them', async () => {
     putStatus = 200;
     const out = await handler({ itemId: ITEM_ID, chapters: CHAPTERS, mimirApiKey: 'k' });

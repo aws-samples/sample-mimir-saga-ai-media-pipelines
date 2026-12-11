@@ -10,11 +10,12 @@ exports.handler = async (event) => {
   if (!bucket) {
     throw new Error('VIDEO_STAGING_BUCKET environment variable is not set');
   }
-  if (!proxyUrl) {
-    throw new Error('proxyUrl is required');
-  }
   if (!itemId) {
     throw new Error('itemId (id) is required');
+  }
+  if (!proxyUrl) {
+    // Mimir makes the proxy after ingest, so a new item can have none yet.
+    throw new Error(`Mimir item ${itemId} is still processing (no proxy yet); retry when it is ready`);
   }
 
   console.log(`Streaming video for item ${itemId} from proxy URL to S3`);

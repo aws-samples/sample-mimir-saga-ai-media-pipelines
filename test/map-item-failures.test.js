@@ -14,6 +14,9 @@
 //    with no failed item ends as before;
 //  - Summarize writes to Mimir only on SummarizeContent's success path, and
 //    only video items reach it.
+// The exceptions are the optional transcript steps listed as nonFatal (the
+// item re-fetches while Mimir's own transcription runs or its proxy is not
+// made yet, and the transcript publish), whose catch continues the item instead.
 // Checks every state-machines/*.asl.json variant directly, and the four state
 // machines in the synthesized template. Needs no AWS credentials. Set CDK_OUT
 // to use another cloud assembly directory.
@@ -29,10 +32,21 @@ const TEMPLATE = path.join(CDK_OUT, 'MSAI-CoreStack.template.json');
 const MACHINES = [
   { files: ['summarize-content', 'summarize-content.no-transcribe-fallback'], map: 'ProcessItemsSummarizer',
     check: 'CheckSummarizeItemsResults', fail: 'SummarizeItemsFailed', error: 'Summarize.ItemsFailed',
-    failurePasses: ['SummaryFailed'], key: 'itemId' },
+    failurePasses: ['SummaryFailed'], key: 'itemId',
+    // Optional steps whose failure must not fail the item (test/transcript-detection.test.js).
+    nonFatal: {
+      RefreshMimirDetails: { ResultPath: '$.mimirTranscriptionRefreshError', Next: 'MimirTranscriptionStatus' },
+      RefreshMimirProxyForTranscript: { ResultPath: '$.mimirProxyRefreshError', Next: 'MimirProxyStatusForTranscript' },
+      PublishTranscript: { ResultPath: '$.transcriptPublishError', Next: 'TranscriptPublishFailed' },
+    } },
   { files: ['chapterize-content', 'chapterize-content.no-transcribe-fallback'], map: 'ProcessItemsChapterize',
     check: 'CheckChapterizeItemsResults', fail: 'ChapterizeItemsFailed', error: 'Chapterize.ItemsFailed',
-    failurePasses: ['ChapterizeFailed'], key: 'itemId' },
+    failurePasses: ['ChapterizeFailed'], key: 'itemId',
+    nonFatal: {
+      RefreshMimirDetailsChapters: { ResultPath: '$.mimirTranscriptionRefreshError', Next: 'MimirTranscriptionStatusChapters' },
+      RefreshMimirProxyForChapters: { ResultPath: '$.mimirProxyRefreshError', Next: 'MimirProxyStatusForChapters' },
+      PublishTranscriptChapters: { ResultPath: '$.transcriptPublishError', Next: 'TranscriptPublishFailedChapters' },
+    } },
   { files: ['vertical-reframe'], map: 'ProcessItemsReframe',
     check: 'CheckReframeItemsResults', fail: 'ReframeItemsFailed', error: 'VerticalReframe.ItemsFailed',
     failurePasses: ['ReframeFailed', 'UploadFailed'], key: 'itemId' },
@@ -62,6 +76,11 @@ function assertShape(def, m, label) {
     if (st.Type !== 'Task') continue;
     const all = (st.Catch || []).find((c) => c.ErrorEquals.includes('States.ALL'));
     assert.ok(all, `${label}: Task ${name} has no States.ALL catch`);
+    const nonFatal = (m.nonFatal || {})[name];
+    if (nonFatal) {
+      assert.deepEqual({ ResultPath: all.ResultPath, Next: all.Next }, nonFatal, `${label}: ${name} is non-fatal`);
+      continue;
+    }
     assert.equal(all.ResultPath, '$.error', `${label}: ${name} catch must keep the input`);
     assert.ok(m.failurePasses.includes(all.Next), `${label}: ${name} catch goes to ${all.Next}`);
   }

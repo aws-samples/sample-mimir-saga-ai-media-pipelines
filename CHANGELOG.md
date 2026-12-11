@@ -14,6 +14,46 @@ upgrade to that version; a version without it needs only a redeploy. The
 
 ## [Unreleased]
 
+### Fixed
+
+- Summarize and Chapterize failed an item whose Mimir transcription was still
+  running. The item had `transcriptionEnabled: true`,
+  `transcriptionState: 'progressing'` and no `timedTranscriptUrl` yet, so the
+  run started Amazon Transcribe, and the publish of its transcript
+  (`PUT /api/v1/items/{id}/transcript`) got Mimir's 403
+  `This action is not allowed.`, which failed the item. Now, with the Amazon
+  Transcribe fallback on, a run waits for Mimir's transcription: it re-fetches
+  the item every 60 seconds, for at most 20 minutes, and uses Mimir's
+  transcript once `timedTranscriptUrl` appears. A failed Mimir transcription, a
+  done one with no transcript the API key's user can read, a 20-minute
+  timeout, Mimir transcription off, or a failed re-fetch runs Amazon
+  Transcribe as before. The execution records why in `mimirTranscription`
+  `{state, waitedSeconds, outcome}`. The Summarize and Chapterize state
+  machine timeout goes from 15 minutes to 1 hour to make room for the wait.
+- The pipeline no longer overwrites a transcript Mimir makes. On an item with
+  `transcriptionEnabled: true`, the Amazon Transcribe output feeds the summary
+  or chapters only and is not published to Mimir
+  (`transcriptPublish {published: false, skipped: true}`).
+- Summarize and Chapterize failed an item Mimir was still processing with
+  `proxyUrl is required`: the Amazon Transcribe fallback downloads the Mimir
+  proxy, and the item had none yet. Now the fallback waits for the proxy the
+  same way (a re-fetch every 60 seconds, sharing the 20-minute cap with the
+  transcription wait, recorded in `mimirProxy`
+  `{itemState, waitedSeconds, outcome}`), and on timeout fails the item with
+  `Mimir item <id> is still processing (no proxy yet); retry when it is
+  ready`. `video-to-s3-handler` gives the same message for a missing proxy.
+- A failed transcript publish no longer fails the item. When Mimir refuses
+  `PUT /api/v1/items/{id}/transcript`, the step logs a warning, records
+  `transcriptPublish {published: false, status, reason}` and the summary or
+  chapters are made from the Amazon Transcribe output. The Mimir summary and
+  chapter writes stay fatal.
+- A Mimir 403 on a transcript publish, a metadata update or a chapter write
+  now says `the Mimir API key's user lacks permission for <action> on item
+  <id>`. For example, a Summarize item whose summary write Mimir refuses with
+  `403 User is not permitted to update metadata` now fails with `the Mimir API
+  key's user lacks permission for editing metadata on item <id>`. The README lists the Mimir permissions the API key's user needs
+  ([Mimir API key permissions](README.md#mimir-api-key-permissions)).
+
 ## [1.3.2] - 2026-12-10
 
 A patch release: deployments can share an account. A second deployment
