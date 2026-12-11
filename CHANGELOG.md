@@ -59,6 +59,15 @@ upgrade to that version; a version without it needs only a redeploy. The
   the API keys. No template change
   ([#32](https://github.com/aws-samples/sample-mimir-saga-ai-media-pipelines/issues/32)).
 
+### Fixed
+
+- **The build log's `Override (JSON)` and `Override (stack)` lines mask
+  values.** They printed a non-secret override value in full, so a URL with
+  credentials or a signed query string in `MSAI_PARAM_OVERRIDES` reached the
+  log. They now show values as the config diff does: URL credentials and
+  query strings masked, cut to 60 characters, and `(set)` for keys that hold
+  a secret.
+
 ## [1.4.1] - 2026-12-11
 
 Reframe upload location rules now use the original's real S3 key, so an

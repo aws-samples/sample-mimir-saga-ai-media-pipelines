@@ -27,8 +27,10 @@
  * 3. Delete the SSM parameter "$SSM_CONFIG_PARAM" to re-seed from the stack
  *    parameters on the next build (full reset; the build rewrites both).
  *
- * Values of keys whose name has "Key", and of keys an existing secret can
- * hold, are logged as ***; keys added from the stack are logged by name only.
+ * Values of keys whose name has "Key", and of keys that hold a secret, are
+ * logged as (set); other values as config-diff.js shows them (URL
+ * credentials and query strings masked, cut to 60 characters). Keys added
+ * from the stack are logged by name only.
  * Last, config-diff.js prints what the build changed, values masked.
  */
 const fs = require('fs');
@@ -39,11 +41,18 @@ const params = JSON.parse(restored);
 let changed = false;
 // Key -> what set it this build, for the config diff (config-diff.js).
 const sources = {};
+// An override value as logged, masked as the config diff masks it. If
+// config-diff.js fails to load, every value is *** (the diff below warns).
+let logged = () => '***';
+try {
+  const { isSecret, shown } = require('./config-diff');
+  logged = (key, val) => (key.includes('Key') || HELD_IN_SECRET[key] || isSecret(key) ? '(set)' : shown(val));
+} catch { /* keep *** */ }
 const apply = (paramKey, val, source) => {
   if (!val) return;
   const p = params.find(p => p.ParameterKey === paramKey);
   if (p && p.ParameterValue !== val) {
-    console.log('Override (' + source + '): ' + paramKey + ' = ' + (paramKey.includes('Key') || HELD_IN_SECRET[paramKey] ? '***' : val));
+    console.log('Override (' + source + '): ' + paramKey + ' = ' + logged(paramKey, val));
     p.ParameterValue = val;
     changed = true;
   } else if (!p) {

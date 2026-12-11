@@ -1090,6 +1090,32 @@ describe('config diff (scripts/pipeline/config-diff.js)', () => {
     assert.equal(shown('line one\nline two'), 'line one line two');
   });
 
+  it('the Override lines mask values as the config diff does: no secret, URL credential or query string', () => {
+    const secrets = ['override-saga-key-value', 'override-saga-url-value', 'override-token-value', 'hunter2', 'sig=abc123'];
+    const saved = kvOf(example).concat([{ ParameterKey: 'MimirWebhookToken', ParameterValue: 'old-token-value' }]);
+    const overrides = {
+      SagaApiKey: secrets[0],
+      SagaApiUrl: `https://${secrets[1]}.example/v1`,
+      MimirWebhookToken: secrets[2],
+      MimirAllowedIssuer: `https://user:${secrets[3]}@issuer.example/pool?${secrets[4]}`,
+      CostAllocationTags: `CostCenter=${'1'.repeat(80)}`,
+      SummaryFieldName: 'ai_summary',
+    };
+    const { out, lines } = later(saved, { ...buildEnv({ MimirApiKeySecretArn: ARNS.MimirApiKeySecretArn }), MSAI_PARAM_OVERRIDES: JSON.stringify(overrides) });
+    const overrideLines = lines.filter((l) => l.startsWith('Override ('));
+    assert.deepEqual(overrideLines, [
+      'Override (stack): MimirApiKeySecretArn = (set)',
+      'Override (JSON): SagaApiKey = (set)',
+      'Override (JSON): SagaApiUrl = (set)',
+      'Override (JSON): MimirWebhookToken = (set)',
+      'Override (JSON): MimirAllowedIssuer = https://***@issuer.example/pool?***',
+      `Override (JSON): CostAllocationTags = CostCenter=${'1'.repeat(46)}...`,
+      'Override (JSON): SummaryFieldName = ai_summary',
+    ], out);
+    for (const v of [...secrets, 'old-token-value', ARNS.MimirApiKeySecretArn]) assert.ok(!overrideLines.some((l) => l.includes(v)), `${v} in an Override line`);
+    for (const v of secrets) assert.ok(!out.includes(v), `${v} logged`);
+  });
+
   it('a first build compares with nothing: every key "added", secrets as (set), marker removed', () => {
     const dir = firstBuild(buildEnv({ MimirApiKey: 'seed-mimir-key-value', SagaApiKey: 'seed-saga-key-value', SagaApiUrl: 'https://seed-saga.example/v1' }));
     try {
@@ -1158,6 +1184,8 @@ describe('config diff (scripts/pipeline/config-diff.js)', () => {
       assert.match(seedOut, /^WARNING: config diff will compare with the seeded config \(Error\)$/m);
       const out = node(PIN);
       assert.match(out, /^parameters\.json updated with overrides\nWARNING: config diff not printed \(Error\); the build goes on$/m);
+      // Without the masking helper the Override line shows no value at all.
+      assert.match(out, /^Override \(JSON\): SummaryFieldName = \*\*\*$/m);
       assert.ok(!(seedOut + out).includes('diff-error-detail'));
       assert.equal(readParams(clone).SummaryFieldName, 'ai_summary');
     } finally {
