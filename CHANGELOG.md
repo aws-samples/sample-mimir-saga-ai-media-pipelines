@@ -67,6 +67,14 @@ upgrade to that version; a version without it needs only a redeploy. The
   log. They now show values as the config diff does: URL credentials and
   query strings masked, cut to 60 characters, and `(set)` for keys that hold
   a secret.
+- **A read error on the saved config no longer re-seeds it from the stack.**
+  The build counted any error reading `parameters` (for example
+  `AccessDeniedException` or throttling) as "no config", seeded a new one
+  from the stack parameters and saved it over the operator's config. It now
+  prints the AWS error and fails before anything is applied or saved, as a
+  read error on `parameters-2` already did. "Not found" is still a first
+  build. A scoped-down build role without `ssm:GetParameter` on
+  `parameters` now fails the build instead of re-seeding.
 
 ## [1.4.1] - 2026-12-11
 

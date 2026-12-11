@@ -884,8 +884,8 @@ describe('deploy-pipeline.yaml pre_build', () => {
   });
 
   // saved / saved2: what <name> / <name>-2 hold (absent: ParameterNotFound);
-  // saved2Err: the error get-parameter of <name>-2 answers with.
-  const runPre = (env, { saved, saved2, saved2Err, scripts = true } = {}) => {
+  // savedErr / saved2Err: the error get-parameter of <name> / <name>-2 answers with.
+  const runPre = (env, { saved, saved2, savedErr, saved2Err, scripts = true } = {}) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-pipeline-pre-'));
     try {
       fs.copyFileSync(path.join(root, 'parameters.example.json'), path.join(dir, 'parameters.example.json'));
@@ -893,6 +893,7 @@ describe('deploy-pipeline.yaml pre_build', () => {
       if (scripts) withPipelineScripts(dir);
       if (saved) fs.writeFileSync(path.join(dir, 'saved.json'), JSON.stringify(saved));
       if (saved2) fs.writeFileSync(path.join(dir, 'saved-2.json'), JSON.stringify(saved2));
+      if (savedErr) fs.writeFileSync(path.join(dir, 'saved.err'), savedErr);
       if (saved2Err) fs.writeFileSync(path.join(dir, 'saved-2.err'), saved2Err);
       const steps = commands.slice(1).map((b) => `( ${b.replaceAll('/tmp/', '"$PROJECT_DIR"/')}\n) || exit 1`).join('\n');
       const r = require('node:child_process').spawnSync('bash', ['-c', `${AWS_STUB}\n${steps}\necho PRE-OK`], {
@@ -917,6 +918,34 @@ describe('deploy-pipeline.yaml pre_build', () => {
     assert.deepEqual(JSON.parse(r.got), JSON.parse(r.params).map(({ ParameterKey, ParameterValue }) => ({ ParameterKey, ParameterValue })));
     assert.equal(r.got2, '[]', '<name>-2 is created empty');
     for (const v of [keys.MimirApiKey, keys.SagaApiKey]) assert.ok(!r.out.includes(v), 'a key value was logged');
+  });
+
+  it('ParameterNotFound on <name> is a first build: it seeds both parts and prints no AWS error', () => {
+    const r = runPre(buildEnv(keys));
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /^No SSM config found, seeding from CloudFormation parameters$/m);
+    assert.doesNotMatch(r.out, /ParameterNotFound|Restored parameters\.json/);
+    assert.match(r.calls, /^ssm get-parameter --name \/MimirSagaAI\/DeploymentConfig\/parameters --with-decryption /);
+    assert.match(r.calls, /^ssm put-parameter --name \/MimirSagaAI\/DeploymentConfig\/parameters --type SecureString /m);
+    assert.match(r.calls, /^ssm put-parameter --name \/MimirSagaAI\/DeploymentConfig\/parameters-2 --type SecureString /m);
+    assert.notEqual(r.got, '');
+    assert.equal(r.got2, '[]');
+  });
+
+  it('a read error on <name> other than ParameterNotFound fails the build before anything is applied or saved', () => {
+    for (const savedErr of [
+      'An error occurred (AccessDeniedException) when calling the GetParameter operation: not authorized to perform ssm:GetParameter',
+      'An error occurred (ThrottlingException) when calling the GetParameter operation (reached max retries: 2): Rate exceeded',
+    ]) {
+      const r = runPre(buildEnv(keys), { saved: kv(example), savedErr });
+      assert.equal(r.status, 1, r.out);
+      assert.ok(r.out.includes(savedErr), r.out);
+      assert.doesNotMatch(r.out, /Restored parameters\.json|No SSM config found|overrides|Config diff|Config unchanged/);
+      assert.doesNotMatch(r.calls, /put-parameter|parameters-2/);
+      assert.equal(r.params, '', 'parameters.json was not written');
+      assert.equal(r.got, '');
+      assert.equal(r.got2, '');
+    }
   });
 
   it('first build without the API keys fails before seeding', () => {

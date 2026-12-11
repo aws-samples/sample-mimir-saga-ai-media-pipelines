@@ -899,7 +899,7 @@ Resources:
                     echo "ERROR: $GIT_BRANCH has no scripts/pipeline/ (added in v1.4.0). Deploy it with the deploy-pipeline.yaml of its own release."
                     exit 1
                   fi
-                  SAVED_PARAMS=$(aws ssm get-parameter --name "$SSM_CONFIG_PARAM" --with-decryption --query "Parameter.Value" --output text 2>/dev/null || echo "")
+                  SAVED_PARAMS=$(aws ssm get-parameter --name "$SSM_CONFIG_PARAM" --with-decryption --query "Parameter.Value" --output text 2>/tmp/ssm-get.err) || grep -q ParameterNotFound /tmp/ssm-get.err || { cat /tmp/ssm-get.err; exit 1; }
                   if [ -n "$SAVED_PARAMS" ] && [ "$SAVED_PARAMS" != "None" ]; then
                     echo "$SAVED_PARAMS" > parameters.json
                     # Then add the keys of $SSM_CONFIG_PARAM-2 it lacks (scripts/pipeline/ssm-config.js).
